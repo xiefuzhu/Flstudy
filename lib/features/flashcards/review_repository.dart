@@ -1,0 +1,213 @@
+import '../../core/learning_database.dart';
+import '../../core/learning_day.dart';
+import 'models.dart';
+import 'review_scheduler.dart';
+
+/// 今日闪卡统计。
+class TodayCardStats {
+  const TodayCardStats({
+    required this.dayKey,
+    required this.batchReady,
+    required this.newTotal,
+    required this.newLearned,
+    required this.extraTotal,
+    required this.extraLearned,
+    required this.oldDue,
+  });
+
+  final int dayKey;
+
+  /// 今日新卡批次已入库。
+  final bool batchReady;
+
+  /// 今日每日新卡（目标 10 张）。
+  final int newTotal;
+  final int newLearned;
+
+  /// 代码审查追加卡（单独计数，不计入每日 10 张）。
+  final int extraTotal;
+  final int extraLearned;
+
+  /// 到期旧卡（含学习中卡片）。
+  final int oldDue;
+
+  /// 「闪卡学习与抽背」类 Todo 是否自动完成：当天新卡学完且到期旧卡清零。
+  /// 推迟当天不生成新卡，只要求旧卡清零；批次未到时不判定完成。
+  bool flashcardTodoDone({required bool postponedToday}) {
+    final newDone = batchReady ? newLearned >= newTotal : postponedToday;
+    return newDone && oldDue == 0;
+  }
+}
+
+class ReviewOutcome {
+  const ReviewOutcome({required this.decision, required this.duplicate});
+
+  /// 重复提交（同一操作标记）时为 null。
+  final SchedulerDecision? decision;
+  final bool duplicate;
+}
+
+/// 复习仓库：今日统计、复习队列与答题事务。
+class ReviewRepository {
+  ReviewRepository(this.db, {this.scheduler = const ReviewScheduler(), DateTime Function()? now})
+      : _now = now ?? DateTime.now;
+
+  final LearningDatabase db;
+  final ReviewScheduler scheduler;
+  final DateTime Function() _now;
+
+  DateTime get now => _now();
+
+  CardReviewState? state(String cardId) {
+    final r = db.getRecord('review_state', cardId);
+    return r == null ? null : CardReviewState.fromRow(r);
+  }
+
+  /// 今日统计，参照旧 `getTodayProgress()`，按上海学习日计算。
+  TodayCardStats todayStats() {
+    final t = _now();
+    final key = learningDayKey(t);
+    final nowMs = t.millisecondsSinceEpoch;
+    final batch = db.getRecord('card_batch', batchId(key));
+    final daily = db.queryRecords('card', where: "source='daily' AND batch_day_key=?", args: [key]);
+    final extra = db.queryRecords('card', where: "source='code_review' AND batch_day_key=?", args: [key]);
+    final todayIds = {for (final c in [...daily, ...extra]) c['id'] as String};
+    int learned(List<Map<String, Object?>> cards) => cards.where((c) {
+          final s = state(c['id'] as String);
+          return s != null && s.learningRemaining == 0 && s.totalReviews > 0;
+        }).length;
+    var oldDue = 0;
+    for (final r in db.db.select(
+      'SELECT s.id, s.due_at_ms, s.learning_remaining FROM review_state s JOIN card c ON c.id=s.id '
+      'WHERE s.deleted=0 AND c.deleted=0 AND (s.learning_remaining>0 OR s.due_at_ms<=?)',
+      [nowMs],
+    )) {
+      if (!todayIds.contains(r['id'])) oldDue++;
+    }
+    return TodayCardStats(
+      dayKey: key,
+      batchReady: batch != null,
+      newTotal: daily.length,
+      newLearned: learned(daily),
+      extraTotal: extra.length,
+      extraLearned: learned(extra),
+      oldDue: oldDue,
+    );
+  }
+
+  static String batchId(int dayKey) => 'batch-$dayKey';
+
+  /// 构建复习队列：学习中 → 到期复习 → 今日新卡 → 今日追加卡。
+  /// [deckId] 不为空时只取该卡组，并附带该卡组从未学过的卡片（自选学习）。
+  List<String> buildQueue({String? deckId, bool includeDeckNew = false}) {
+    final t = _now();
+    final key = learningDayKey(t);
+    final nowMs = t.millisecondsSinceEpoch;
+    final deckFilter = deckId == null ? '' : ' AND c.deck_id=?';
+    final args = <Object?>[nowMs, ?deckId];
+    final learning = <String>[];
+    final due = <String>[];
+    for (final r in db.db.select(
+      'SELECT s.id, s.learning_remaining FROM review_state s JOIN card c ON c.id=s.id '
+      'WHERE s.deleted=0 AND c.deleted=0 AND (s.learning_remaining>0 OR s.due_at_ms<=?)$deckFilter '
+      'ORDER BY s.due_at_ms, s.id',
+      args,
+    )) {
+      ((r['learning_remaining'] as int) > 0 ? learning : due).add(r['id'] as String);
+    }
+    final fresh = <String>[];
+    final newWhere = includeDeckNew && deckId != null
+        ? 'c.deck_id=?'
+        : "c.source IN ('daily','code_review') AND c.batch_day_key=?${deckId == null ? '' : ' AND c.deck_id=?'}";
+    final newArgs = includeDeckNew && deckId != null ? [deckId] : [key, ?deckId];
+    for (final r in db.db.select(
+      'SELECT c.id FROM card c LEFT JOIN review_state s ON s.id=c.id AND s.deleted=0 '
+      "WHERE c.deleted=0 AND s.id IS NULL AND $newWhere "
+      "ORDER BY CASE c.source WHEN 'daily' THEN 0 ELSE 1 END, c.sort_order, c.created_at",
+      newArgs,
+    )) {
+      fresh.add(r['id'] as String);
+    }
+    return [...learning, ...due, ...fresh];
+  }
+
+  String startSession({String scope = 'all', String? deckId}) {
+    final id = newId('rs');
+    final t = _now();
+    db.upsertRecord('review_session', {
+      'id': id,
+      'scope_type': scope,
+      'deck_id': deckId,
+      'logical_day_key': learningDayKey(t),
+      'status': 'active',
+      'started_at_ms': t.millisecondsSinceEpoch,
+    });
+    return id;
+  }
+
+  void finishSession(String id) {
+    final r = db.getRecord('review_session', id);
+    if (r == null) return;
+    db.upsertRecord('review_session', {...r, 'status': 'completed'});
+  }
+
+  /// 答题：一个事务内写排程状态、复习历史和待同步操作。同一 [actionToken] 重复提交只计一次。
+  ReviewOutcome submitRating({
+    required String sessionId,
+    required String cardId,
+    required String actionToken,
+    required Rating rating,
+  }) {
+    return db.transaction(() {
+      final dup = db.db.select('SELECT 1 FROM review_log WHERE action_token=?', [actionToken]);
+      if (dup.isNotEmpty) return const ReviewOutcome(decision: null, duplicate: true);
+      final t = _now();
+      final decision = scheduler.applyRating(cardId: cardId, currentState: state(cardId), rating: rating, now: t);
+      final stateRow = decision.nextState.toRow();
+      db.upsertRecord('review_state', {'id': cardId, ...stateRow}, enqueue: false);
+      final logId = newId('rl');
+      final log = <String, Object?>{
+        'session_id': sessionId,
+        'card_id': cardId,
+        'action_token': actionToken,
+        'rating': rating.name,
+        'phase': phaseDbValue(decision.phaseBefore),
+        'prev_streak': decision.prevStreak,
+        'new_streak': decision.newStreak,
+        'prev_learning_remaining': decision.prevLearningRemaining,
+        'new_learning_remaining': decision.newLearningRemaining,
+        'scheduled_due_at_ms': decision.scheduledDueAtMs,
+        'is_practice': 0,
+        'reviewed_at_ms': t.millisecondsSinceEpoch,
+        'schedule_applied': 1,
+      };
+      db.upsertRecord('review_log', {'id': logId, ...log}, enqueue: false);
+      db.enqueueOp(entity: 'review_log', recordId: logId, kind: 'review', payload: {...log, 'state': stateRow});
+      return ReviewOutcome(decision: decision, duplicate: false);
+    });
+  }
+
+  List<Map<String, Object?>> history({String? cardId, int limit = 200}) => db.queryRecords(
+        'review_log',
+        where: cardId == null ? '1=1' : 'card_id=?',
+        args: [?cardId],
+        orderBy: 'reviewed_at_ms DESC LIMIT $limit',
+      );
+
+  /// 按学习日统计答题次数（成长页）。
+  Map<int, int> reviewsPerDay({int days = 14}) {
+    final out = <int, int>{};
+    final since = _now().subtract(Duration(days: days)).millisecondsSinceEpoch;
+    for (final r in db.queryRecords('review_log', where: 'reviewed_at_ms>=?', args: [since])) {
+      final k = learningDayKey(DateTime.fromMillisecondsSinceEpoch(r['reviewed_at_ms'] as int));
+      out[k] = (out[k] ?? 0) + 1;
+    }
+    return out;
+  }
+}
+
+String phaseDbValue(ReviewPhase p) => switch (p) {
+      ReviewPhase.newCard => 'new',
+      ReviewPhase.learning => 'learning',
+      ReviewPhase.review => 'review',
+    };

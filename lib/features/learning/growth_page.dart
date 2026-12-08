@@ -1,0 +1,404 @@
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../app/learning_navigation.dart';
+import '../../app/providers.dart';
+import '../../core/learning_day.dart';
+import 'learning_controller.dart';
+import 'plan_import.dart';
+
+/// 成长页：查看核心任务验收、推迟记录、独立编码与审查记录、复习历史、算法训练和模拟面试登记。
+/// Android 手机端设置入口在本页右上角（[showSettingsAction] 为 true）。
+class GrowthPage extends ConsumerWidget {
+  const GrowthPage({super.key, this.showSettingsAction = false});
+
+  final bool showSettingsAction;
+
+  Future<void> _showInterviewDialog(BuildContext context, WidgetRef ref, PlanDay day, Map<String, Object?>? existing) async {
+    final resultCtrl = TextEditingController(text: existing?['result'] as String? ?? '通过');
+    final scoreCtrl = TextEditingController(text: existing?['score']?.toString() ?? '');
+    final noteCtrl = TextEditingController(text: existing?['note'] as String? ?? '');
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: Text('登记模拟面试 · Day ${day.day}'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('主题：${day.interview}', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+              const SizedBox(height: 4),
+              const Text('说明：模拟面试由专人线下辅助，应用仅登记计划与结果。', style: TextStyle(fontSize: 12)),
+              const SizedBox(height: 10),
+              const Text('面试结果', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 4),
+              TextBox(controller: resultCtrl, placeholder: '如：通过 / 需复盘'),
+              const SizedBox(height: 8),
+              const Text('评分（可选）', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 4),
+              TextBox(controller: scoreCtrl, placeholder: '0 - 100'),
+              const SizedBox(height: 8),
+              const Text('复盘备注', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 4),
+              TextBox(controller: noteCtrl, minLines: 2, maxLines: 4, placeholder: '记录薄弱点与改进方向…'),
+            ],
+          ),
+        ),
+        actions: [
+          Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('保存登记')),
+        ],
+      ),
+    );
+    if (saved == true) {
+      ref.read(learningControllerProvider.notifier).recordInterview(
+            day,
+            result: resultCtrl.text.trim().isEmpty ? '已完成' : resultCtrl.text.trim(),
+            score: int.tryParse(scoreCtrl.text.trim()),
+            note: noteCtrl.text.trim(),
+          );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final st = ref.watch(learningControllerProvider);
+    final syncStatus = ref.watch(syncStatusProvider);
+    final reviewRepo = ref.watch(reviewRepositoryProvider);
+    final reviewsByDay = reviewRepo.reviewsPerDay(days: 14);
+    final recentLogs = reviewRepo.history(limit: 20);
+    final theme = FluentTheme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final pageBg = dark ? const Color(0xFF1B1C1F) : const Color(0xFFF7F8FA);
+    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
+    final border = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
+    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+
+    Widget sectionCard(String title, Widget child, {String? trailing}) => Container(
+          padding: const EdgeInsets.all(16),
+          decoration: BoxDecoration(
+            color: cardBg,
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(color: border),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                  ),
+                  if (trailing != null) Text(trailing, style: TextStyle(fontSize: 12, color: muted)),
+                ],
+              ),
+              const SizedBox(height: 10),
+              child,
+            ],
+          ),
+        );
+
+    final plan = st.plan;
+    final progress = st.progress;
+
+    return ColoredBox(
+      color: pageBg,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        children: [
+          // 页头：手机端设置入口固定在「成长」页右上角
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text('成长记录', style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                    Text(
+                      syncStatus.isBound
+                          ? '账号：${syncStatus.accountName ?? syncStatus.accountId} · ${syncStatus.connection.label}'
+                          : '本机离线学习（可在设置中绑定同步账号）',
+                      style: TextStyle(fontSize: 12.5, color: muted),
+                    ),
+                  ],
+                ),
+              ),
+              if (showSettingsAction)
+                Tooltip(
+                  message: '设置',
+                  child: Button(
+                    key: const ValueKey('mobile-growth-settings-btn'),
+                    onPressed: () => ref.read(learningNavProvider.notifier).openSettings(),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(FluentIcons.settings, size: 15),
+                        SizedBox(width: 6),
+                        Text('设置'),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          // 概览数字
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              _MiniStat(label: '已验收天数', value: '${st.acceptedDays.length} / ${plan?.totalDays ?? 168}'),
+              _MiniStat(label: '已用推迟', value: '${st.postponeDayKeys.length} / 3 天'),
+              _MiniStat(label: '今日总用时', value: '${st.totalStudyMinutesToday} min'),
+              _MiniStat(label: '算法完成', value: '${st.algorithmDone} / ${st.algorithmTotal}'),
+              _MiniStat(label: '面试已登记', value: '${st.interviewRecords.length} / ${plan?.interviewDays.length ?? 0}'),
+              _MiniStat(label: '近14天答卡', value: '${reviewsByDay.values.fold(0, (a, b) => a + b)} 次'),
+            ],
+          ),
+          const SizedBox(height: 14),
+
+          // 核心任务验收记录
+          sectionCard(
+            '核心任务验收记录',
+            st.acceptances.isEmpty
+                ? Text('暂无验收记录，在「今日」完成全部 Todo 后提交结果摘要即可验收。', style: TextStyle(fontSize: 13, color: muted))
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      for (final a in st.acceptances.reversed.take(10))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const Icon(FluentIcons.completed_solid, size: 14, color: Color(0xFF16A34A)),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Day ${a['day']} · ${plan?.dayAt(a['day'] as int)?.title ?? ''}',
+                                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                                    Text(a['summary'] as String? ?? '', style: TextStyle(fontSize: 12.5, color: muted)),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+            trailing: '共 ${st.acceptances.length} 项',
+          ),
+          const SizedBox(height: 12),
+
+          // 推迟记录
+          sectionCard(
+            '推迟记录',
+            st.postponeDayKeys.isEmpty
+                ? Text('尚未使用推迟额度（168 天内最多 3 天）。', style: TextStyle(fontSize: 13, color: muted))
+                : Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      for (final dk in st.postponeDayKeys)
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                          decoration: BoxDecoration(
+                            color: dark ? const Color(0xFF1F2125) : const Color(0xFFF3F4F6),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(formatDayKey(dk), style: const TextStyle(fontSize: 13)),
+                        ),
+                    ],
+                  ),
+            trailing: '已用 ${st.postponeDayKeys.length} / 3 天',
+          ),
+          const SizedBox(height: 12),
+
+          // 算法训练
+          if (plan != null && plan.algorithmDays.isNotEmpty) ...[
+            sectionCard(
+              '算法训练',
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final d in plan.algorithmDays.take(20))
+                    Builder(
+                      builder: (context) {
+                        final rec = st.algorithmRecords[d.day];
+                        final done = (rec?['done'] as int? ?? 0) == 1;
+                        final unlocked = progress == null || d.day <= progress.plannedDay;
+                        final dateStr = progress == null ? '' : formatDayKey(progress.dayKeyOfPlanDay(d.day));
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 4),
+                          child: Row(
+                            children: [
+                              Checkbox(
+                                checked: done,
+                                onChanged: unlocked
+                                    ? (v) => ref.read(learningControllerProvider.notifier).toggleAlgorithm(
+                                          d,
+                                          done: v == true,
+                                          minutes: v == true ? 20 : 0,
+                                        )
+                                    : null,
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Text(
+                                  'Day ${d.day} · ${d.algorithm}',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    decoration: done ? TextDecoration.lineThrough : null,
+                                    color: done ? muted : null,
+                                  ),
+                                ),
+                              ),
+                              Text(dateStr, style: TextStyle(fontSize: 12, color: muted)),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+              trailing: '${st.algorithmDone} / ${st.algorithmTotal}',
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // 模拟面试计划与线下结果登记
+          if (plan != null && plan.interviewDays.isNotEmpty) ...[
+            sectionCard(
+              '模拟面试计划与登记',
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text('模拟面试由专人线下辅助，本页仅登记计划日期与面试结果，不提供应用内出题。',
+                      style: TextStyle(fontSize: 12, color: muted)),
+                  const SizedBox(height: 8),
+                  for (final d in plan.interviewDays)
+                    Builder(
+                      builder: (context) {
+                        final rec = st.interviewRecords[d.day];
+                        final dateStr = progress == null ? '' : formatDayKey(progress.dayKeyOfPlanDay(d.day));
+                        return Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 5),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text('Day ${d.day} · ${d.interview}',
+                                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+                                    Text(
+                                      rec == null
+                                          ? '计划日期：$dateStr · 未登记'
+                                          : '结果：${rec['result']}${rec['score'] != null ? '（${rec['score']} 分）' : ''}'
+                                              '${(rec['note'] as String? ?? '').isNotEmpty ? ' · ${rec['note']}' : ''}',
+                                      style: TextStyle(fontSize: 12.5, color: muted),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Button(
+                                onPressed: () => _showInterviewDialog(context, ref, d, rec),
+                                child: Text(rec == null ? '登记结果' : '修改'),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+          ],
+
+          // 独立编码与代码提交历史
+          sectionCard(
+            '独立编码与代码审查',
+            st.codingSessions.isEmpty && st.codeSubmissions.isEmpty
+                ? Text('暂无编码记录。', style: TextStyle(fontSize: 13, color: muted))
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final s in st.codingSessions.take(8))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Text(
+                            '编码计时 · Day ${s['day']} · ${s['minutes']} 分钟（${formatDayKey(s['day_key'] as int)}）',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      for (final sub in st.codeSubmissions.take(8))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Text(
+                            '代码提交 · Day ${sub['day']} (${sub['language']}) · 状态：${sub['status']}',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                    ],
+                  ),
+          ),
+          const SizedBox(height: 12),
+
+          // 最近闪卡复习历史
+          sectionCard(
+            '最近复习历史',
+            recentLogs.isEmpty
+                ? Text('暂无闪卡答题历史。', style: TextStyle(fontSize: 13, color: muted))
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final l in recentLogs.take(10))
+                        Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 3),
+                          child: Text(
+                            '卡片 ${l['card_id']} · ${l['rating'] == 'remembered' ? '记住' : '忘记'}'
+                            '${l['schedule_applied'] == 0 ? '（仅保留历史）' : ''}',
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                    ],
+                  ),
+            trailing: '显示最近 ${recentLogs.take(10).length} 条',
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _MiniStat extends StatelessWidget {
+  const _MiniStat({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) {
+    final dark = FluentTheme.of(context).brightness == Brightness.dark;
+    return Container(
+      constraints: const BoxConstraints(minWidth: 112),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(label, style: TextStyle(fontSize: 11.5, color: dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280))),
+          const SizedBox(height: 4),
+          Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
+        ],
+      ),
+    );
+  }
+}

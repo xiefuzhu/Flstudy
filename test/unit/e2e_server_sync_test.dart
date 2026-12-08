@@ -1,0 +1,286 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flstudy/core/learning_database.dart';
+import 'package:flstudy/features/flashcards/backup_import.dart';
+import 'package:flstudy/features/flashcards/deck_repository.dart';
+import 'package:flstudy/features/flashcards/models.dart';
+import 'package:flstudy/features/flashcards/review_repository.dart';
+import 'package:flstudy/features/learning/learning_ai_client.dart';
+import 'package:flstudy/features/learning/learning_repository.dart';
+import 'package:flstudy/features/settings/credential_store.dart';
+import 'package:flstudy/features/sync/sync_client.dart';
+import 'package:flstudy/features/sync/sync_controller.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+/// 启动真实的 Node.js 同步服务 + 嵌入式 PostgreSQL 17 进程，供 Dart 客户端做跨语言端到端联调。
+class _RealServerHarness {
+  late Process _proc;
+  late String baseUrl;
+  late String codeMe1;
+  late String codeMe2;
+  late String codeFriend;
+  late StreamSubscription<String> _stderrSub;
+  final List<String> _stderrLines = [];
+
+  Future<void> start(String serverDir) async {
+    const script = r'''
+import { createAccount, issuePairingCode, revokeDevice } from './src/auth.mjs';
+import { createMockModel } from './src/learning_ai.mjs';
+import { makeClock, sh, startPostgres, startServer } from './test/helpers.mjs';
+
+const pgInst = await startPostgres();
+const clock = makeClock(sh(2026, 12, 18, 9, 0, 0));
+const srv = await startServer({ url: pgInst.url, model: createMockModel(), now: clock, scheduler: false });
+
+await createAccount(srv.app.pool, 'me', '本人');
+await createAccount(srv.app.pool, 'friend', '朋友');
+const c1 = await issuePairingCode(srv.app.pool, 'me', 30, clock());
+const c2 = await issuePairingCode(srv.app.pool, 'me', 30, clock());
+const cf = await issuePairingCode(srv.app.pool, 'friend', 30, clock());
+
+process.stdout.write(JSON.stringify({
+  ready: true,
+  baseUrl: srv.base,
+  codeMe1: c1.code,
+  codeMe2: c2.code,
+  codeFriend: cf.code,
+}) + '\n');
+
+process.stdin.setEncoding('utf8');
+let buf = '';
+process.stdin.on('data', async (chunk) => {
+  buf += chunk;
+  while (buf.includes('\n')) {
+    const line = buf.slice(0, buf.indexOf('\n')).trim();
+    buf = buf.slice(buf.indexOf('\n') + 1);
+    if (!line) continue;
+    const cmd = JSON.parse(line);
+    if (cmd.op === 'revoke') {
+      await revokeDevice(srv.app.pool, cmd.deviceId);
+      process.stdout.write(JSON.stringify({ revoked: cmd.deviceId }) + '\n');
+    } else if (cmd.op === 'stop') {
+      await srv.close();
+      await pgInst.stop();
+      pgInst.cleanup();
+      process.exit(0);
+    }
+  }
+});
+''';
+    _proc = await Process.start('node', ['--input-type=module', '-e', script], workingDirectory: serverDir);
+    _stderrSub = _proc.stderr.transform(utf8.decoder).listen(_stderrLines.add);
+    final readyCompleter = Completer<Map<String, dynamic>>();
+    _proc.stdout.transform(utf8.decoder).transform(const LineSplitter()).listen((line) {
+      if (!readyCompleter.isCompleted && line.startsWith('{')) {
+        readyCompleter.complete((jsonDecode(line) as Map).cast<String, dynamic>());
+      }
+    });
+    final info = await readyCompleter.future.timeout(
+      const Duration(seconds: 45),
+      onTimeout: () => throw StateError('真实后端启动超时，stderr=${_stderrLines.join()}'),
+    );
+    baseUrl = info['baseUrl'] as String;
+    codeMe1 = info['codeMe1'] as String;
+    codeMe2 = info['codeMe2'] as String;
+    codeFriend = info['codeFriend'] as String;
+  }
+
+  void revoke(String deviceId) {
+    _proc.stdin.writeln(jsonEncode({'op': 'revoke', 'deviceId': deviceId}));
+  }
+
+  Future<void> stop() async {
+    try {
+      _proc.stdin.writeln(jsonEncode({'op': 'stop'}));
+      await _proc.stdin.flush();
+      await _proc.exitCode.timeout(const Duration(seconds: 15), onTimeout: () {
+        _proc.kill();
+        return -1;
+      });
+    } catch (_) {
+      _proc.kill();
+    } finally {
+      await _stderrSub.cancel();
+    }
+  }
+}
+
+Future<void> _waitUntil(bool Function() cond, {Duration timeout = const Duration(seconds: 8)}) async {
+  final end = DateTime.now().add(timeout);
+  while (!cond()) {
+    if (DateTime.now().isAfter(end)) fail('等待跨进程实时同步条件超时');
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+  }
+}
+
+void main() {
+  test('Dart 客户端 <-> 真实 Node.js + PostgreSQL 17 全栈联调（迁移、双账号隔离、实时同步、每日新卡、代码审查、追赶建议、设备撤销）', () async {
+    final serverDir = p.normalize(p.join(Directory.current.path, 'server'));
+    if (!Directory(p.join(serverDir, 'node_modules')).existsSync()) {
+      markTestSkipped('未安装 server/node_modules，跳过跨进程真实后端联调');
+      return;
+    }
+
+    final harness = _RealServerHarness();
+    await harness.start(serverDir);
+    addTearDown(harness.stop);
+
+    final fixedNow = DateTime.utc(2026, 12, 18, 1, 0); // 上海 2026-12-18 09:00
+    final sampleMd = File(p.join(Directory.current.path, 'assets', 'learning', 'sample_plan.md')).readAsStringSync();
+    final oldDueAtMs = fixedNow.add(const Duration(days: 3)).millisecondsSinceEpoch;
+    final backupJson = jsonEncode({
+      'format': 'mc00flash-backup',
+      'version': 1,
+      'exportedAtMs': fixedNow.millisecondsSinceEpoch,
+      'decks': [
+        {'id': 'old-deck-1', 'name': '旧 Android 核心', 'description': '从旧版迁移', 'sortOrder': 0, 'createdAtMs': 1700000000000},
+      ],
+      'cards': [
+        {
+          'id': 'old-card-1',
+          'deckId': 'old-deck-1',
+          'front': 'Handler 机制核心三要素是什么？',
+          'back': 'Looper、MessageQueue、Handler。',
+          'tagsJson': '["Android","Handler"]',
+          'sortOrder': 0,
+          'createdAtMs': 1700000000100,
+        },
+      ],
+      'reviewStates': [
+        {
+          'cardId': 'old-card-1',
+          'streak': 2,
+          'intervalDays': 3,
+          'dueAtMs': oldDueAtMs,
+          'learningRemaining': 0,
+          'learningDayKey': null,
+          'lastReviewedAtMs': fixedNow.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
+          'totalReviews': 6,
+          'lapseCount': 0,
+        },
+      ],
+      'sessions': [
+        {'id': 'old-sess-1', 'scopeType': 'deck', 'deckId': 'old-deck-1', 'status': 'completed', 'startedAtMs': fixedNow.subtract(const Duration(hours: 3)).millisecondsSinceEpoch},
+      ],
+      'logs': [
+        {
+          'id': 'old-log-1',
+          'sessionId': 'old-sess-1',
+          'cardId': 'old-card-1',
+          'actionToken': 'old-act-1',
+          'rating': 'remembered',
+          'phase': 'review',
+          'prevStreak': 1,
+          'newStreak': 2,
+          'prevLearningRemaining': 0,
+          'newLearningRemaining': 0,
+          'scheduledDueAtMs': oldDueAtMs,
+          'isPractice': false,
+          'reviewedAtMs': fixedNow.subtract(const Duration(hours: 2)).millisecondsSinceEpoch,
+        },
+      ],
+    });
+
+    final dbWin = LearningDatabase.inMemory();
+    final dbPhone = LearningDatabase.inMemory();
+    final dbFriend = LearningDatabase.inMemory();
+    final client = SyncClient();
+    final aiClient = LearningAiClient(client);
+
+    final syncWin = SyncController(
+      db: dbWin,
+      credentials: MemoryCredentialStore(),
+      client: client,
+      aiClient: aiClient,
+      now: () => fixedNow,
+      debounceDuration: const Duration(milliseconds: 30),
+    );
+    final syncPhone = SyncController(
+      db: dbPhone,
+      credentials: MemoryCredentialStore(),
+      client: client,
+      aiClient: aiClient,
+      now: () => fixedNow,
+      debounceDuration: const Duration(milliseconds: 30),
+    );
+    final syncFriend = SyncController(
+      db: dbFriend,
+      credentials: MemoryCredentialStore(),
+      client: client,
+      aiClient: aiClient,
+      now: () => fixedNow,
+      debounceDuration: const Duration(milliseconds: 30),
+    );
+    addTearDown(() {
+      syncWin.dispose();
+      syncPhone.dispose();
+      syncFriend.dispose();
+      dbWin.close();
+      dbPhone.close();
+      dbFriend.close();
+    });
+
+    // 1. 三端分别配对（me-电脑、me-手机、friend-手机）
+    await syncWin.pair(serverUrl: harness.baseUrl, code: harness.codeMe1, deviceName: 'Windows 电脑', uploadLocalData: false);
+    await syncPhone.pair(serverUrl: harness.baseUrl, code: harness.codeMe2, deviceName: 'Android 手机', uploadLocalData: false);
+    await syncFriend.pair(serverUrl: harness.baseUrl, code: harness.codeFriend, deviceName: '朋友手机', uploadLocalData: false);
+    await _waitUntil(() =>
+        syncWin.status.connection == SyncConnectionState.connected &&
+        syncPhone.status.connection == SyncConnectionState.connected);
+
+    // 2. 电脑端导入 168 天路线（开始日 20261201，验收前 15 天 -> 计划 Day 18、实际 Day 16、落后 2 天）+ 旧闪卡备份
+    final repoWin = LearningRepository(dbWin, now: () => fixedNow);
+    final plan = repoWin.importPlan(sampleMd);
+    repoWin.selectPlan(plan.id, 20261201);
+    for (var d = 1; d <= 15; d++) {
+      repoWin.accept(versionId: plan.id, day: d, summary: 'Day $d 已验收', allTodosDone: true);
+    }
+    final importPlan = planBackupImport(dbWin, backupJson);
+    commitBackupImport(dbWin, importPlan);
+
+    // 同步推送，并自动触发当日 10 张新卡兜底生成
+    await syncWin.syncNow();
+    expect(syncWin.status.dailyBatchStatus, 'ready');
+
+    // 3. 手机端通过 SSE 实时拉取到同样的路线、旧库排程以及当天 10 张新卡；朋友账号完全隔离
+    await _waitUntil(() => ReviewRepository(dbPhone, now: () => fixedNow).todayStats().batchReady);
+    final phoneStats = ReviewRepository(dbPhone, now: () => fixedNow).todayStats();
+    expect(phoneStats.newTotal, kDailyNewCards);
+    expect(LearningRepository(dbPhone, now: () => fixedNow).progress()?.behindDays, 2);
+    expect(DeckRepository(dbPhone, now: () => fixedNow).decks().length, greaterThanOrEqualTo(2));
+    expect(LearningRepository(dbFriend, now: () => fixedNow).selection(), isNull);
+    expect(DeckRepository(dbFriend, now: () => fixedNow).decks(), isEmpty);
+
+    // 4. 电脑端提交独立编码 -> 服务端审查并追加针对性卡片（不计入每日 10 张）-> 手机实时同步收到
+    final subId = repoWin.addCodeSubmission(
+      taskId: plan.dayAt(16)!.taskId,
+      day: 16,
+      language: 'kotlin',
+      code: 'fun main() { println("hello") }',
+    );
+    final reviewRes = await syncWin.submitCodeForReview(
+      submissionId: subId,
+      language: 'kotlin',
+      code: 'fun main() { println("hello") }',
+      taskTitle: plan.dayAt(16)!.title,
+    );
+    expect(reviewRes.review, isNotEmpty);
+    expect(reviewRes.cardIds.length, 2);
+    await _waitUntil(() => ReviewRepository(dbPhone, now: () => fixedNow).todayStats().extraTotal == 2);
+
+    // 5. 落后 2 天请求 AI 追赶建议：服务端注入真实进度上下文
+    final catchupText = await syncWin.askAssistant(kind: AssistantKind.catchup, question: '如何追赶？');
+    expect(catchupText, contains('计划 Day 18'));
+    expect(catchupText, contains('实际 Day 16'));
+    expect(catchupText, contains('落后 2 天'));
+
+    // 6. 服务端撤销手机设备 -> 手机 SSE 立刻变为 revoked，电脑仍可正常同步
+    harness.revoke(syncPhone.status.deviceId!);
+    await _waitUntil(() => syncPhone.status.connection == SyncConnectionState.revoked);
+    await syncWin.syncNow(ensureDailyCards: false);
+    expect(syncWin.status.connection, SyncConnectionState.connected);
+  }, timeout: const Timeout(Duration(seconds: 90)));
+}

@@ -1,0 +1,403 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../app/learning_navigation.dart';
+import '../../app/providers.dart';
+import '../learning/learning_controller.dart';
+import 'backup_import.dart';
+import 'models.dart';
+
+/// 闪卡首页：展示今日新卡进度、代码审查追加卡与旧卡到期数，管理卡组/卡片并支持旧 mc00Flash 备份导入。
+class FlashcardsPage extends ConsumerStatefulWidget {
+  const FlashcardsPage({super.key});
+
+  @override
+  ConsumerState<FlashcardsPage> createState() => _FlashcardsPageState();
+}
+
+class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
+  String? _selectedDeckId;
+  String _search = '';
+
+  Future<void> _showCreateDeckDialog() async {
+    final nameCtrl = TextEditingController();
+    final descCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: const Text('新建卡组'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            TextBox(controller: nameCtrl, placeholder: '卡组名称（如：Java 集合）', autofocus: true),
+            const SizedBox(height: 8),
+            TextBox(controller: descCtrl, placeholder: '说明（可选）'),
+          ],
+        ),
+        actions: [
+          Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('创建')),
+        ],
+      ),
+    );
+    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+      final deck = ref.read(deckRepositoryProvider).createDeck(nameCtrl.text.trim(), description: descCtrl.text.trim());
+      setState(() => _selectedDeckId = deck.id);
+    }
+  }
+
+  Future<void> _showEditCardDialog({String? deckId, Flashcard? existing}) async {
+    final deckRepo = ref.read(deckRepositoryProvider);
+    final decks = deckRepo.decks();
+    var chosenDeck = existing?.deckId ?? deckId ?? (decks.isNotEmpty ? decks.first.id : null);
+    if (chosenDeck == null) {
+      final created = deckRepo.createDeck('默认卡组');
+      chosenDeck = created.id;
+    }
+    final frontCtrl = TextEditingController(text: existing?.front ?? '');
+    final backCtrl = TextEditingController(text: existing?.back ?? '');
+    final tagsCtrl = TextEditingController(text: existing?.tags.join(', ') ?? '');
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: Text(existing == null ? '新建闪卡' : '编辑闪卡'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text('正面（问题）', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 4),
+              TextBox(controller: frontCtrl, minLines: 2, maxLines: 4, autofocus: true),
+              const SizedBox(height: 8),
+              const Text('背面（答案）', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 4),
+              TextBox(controller: backCtrl, minLines: 3, maxLines: 6),
+              const SizedBox(height: 8),
+              const Text('标签（逗号分隔，可选）', style: TextStyle(fontSize: 13)),
+              const SizedBox(height: 4),
+              TextBox(controller: tagsCtrl, placeholder: '如：集合, ArrayList'),
+            ],
+          ),
+        ),
+        actions: [
+          Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('保存')),
+        ],
+      ),
+    );
+    if (ok == true && frontCtrl.text.trim().isNotEmpty && backCtrl.text.trim().isNotEmpty) {
+      final tags = tagsCtrl.text
+          .split(RegExp(r'[,，]'))
+          .map((s) => s.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      deckRepo.saveCard(
+        id: existing?.id,
+        deckId: chosenDeck,
+        front: frontCtrl.text.trim(),
+        back: backCtrl.text.trim(),
+        tags: tags,
+      );
+      setState(() {});
+    }
+  }
+
+  Future<void> _importBackup() async {
+    final res = await FilePicker.pickFiles(
+      dialogTitle: '选择 mc00Flash 完整备份 (.json)',
+      type: FileType.custom,
+      allowedExtensions: const ['json'],
+    );
+    if (res == null || res.files.isEmpty || res.files.single.path == null) return;
+    final db = ref.read(learningDatabaseProvider);
+    final syncStatus = ref.read(syncStatusProvider);
+    try {
+      final jsonText = await File(res.files.single.path!).readAsString();
+      final plan = planBackupImport(db, jsonText);
+      if (!mounted) return;
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => ContentDialog(
+          title: const Text('导入 mc00Flash 旧库备份预览'),
+          content: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('目标账号：${syncStatus.isBound ? (syncStatus.accountName ?? syncStatus.accountId) : '本机离线账号'}'),
+              const SizedBox(height: 8),
+              Text('卡组：${plan.counts['decks']} · 卡片：${plan.counts['cards']} · 排程状态：${plan.counts['reviewStates']}'),
+              Text('会话：${plan.counts['sessions']} · 答题历史：${plan.counts['logs']}'),
+              const SizedBox(height: 8),
+              Text('将新增记录：${plan.newRecords} 条'),
+              Text('内容相同跳过：${plan.duplicates} 条'),
+              Text('同 ID 内容冲突（保留本机并待处理）：${plan.conflicts.length} 条'),
+              if (plan.recomputedLearningKeys > 0)
+                Text('按上海学习日重算的学习中卡片：${plan.recomputedLearningKeys} 张'),
+            ],
+          ),
+          actions: [
+            Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('确认导入')),
+          ],
+        ),
+      );
+      if (confirmed == true) {
+        final out = commitBackupImport(db, plan);
+        ref.read(noticeProvider.notifier).show(
+              '导入完成：新增 ${out.inserted} 条，跳过 ${out.duplicates} 条，冲突 ${out.conflicts} 条',
+            );
+        setState(() {});
+      }
+    } on BackupFormatException catch (e) {
+      ref.read(noticeProvider.notifier).show(e.toString(), isError: true, title: '备份文件校验失败');
+    } catch (e) {
+      ref.read(noticeProvider.notifier).show('导入备份失败：$e', isError: true);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final learning = ref.watch(learningControllerProvider);
+    final deckRepo = ref.watch(deckRepositoryProvider);
+    final decks = deckRepo.decks();
+    final counts = deckRepo.cardCounts();
+    final cards = deckRepo.cards(deckId: _selectedDeckId, query: _search);
+    final stats = learning.cardStats;
+    final syncStatus = ref.watch(syncStatusProvider);
+    final theme = FluentTheme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final pageBg = dark ? const Color(0xFF1B1C1F) : const Color(0xFFF7F8FA);
+    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
+    final border = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
+    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+
+    final newTotal = stats == null || stats.newTotal == 0 ? kDailyNewCards : stats.newTotal;
+    final newLearned = stats?.newLearned ?? 0;
+    final extraTotal = stats?.extraTotal ?? 0;
+    final extraLearned = stats?.extraLearned ?? 0;
+    final oldDue = stats?.oldDue ?? 0;
+
+    return ColoredBox(
+      color: pageBg,
+      child: ListView(
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
+        children: [
+          // 顶部汇总卡片：区分今日新卡、追加卡与旧卡到期
+          Container(
+            padding: const EdgeInsets.all(16),
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: border),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 12,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Text('今日闪卡复习', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                        const SizedBox(height: 4),
+                        Text(
+                          '今日新卡：$newLearned / $newTotal${stats?.batchReady == true ? '（已准备）' : '（等待准备）'}'
+                          '${extraTotal > 0 ? ' · 追加卡：$extraLearned / $extraTotal' : ''}'
+                          ' · 旧卡到期：$oldDue 张',
+                          style: TextStyle(fontSize: 13, color: muted),
+                        ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        FilledButton(
+                          onPressed: () => ref.read(learningNavProvider.notifier).openReview(),
+                          child: const Text('开始今日复习'),
+                        ),
+                        if (syncStatus.isBound && stats?.batchReady != true)
+                          Button(
+                            onPressed: () => ref.read(syncControllerProvider).retryDailyCards(),
+                            child: const Text('获取今日新卡'),
+                          ),
+                        Button(
+                          onPressed: _importBackup,
+                          child: const Text('导入旧库备份'),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+
+          // 卡组列表与操作
+          Row(
+            children: [
+              const Text('卡组', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+              const Spacer(),
+              Button(onPressed: _showCreateDeckDialog, child: const Text('新建卡组')),
+              const SizedBox(width: 8),
+              Button(onPressed: () => _showEditCardDialog(deckId: _selectedDeckId), child: const Text('新建闪卡')),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              _DeckChip(
+                label: '全部卡片 (${counts.values.fold(0, (a, b) => a + b)})',
+                selected: _selectedDeckId == null,
+                onTap: () => setState(() => _selectedDeckId = null),
+              ),
+              for (final d in decks)
+                _DeckChip(
+                  label: '${d.name} (${counts[d.id] ?? 0})',
+                  selected: _selectedDeckId == d.id,
+                  onTap: () => setState(() => _selectedDeckId = d.id),
+                  onReview: () => ref.read(learningNavProvider.notifier).openReview(
+                        deckId: d.id,
+                        includeDeckNew: true,
+                      ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          TextBox(
+            placeholder: '搜索卡片正反面或标签…',
+            prefix: const Padding(
+              padding: EdgeInsets.only(left: 10),
+              child: Icon(FluentIcons.search, size: 14),
+            ),
+            onChanged: (v) => setState(() => _search = v),
+          ),
+          const SizedBox(height: 12),
+
+          if (cards.isEmpty)
+            Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: cardBg,
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: border),
+              ),
+              child: Center(
+                child: Text(
+                  '暂无闪卡。可以导入 mc00Flash 备份、手动新建卡片，或绑定服务等待每日 04:00 新卡生成。',
+                  style: TextStyle(fontSize: 13, color: muted),
+                  textAlign: TextAlign.center,
+                ),
+              ),
+            )
+          else
+            for (final c in cards.take(80))
+              Padding(
+                padding: const EdgeInsets.only(bottom: 8),
+                child: Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: cardBg,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: border),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(c.front, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                            const SizedBox(height: 4),
+                            Text(
+                              c.back,
+                              maxLines: 3,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 13, color: muted),
+                            ),
+                            if (c.tags.isNotEmpty || c.source != 'manual') ...[
+                              const SizedBox(height: 6),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 4,
+                                children: [
+                                  if (c.source == 'daily')
+                                    Text('每日新卡', style: TextStyle(fontSize: 11.5, color: muted)),
+                                  if (c.source == 'code_review')
+                                    Text('代码审查追加', style: TextStyle(fontSize: 11.5, color: muted)),
+                                  for (final t in c.tags)
+                                    Text('#$t', style: TextStyle(fontSize: 11.5, color: muted)),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      IconButton(
+                        icon: const Icon(FluentIcons.edit, size: 14),
+                        onPressed: () => _showEditCardDialog(existing: c),
+                      ),
+                      IconButton(
+                        icon: const Icon(FluentIcons.delete, size: 14),
+                        onPressed: () {
+                          deckRepo.deleteCards([c.id]);
+                          setState(() {});
+                        },
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+        ],
+      ),
+    );
+  }
+}
+
+class _DeckChip extends StatelessWidget {
+  const _DeckChip({
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.onReview,
+  });
+
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final VoidCallback? onReview;
+
+  @override
+  Widget build(BuildContext context) {
+    final child = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Text(label, style: const TextStyle(fontSize: 13)),
+        if (selected && onReview != null) ...[
+          const SizedBox(width: 6),
+          GestureDetector(
+            onTap: onReview,
+            child: const Icon(FluentIcons.play, size: 11),
+          ),
+        ],
+      ],
+    );
+    return selected
+        ? FilledButton(onPressed: onTap, child: child)
+        : Button(onPressed: onTap, child: child);
+  }
+}

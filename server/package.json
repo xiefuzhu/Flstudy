@@ -1,0 +1,22 @@
+{
+  "name": "flstudy-server",
+  "version": "0.1.0",
+  "private": true,
+  "description": "学习工作台自托管同步服务（Node.js + PostgreSQL）",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node src/index.mjs",
+    "migrate": "node src/db.mjs migrate",
+    "device": "node scripts/device.mjs",
+    "test": "node --test --test-reporter=tap --test-concurrency=1 \"test/*.test.mjs\""
+  },
+  "dependencies": {
+    "pg": "^8.16.3"
+  },
+  "devDependencies": {
+    "embedded-postgres": "17.12.0-beta.19"
+  }
+}

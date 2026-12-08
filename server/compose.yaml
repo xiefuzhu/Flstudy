@@ -1,0 +1,40 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-learning}
+      POSTGRES_USER: ${POSTGRES_USER:-learning}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请在 .env 中设置 POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-learning} -d ${POSTGRES_DB:-learning}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${BIND_HOST:-127.0.0.1}:${PORT:-8787}:8787"
+    environment:
+      PORT: 8787
+      HOST: 0.0.0.0
+      DATABASE_URL: postgres://${POSTGRES_USER:-learning}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-learning}
+      MODEL_PROVIDER: ${MODEL_PROVIDER:-openai}
+      MODEL_BASE_URL: ${MODEL_BASE_URL:-https://api.openai.com/v1}
+      MODEL_API_KEY: ${MODEL_API_KEY:-}
+      MODEL_NAME: ${MODEL_NAME:-gpt-4o-mini}
+      MODEL_TIMEOUT_MS: ${MODEL_TIMEOUT_MS:-60000}
+      MODEL_RETRIES: ${MODEL_RETRIES:-2}
+      PAIR_CODE_TTL_MINUTES: ${PAIR_CODE_TTL_MINUTES:-10}
+      DAILY_CHECK_INTERVAL_MS: ${DAILY_CHECK_INTERVAL_MS:-60000}
+      SSE_HEARTBEAT_MS: ${SSE_HEARTBEAT_MS:-25000}
+
+volumes:
+  pgdata:

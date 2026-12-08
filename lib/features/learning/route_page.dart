@@ -1,0 +1,387 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+import '../../app/learning_navigation.dart';
+import '../../app/providers.dart';
+import '../../core/learning_day.dart';
+import 'learning_controller.dart';
+import 'plan_import.dart';
+
+/// 路线页：导入与预览 168 天学习路线，按阶段查看原计划与实际验收状态；后续课程只可预览。
+class RoutePage extends ConsumerStatefulWidget {
+  const RoutePage({super.key});
+
+  @override
+  ConsumerState<RoutePage> createState() => _RoutePageState();
+}
+
+class _RoutePageState extends ConsumerState<RoutePage> {
+  String _selectedPhase = '';
+  int? _expandedDay;
+
+  Future<void> _importFromFile() async {
+    final res = await FilePicker.pickFiles(
+      dialogTitle: '选择 168 天学习路线 Markdown',
+      type: FileType.custom,
+      allowedExtensions: const ['md', 'markdown', 'txt'],
+    );
+    if (res == null || res.files.isEmpty) return;
+    final path = res.files.single.path;
+    if (path == null) return;
+    try {
+      final text = await File(path).readAsString();
+      final plan = ref.read(learningControllerProvider.notifier).importAndSelectPlan(text);
+      ref.read(noticeProvider.notifier).show('已导入路线「${plan.title}」（${plan.totalDays} 天）');
+    } on PlanImportException catch (e) {
+      ref.read(noticeProvider.notifier).show(e.toString(), isError: true, title: '路线校验未通过');
+    } catch (e) {
+      ref.read(noticeProvider.notifier).show('导入失败：$e', isError: true);
+    }
+  }
+
+  Future<void> _showStartDateDialog(LearningState st) async {
+    final sel = st.selection;
+    if (sel == null) return;
+    final ctrl = TextEditingController(text: formatDayKey(sel.startDayKey));
+    final picked = await showDialog<int>(
+      context: context,
+      builder: (ctx) {
+        String? err;
+        return StatefulBuilder(
+          builder: (ctx, setState) => ContentDialog(
+            title: const Text('设置路线开始日（上海学习日）'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('输入格式：YYYY-MM-DD（每天 04:00 换日）', style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 8),
+                TextBox(controller: ctrl, placeholder: '2026-12-01'),
+                if (err != null) ...[
+                  const SizedBox(height: 6),
+                  Text(err!, style: TextStyle(fontSize: 12, color: Colors.red)),
+                ],
+              ],
+            ),
+            actions: [
+              Button(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+              FilledButton(
+                onPressed: () {
+                  final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(ctrl.text.trim());
+                  if (m == null) {
+                    setState(() => err = '请按 YYYY-MM-DD 格式输入');
+                    return;
+                  }
+                  final y = int.parse(m.group(1)!);
+                  final mo = int.parse(m.group(2)!);
+                  final d = int.parse(m.group(3)!);
+                  if (mo < 1 || mo > 12 || d < 1 || d > 31) {
+                    setState(() => err = '日期无效');
+                    return;
+                  }
+                  Navigator.of(ctx).pop(y * 10000 + mo * 100 + d);
+                },
+                child: const Text('保存'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (picked != null && mounted) {
+      ref.read(learningControllerProvider.notifier).selectPlanVersion(sel.versionId, picked);
+      ref.read(noticeProvider.notifier).show('已更新开始日为 ${formatDayKey(picked)}');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final st = ref.watch(learningControllerProvider);
+    final ctl = ref.read(learningControllerProvider.notifier);
+    final theme = FluentTheme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final pageBg = dark ? const Color(0xFF1B1C1F) : const Color(0xFFF7F8FA);
+    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
+    final border = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
+    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+
+    final plan = st.plan;
+    final progress = st.progress;
+
+    final phases = <String>[];
+    if (plan != null) {
+      for (final d in plan.days) {
+        if (!phases.contains(d.phase)) phases.add(d.phase);
+      }
+    }
+    final activePhase = phases.contains(_selectedPhase)
+        ? _selectedPhase
+        : (st.currentDay?.phase ?? (phases.isNotEmpty ? phases.first : ''));
+
+    final days = plan == null
+        ? const <PlanDay>[]
+        : (activePhase.isEmpty ? plan.days : plan.days.where((d) => d.phase == activePhase).toList());
+
+    return ColoredBox(
+      color: pageBg,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+            decoration: BoxDecoration(
+              color: cardBg,
+              border: Border(bottom: BorderSide(color: border)),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              plan?.title ?? '学习路线',
+                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                            ),
+                            if (plan?.isSample == true) ...[
+                              const SizedBox(width: 8),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                decoration: BoxDecoration(
+                                  color: dark ? const Color(0xFF374151) : const Color(0xFFEFF6FF),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  '测试样例',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    color: dark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                        if (progress != null && plan != null)
+                          Text(
+                            '开始 ${formatDayKey(progress.startDayKey)} · 预计结束 ${formatDayKey(progress.endDayKey)} · '
+                            '已验收 ${st.acceptedDays.length}/${plan.totalDays} 天 · 推迟 ${progress.postponesUsed}/3 天',
+                            style: TextStyle(fontSize: 12.5, color: muted),
+                          ),
+                      ],
+                    ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      children: [
+                        FilledButton(
+                          onPressed: _importFromFile,
+                          child: const Text('导入 Markdown'),
+                        ),
+                        Button(
+                          onPressed: () async {
+                            await ctl.loadSamplePlan();
+                            ref.read(noticeProvider.notifier).show('已载入 168 天测试样例路线');
+                          },
+                          child: const Text('载入测试样例'),
+                        ),
+                        if (st.selection != null)
+                          Button(
+                            onPressed: () => _showStartDateDialog(st),
+                            child: const Text('修改开始日'),
+                          ),
+                      ],
+                    ),
+                  ],
+                ),
+                if (phases.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        for (final ph in phases)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 6),
+                            child: ph == activePhase
+                                ? FilledButton(
+                                    style: const ButtonStyle(
+                                      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 5)),
+                                    ),
+                                    onPressed: () => setState(() => _selectedPhase = ph),
+                                    child: Text(ph, style: const TextStyle(fontSize: 12.5)),
+                                  )
+                                : Button(
+                                    style: const ButtonStyle(
+                                      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 5)),
+                                    ),
+                                    onPressed: () => setState(() => _selectedPhase = ph),
+                                    child: Text(ph, style: const TextStyle(fontSize: 12.5)),
+                                  ),
+                          ),
+                      ],
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          Expanded(
+            child: plan == null
+                ? Center(
+                    child: Text('请先导入 168 天路线 Markdown 或载入测试样例', style: TextStyle(color: muted)),
+                  )
+                : ListView.separated(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+                    itemCount: days.length,
+                    separatorBuilder: (_, _) => const SizedBox(height: 8),
+                    itemBuilder: (context, idx) {
+                      final d = days[idx];
+                      final accepted = st.acceptedDays.contains(d.day);
+                      final isActual = progress?.actualDay == d.day;
+                      final isFuture = progress != null && d.day > progress.plannedDay;
+                      final isBehind = progress != null && !accepted && d.day < progress.plannedDay;
+                      final expanded = _expandedDay == d.day;
+                      final scheduledKey = progress?.dayKeyOfPlanDay(d.day);
+
+                      final statusLabel = accepted
+                          ? '已验收'
+                          : isActual
+                              ? '当前任务'
+                              : isBehind
+                                  ? '待补验收'
+                                  : isFuture
+                                      ? '后续预览'
+                                      : '待完成';
+                      final statusColor = accepted
+                          ? const Color(0xFF16A34A)
+                          : (isActual || isBehind)
+                              ? const Color(0xFFD97706)
+                              : muted;
+
+                      return Container(
+                        decoration: BoxDecoration(
+                          color: cardBg,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: isActual ? theme.accentColor.defaultBrushFor(theme.brightness) : border,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            GestureDetector(
+                              behavior: HitTestBehavior.opaque,
+                              onTap: () => setState(() => _expandedDay = expanded ? null : d.day),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Row(
+                                  children: [
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                      decoration: BoxDecoration(
+                                        color: dark ? const Color(0xFF1F2125) : const Color(0xFFF3F4F6),
+                                        borderRadius: BorderRadius.circular(8),
+                                      ),
+                                      child: Text(
+                                        'Day ${d.day}',
+                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            d.title,
+                                            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
+                                          ),
+                                          const SizedBox(height: 2),
+                                          Wrap(
+                                            spacing: 8,
+                                            children: [
+                                              if (scheduledKey != null)
+                                                Text(formatDayKey(scheduledKey), style: TextStyle(fontSize: 12, color: muted)),
+                                              Text('${d.totalMinutes} min', style: TextStyle(fontSize: 12, color: muted)),
+                                              if (d.algorithm != null)
+                                                Text('算法：${d.algorithm}', style: TextStyle(fontSize: 12, color: muted)),
+                                              if (d.interview != null)
+                                                Text('面试：${d.interview}', style: TextStyle(fontSize: 12, color: muted)),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(statusLabel, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: statusColor)),
+                                    const SizedBox(width: 4),
+                                    Icon(expanded ? FluentIcons.chevron_up : FluentIcons.chevron_down, size: 12, color: muted),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (expanded)
+                              Container(
+                                padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Container(height: 1, color: border),
+                                    const SizedBox(height: 10),
+                                    Text(d.description, style: const TextStyle(fontSize: 13.5, height: 1.5)),
+                                    const SizedBox(height: 8),
+                                    Text('验收条件：${d.acceptance}', style: TextStyle(fontSize: 12.5, color: muted)),
+                                    const SizedBox(height: 8),
+                                    for (final t in d.todos)
+                                      Padding(
+                                        padding: const EdgeInsets.symmetric(vertical: 2),
+                                        child: Text(
+                                          '- ${t.title}（${t.minutes} min · ${t.category.label}）',
+                                          style: const TextStyle(fontSize: 13),
+                                        ),
+                                      ),
+                                    if (d.references.isNotEmpty) ...[
+                                      const SizedBox(height: 8),
+                                      Wrap(
+                                        spacing: 6,
+                                        runSpacing: 6,
+                                        children: [
+                                          for (final r in d.references)
+                                            Button(
+                                              onPressed: () => openLearningReference(ref, r),
+                                              child: Text('资料：$r', style: const TextStyle(fontSize: 12)),
+                                            ),
+                                        ],
+                                      ),
+                                    ],
+                                    if (isFuture) ...[
+                                      const SizedBox(height: 8),
+                                      Text('后续课程仅支持预览，不能提前验收。', style: TextStyle(fontSize: 12, color: muted)),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                          ],
+                        ),
+                      );
+                    },
+                  ),
+          ),
+        ],
+      ),
+    );
+  }
+}

@@ -1,0 +1,298 @@
+import 'dart:io';
+
+import 'package:flstudy/app/app.dart';
+import 'package:flstudy/app/learning_navigation.dart';
+import 'package:flstudy/app/providers.dart';
+import 'package:flstudy/core/database.dart';
+import 'package:flstudy/core/learning_database.dart';
+import 'package:flstudy/core/learning_day.dart';
+import 'package:flstudy/core/paths.dart';
+import 'package:flstudy/features/flashcards/deck_repository.dart';
+import 'package:flstudy/features/flashcards/models.dart';
+import 'package:flstudy/features/learning/learning_repository.dart';
+import 'package:flstudy/features/library/library_controller.dart';
+import 'package:flstudy/features/search/symbols/symbol_index.dart';
+import 'package:flstudy/features/reader/navigation/navigation_controller.dart';
+import 'package:flstudy/features/search/rg/rg_service.dart';
+import 'package:flstudy/features/settings/credential_store.dart';
+import 'package:flstudy/features/settings/settings_controller.dart';
+import 'package:flstudy/features/settings/settings_model.dart';
+import 'package:flstudy/features/settings/settings_store.dart';
+import 'package:flstudy/features/window/ui_state.dart';
+import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+void main() {
+  final fixturesRoot = p.normalize(p.join(Directory.current.path, 'test', 'fixtures', 'libraries'));
+  final samplePlanMd = File(p.join(Directory.current.path, 'assets', 'learning', 'sample_plan.md')).readAsStringSync();
+
+  /// 构造测试容器：可预置开始日、已验收天数、固定上海时刻和闪卡数据。
+  (ProviderContainer, Directory, AppDatabase, LearningDatabase, SettingsStore, UiState) makeWorkspaceEnv({
+    DateTime? fixedNow,
+    bool seedPlan = true,
+    int startDayKey = 20261201,
+    int acceptedCount = 15,
+    bool seedTodayBatchCompleted = false,
+  }) {
+    final tmp = Directory.systemTemp.createTempSync('fldoc_ws_');
+    AppPaths.setForTest(tmp.path);
+    final docDb = AppDatabase.inMemory();
+    final learnDb = LearningDatabase.inMemory();
+    final ui = UiState({});
+    final store = SettingsStore(p.join(tmp.path, 'settings.json'));
+    store.save(
+      AppSettings.defaultSettings()
+          .copyWith('oobeCompleted', true)
+          .copyWith('libraryRoots', [fixturesRoot.replaceAll('\\', '/')]),
+    );
+    DateTime nowFn() => fixedNow ?? DateTime.utc(2026, 12, 18, 1, 0); // 上海 2026-12-18 09:00
+
+    if (seedPlan) {
+      final repo = LearningRepository(learnDb, now: nowFn);
+      final plan = repo.importPlan(samplePlanMd);
+      repo.selectPlan(plan.id, startDayKey);
+      for (var d = 1; d <= acceptedCount; d++) {
+        repo.accept(versionId: plan.id, day: d, summary: 'Day $d 已完成', allTodosDone: true);
+      }
+      if (seedTodayBatchCompleted) {
+        final dk = learningDayKey(nowFn());
+        learnDb.upsertRecord('card_batch', {
+          'id': 'batch-$dk',
+          'day_key': dk,
+          'card_ids_json': '["c-done"]',
+          'status': 'ready',
+          'created_at': nowFn().millisecondsSinceEpoch,
+        });
+        learnDb.upsertRecord('deck', {'id': kDailyDeckId, 'name': 'AI 每日新卡', 'description': '', 'sort_order': 0, 'created_at': 1});
+        learnDb.upsertRecord('card', {
+          'id': 'c-done',
+          'deck_id': kDailyDeckId,
+          'front': 'Q',
+          'back': 'A',
+          'tags_json': '[]',
+          'sort_order': 0,
+          'source': 'daily',
+          'batch_day_key': dk,
+          'created_at': 1,
+        });
+        learnDb.upsertRecord('review_state', {
+          'id': 'c-done',
+          'streak': 1,
+          'interval_days': 1,
+          'due_at_ms': nowFn().add(const Duration(days: 1)).millisecondsSinceEpoch,
+          'learning_remaining': 0,
+          'learning_day_key': dk,
+          'last_reviewed_at_ms': nowFn().millisecondsSinceEpoch,
+          'total_reviews': 4,
+          'lapse_count': 0,
+        });
+      }
+    }
+
+    final container = ProviderContainer(
+      overrides: [
+        databaseProvider.overrideWithValue(docDb),
+        learningDatabaseProvider.overrideWithValue(learnDb),
+        learningClockProvider.overrideWithValue(nowFn),
+        uiStateProvider.overrideWithValue(ui),
+        windowServiceProvider.overrideWithValue(null),
+        settingsStoreProvider.overrideWithValue(store),
+        credentialStoreProvider.overrideWithValue(MemoryCredentialStore()),
+        rgServiceProvider.overrideWithValue(RgService.local()),
+      ],
+    );
+    return (container, tmp, docDb, learnDb, store, ui);
+  }
+
+  testWidgets('Android 手机端（窄屏 + 大字）：默认今日、落后天数、推迟/撤销、验收推进与成长页右上角设置入口', (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1;
+    // 同时验证大字号缩放不溢出错位
+    tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+    final (container, tmp, docDb, learnDb, store, ui) = makeWorkspaceEnv(
+      seedTodayBatchCompleted: true,
+    );
+    addTearDown(() {
+      tester.platformDispatcher.clearTextScaleFactorTestValue();
+      tester.view.reset();
+      container.dispose();
+      store.dispose();
+      ui.dispose();
+      docDb.close();
+      learnDb.close();
+      tmp.deleteSync(recursive: true);
+    });
+
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const FlDocApp(platform: TargetPlatform.android),
+    ));
+    await tester.pumpAndSettle();
+
+    // 默认打开今日 + 底部五栏导航
+    expect(find.byKey(const ValueKey('android-bottom-nav')), findsOneWidget);
+    for (final label in ['今日', '闪卡', '知识库', '路线', '成长']) {
+      expect(find.text(label), findsWidgets);
+    }
+    expect(find.text('MY LEARNING SPACE'), findsOneWidget);
+    expect(find.text('今日学习'), findsOneWidget);
+    expect(find.text('测试样例'), findsOneWidget);
+
+    // 计划 Day 18、实际 Day 16 -> 显示落后 2 天、推迟按钮（余 3）
+    expect(find.text('Day 16 / 168'), findsOneWidget);
+    expect(find.text('落后 2 天'), findsOneWidget);
+    expect(find.text('推迟一天 (余3)'), findsOneWidget);
+
+    // 点击「推迟一天」-> 落后变为 1 天，按钮变为「撤销推迟 (余2)」
+    await tester.tap(find.text('推迟一天 (余3)'));
+    await tester.pumpAndSettle();
+    expect(find.text('落后 1 天'), findsOneWidget);
+    expect(find.text('撤销推迟 (余2)'), findsOneWidget);
+
+    // 撤销推迟 -> 退回额度，恢复落后 2 天
+    await tester.tap(find.text('撤销推迟 (余2)'));
+    await tester.pumpAndSettle();
+    expect(find.text('落后 2 天'), findsOneWidget);
+    expect(find.text('推迟一天 (余3)'), findsOneWidget);
+
+    // 勾完 Day 16 全部非闪卡 Todo（闪卡类已因 seedTodayBatchCompleted 自动勾选）
+    final day16 = container.read(learningRepositoryProvider).planVersion(
+          container.read(learningRepositoryProvider).selection()!.versionId,
+        )!.dayAt(16)!;
+    for (final todo in day16.todos) {
+      if (todo.category.name == 'flashcard') continue;
+      final finder = find.text(todo.title);
+      await tester.ensureVisible(finder);
+      await tester.tap(finder);
+      await tester.pumpAndSettle();
+    }
+
+    // 全部 Todo 勾完后出现「确认验收」按钮
+    final acceptBtn = find.text('确认验收');
+    await tester.ensureVisible(acceptBtn);
+    expect(acceptBtn, findsOneWidget);
+    await tester.tap(acceptBtn);
+    await tester.pumpAndSettle();
+
+    // 验收弹窗提交摘要 -> 推进到 Day 17，落后变为 1 天
+    await tester.enterText(find.byType(TextBox).last, 'Day 16 独立编码及单测通过');
+    await tester.tap(find.text('确认验收').last);
+    await tester.pumpAndSettle();
+    expect(find.text('Day 17 / 168'), findsOneWidget);
+    expect(find.text('落后 1 天'), findsOneWidget);
+
+    // 切到「成长」页 -> 右上角有设置入口，点击可进入学习同步设置
+    await tester.tap(find.text('成长').last);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mobile-growth-settings-btn')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('mobile-growth-settings-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('学习同步与迁移'), findsOneWidget);
+    expect(find.byKey(const ValueKey('sync-pair-submit-btn')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Android 平板宽屏：左侧五栏与底部设置入口 + 三栏宽屏布局', (tester) async {
+    tester.view.physicalSize = const Size(1024, 768);
+    tester.view.devicePixelRatio = 1;
+    final (container, tmp, docDb, learnDb, store, ui) = makeWorkspaceEnv();
+    addTearDown(() {
+      tester.view.reset();
+      container.dispose();
+      store.dispose();
+      ui.dispose();
+      docDb.close();
+      learnDb.close();
+      tmp.deleteSync(recursive: true);
+    });
+
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const FlDocApp(platform: TargetPlatform.android),
+    ));
+    await tester.pumpAndSettle();
+
+    // 平板宽屏隐藏手机底部导航，改为左侧五栏 + 底部设置入口
+    expect(find.byKey(const ValueKey('android-bottom-nav')), findsNothing);
+    expect(find.byKey(const ValueKey('tablet-sidebar-settings-btn')), findsOneWidget);
+    expect(find.text('今日学习'), findsOneWidget);
+    expect(find.text('AI 学习助手'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Windows 桌面端：左侧导航轨、闪卡抽背、快捷键切回知识库打开文档', (tester) async {
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1;
+    final (container, tmp, docDb, learnDb, store, ui) = makeWorkspaceEnv();
+    addTearDown(() {
+      tester.view.reset();
+      container.dispose();
+      store.dispose();
+      ui.dispose();
+      docDb.close();
+      learnDb.close();
+      tmp.deleteSync(recursive: true);
+    });
+
+    // 预置一张卡用于验证抽背界面
+    final deckRepo = DeckRepository(learnDb, now: container.read(learningClockProvider));
+    final dk = learningDayKey(container.read(learningClockProvider)());
+    deckRepo.createDeck('核心卡组', id: 'd-test');
+    deckRepo.saveCard(
+      id: 'c-test',
+      deckId: 'd-test',
+      front: '什么是学习日换日规则？',
+      back: '固定 UTC+8，每天上海时间 04:00 换日。',
+      source: 'daily',
+      batchDayKey: dk,
+    );
+
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const FlDocApp(platform: TargetPlatform.windows),
+    ));
+    for (var i = 0; i < 40; i++) {
+      if (container.read(libraryProvider).loadedOnce) break;
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pumpAndSettle();
+
+    // 默认在今日，显示 Windows 左侧五栏导航与底部设置入口
+    expect(find.byKey(const ValueKey('desktop-nav-rail')), findsOneWidget);
+    expect(find.byKey(const ValueKey('desktop-rail-settings-btn')), findsOneWidget);
+    expect(find.text('今日学习'), findsOneWidget);
+
+    // 切到闪卡并完成一次翻面抽背
+    await tester.tap(find.text('闪卡').first);
+    await tester.pumpAndSettle();
+    expect(find.text('开始今日复习'), findsOneWidget);
+    await tester.tap(find.text('开始今日复习'));
+    await tester.pumpAndSettle();
+    expect(find.text('什么是学习日换日规则？'), findsOneWidget);
+    await tester.tap(find.text('显示答案'));
+    await tester.pumpAndSettle();
+    expect(find.text('固定 UTC+8，每天上海时间 04:00 换日。'), findsOneWidget);
+    await tester.tap(find.text('记住'));
+    await tester.pumpAndSettle();
+    expect(container.read(reviewRepositoryProvider).state('c-test')?.totalReviews, 1);
+
+    // 桌面快捷键 Ctrl+3 切回知识库并打开文档
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.digit3);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.pumpAndSettle();
+    expect(container.read(learningNavProvider).tab, LearningTab.knowledge);
+
+    await tester.tap(find.text('Riverpod').last);
+    for (var i = 0; i < 30 && container.read(navigationProvider).page == null; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(container.read(navigationProvider).page?.lib.name, 'Riverpod');
+    expect(tester.takeException(), isNull);
+  });
+}
