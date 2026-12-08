@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flstudy/app/app.dart';
 import 'package:flstudy/app/learning_navigation.dart';
@@ -20,6 +21,7 @@ import 'package:flstudy/features/settings/settings_model.dart';
 import 'package:flstudy/features/settings/settings_store.dart';
 import 'package:flstudy/features/window/ui_state.dart';
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -107,6 +109,88 @@ void main() {
     return (container, tmp, docDb, learnDb, store, ui);
   }
 
+  testWidgets('Fluent 布局在窗口、分屏和触屏尺寸下可渲染', (tester) async {
+    final (container, tmp, docDb, learnDb, store, uiState) = makeWorkspaceEnv(seedTodayBatchCompleted: true);
+    final capturePath = Platform.environment['FLSTUDY_CAPTURE_DIR'];
+    addTearDown(() {
+      tester.view.reset();
+      container.dispose();
+      store.dispose();
+      uiState.dispose();
+      docDb.close();
+      learnDb.close();
+      tmp.deleteSync(recursive: true);
+    });
+    tester.view.devicePixelRatio = 1;
+    final key = GlobalKey();
+    if (capturePath != null) {
+      await tester.runAsync(() async {
+        final fontPath = Platform.environment['FLSTUDY_CAPTURE_FONT'] ??
+            (Platform.isWindows ? p.join(Platform.environment['SystemRoot']!, 'Fonts', 'msyh.ttc') : null);
+        if (fontPath == null) throw StateError('截图需要通过 FLSTUDY_CAPTURE_FONT 指定中文字体');
+        final font = ByteData.sublistView(await File(fontPath).readAsBytes());
+        await (FontLoader('MaterialIcons')..addFont(rootBundle.load('fonts/MaterialIcons-Regular.otf'))).load();
+        for (final family in ['Microsoft YaHei UI', 'Segoe UI']) {
+          await (FontLoader(family)..addFont(Future.value(font))).load();
+        }
+        if (Platform.isWindows) {
+          final mono = File(p.join(Platform.environment['SystemRoot']!, 'Fonts', 'consola.ttf'));
+          await (FontLoader('Consolas')..addFont(Future.value(ByteData.sublistView(await mono.readAsBytes())))).load();
+        }
+        for (final family in ['FluentIcons', 'SegoeIcons']) {
+          final asset = 'packages/fluent_ui/fonts/$family.ttf';
+          await (FontLoader('packages/fluent_ui/$family')..addFont(rootBundle.load(asset))).load();
+        }
+      });
+    }
+    Future<void> capture(String name) async {
+      if (capturePath == null) return;
+      final boundary = key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+      await tester.runAsync(() async {
+        final image = await boundary.toImage();
+        try {
+          final pixels = await image.toByteData(format: ui.ImageByteFormat.png);
+          final file = File(p.join(capturePath, '$name.png'));
+          file.parent.createSync(recursive: true);
+          file.writeAsBytesSync(pixels!.buffer.asUint8List(pixels.offsetInBytes, pixels.lengthInBytes));
+        } finally {
+          image.dispose();
+        }
+      });
+    }
+    const viewports = [
+      ('windows-wide', TargetPlatform.windows, Size(1280, 800)),
+      ('windows-narrow', TargetPlatform.windows, Size(680, 760)),
+      ('macos', TargetPlatform.macOS, Size(1100, 800)),
+      ('tablet-landscape', TargetPlatform.android, Size(1180, 780)),
+      ('tablet-portrait', TargetPlatform.android, Size(820, 1150)),
+      ('tablet-split', TargetPlatform.android, Size(570, 880)),
+      ('android-phone', TargetPlatform.android, Size(390, 844)),
+    ];
+    for (final (name, platform, size) in viewports) {
+      tester.view.physicalSize = size;
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: RepaintBoundary(key: key, child: FlDocApp(key: ValueKey(platform), platform: platform)),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('今日学习'), findsOneWidget, reason: name);
+      expect(tester.takeException(), isNull, reason: name);
+      await capture(name);
+    }
+    final repo = container.read(learningRepositoryProvider);
+    final selection = repo.selection()!;
+    final task = repo.planVersion(selection.versionId)!.dayAt(repo.progress()!.actualDay!)!;
+    final todo = task.todos.first;
+    await capture('todo-01-before');
+    repo.setTodo(selection.versionId, task.day, todo.id, true);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 65));
+    await capture('todo-02-transition');
+    await tester.pumpAndSettle();
+    await capture('todo-03-after');
+  });
+
   testWidgets('Android 手机端（窄屏 + 大字）：默认今日、落后天数、推迟/撤销、验收推进与成长页右上角设置入口', (tester) async {
     tester.view.physicalSize = const Size(360, 780);
     tester.view.devicePixelRatio = 1;
@@ -137,7 +221,7 @@ void main() {
     for (final label in ['今日', '闪卡', '知识库', '路线', '成长']) {
       expect(find.text(label), findsWidgets);
     }
-    expect(find.text('MY LEARNING SPACE'), findsOneWidget);
+    expect(find.text('MY LEARNING SPACE'), findsNothing);
     expect(find.text('今日学习'), findsOneWidget);
     expect(find.text('测试样例'), findsOneWidget);
 

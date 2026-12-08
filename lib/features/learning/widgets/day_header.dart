@@ -46,16 +46,6 @@ class DayHeader extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'MY LEARNING SPACE',
-                    style: TextStyle(
-                      fontSize: 11,
-                      letterSpacing: 1.1,
-                      fontWeight: FontWeight.w500,
-                      color: mutedText,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
                     '今日学习',
                     style: TextStyle(
                       fontSize: 28,

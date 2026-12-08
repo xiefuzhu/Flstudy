@@ -1,12 +1,14 @@
 import '../../core/learning_day.dart';
 
-/// 168 天内累计最多推迟天数。
+/// 当前路线累计最多推迟天数。
 const int kMaxPostponeDays = 3;
 
 /// 每日训练预算（分钟），超出只统计不拦截。
 const int kDailyBudgetMinutes = 60;
 
-/// 路线进度快照，全部由「开始日、今天、推迟记录、验收记录」推导，不单独存储。
+typedef PauseInterval = ({int start, int? end});
+
+/// 路线进度由开始日、今天、暂停区间、推迟和验收记录推导。
 class LearningProgress {
   const LearningProgress({
     required this.totalDays,
@@ -18,6 +20,8 @@ class LearningProgress {
     required this.postponeDays,
     required this.postponedToday,
     required this.finished,
+    this.paused = false,
+    this.pausedDays = 0,
   });
 
   final int totalDays;
@@ -36,8 +40,10 @@ class LearningProgress {
   /// 截至今天已生效的推迟学习日（升序）。
   final List<int> postponeDays;
   final bool postponedToday;
+  final bool paused;
+  final int pausedDays;
 
-  /// 168 天全部验收。
+  /// 路线中的学习日已全部验收。
   final bool finished;
 
   bool get notStarted => elapsedDays <= 0;
@@ -56,7 +62,7 @@ class LearningProgress {
   bool get todayDone => !notStarted && actualDay == null;
 
   /// 计划第 [day] 天对应的学习日（按目前已生效的推迟推算，此后不再推迟时成立）。
-  int dayKeyOfPlanDay(int day) => addLearningDays(startDayKey, day - 1 + postponesUsed);
+  int dayKeyOfPlanDay(int day) => addLearningDays(startDayKey, day - 1 + postponesUsed + pausedDays);
 
   /// 路线结束学习日，随推迟顺延。
   int get endDayKey => dayKeyOfPlanDay(totalDays);
@@ -66,6 +72,7 @@ class LearningProgress {
 
   /// 当前是否可以「推迟一天」。
   PostponeCheck checkPostpone() {
+    if (paused) return const PostponeCheck.denied('请先恢复路线');
     if (notStarted) return const PostponeCheck.denied('路线尚未开始');
     if (finished) return const PostponeCheck.denied('路线已全部完成');
     if (postponedToday) return const PostponeCheck.denied('今天已经推迟');
@@ -75,7 +82,7 @@ class LearningProgress {
   }
 
   /// 能否验收第 [day] 天：只能验收实际任务，不能提前学后续课程。
-  bool canAccept(int day) => !notStarted && actualDay == day;
+  bool canAccept(int day) => !paused && !notStarted && actualDay == day;
 }
 
 class PostponeCheck {
@@ -88,15 +95,28 @@ class PostponeCheck {
 /// 计算路线进度。
 ///
 /// [postponeDayKeys] 为未撤销的推迟学习日；晚于今天的记录不计入（不能预先推迟）。
-/// [acceptedDays] 为当前路线版本中已验收的 Day 编号。
+/// [acceptedDays] 为当前路线实例中已验收的 Day 编号。暂停区间按跨过的 04:00 次数顺延。
 LearningProgress computeProgress({
   required int totalDays,
   required int startDayKey,
   required int todayKey,
   required Iterable<int> postponeDayKeys,
   required Set<int> acceptedDays,
+  List<PauseInterval> pauses = const [],
 }) {
-  final elapsed = learningDaysBetween(startDayKey, todayKey) + 1;
+  var lastEnd = startDayKey;
+  var pausedDays = 0;
+  var paused = false;
+  for (final pause in [...pauses]..sort((a, b) => a.start.compareTo(b.start))) {
+    if (pause.start > todayKey) break;
+    if (pause.end == null) paused = true;
+    final start = pause.start > lastEnd ? pause.start : lastEnd;
+    final end = pause.end == null || pause.end! > todayKey ? todayKey : pause.end!;
+    if (end <= start) continue;
+    pausedDays += learningDaysBetween(start, end);
+    lastEnd = end;
+  }
+  final elapsed = learningDaysBetween(startDayKey, todayKey) + 1 - pausedDays;
   final postpones = [
     for (final k in postponeDayKeys.toSet())
       if (k >= startDayKey && k <= todayKey) k,
@@ -120,6 +140,8 @@ LearningProgress computeProgress({
     postponeDays: postpones,
     postponedToday: postpones.contains(todayKey),
     finished: finished,
+    paused: paused,
+    pausedDays: pausedDays,
   );
 }
 

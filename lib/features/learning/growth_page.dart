@@ -101,6 +101,7 @@ class GrowthPage extends ConsumerWidget {
 
     final plan = st.plan;
     final progress = st.progress;
+    final archived = ref.read(learningRepositoryProvider).revisionAcceptances();
 
     return ColoredBox(
       color: pageBg,
@@ -148,7 +149,7 @@ class GrowthPage extends ConsumerWidget {
             spacing: 10,
             runSpacing: 10,
             children: [
-              _MiniStat(label: '已验收天数', value: '${st.acceptedDays.length} / ${plan?.totalDays ?? 168}'),
+              _MiniStat(label: '已验收天数', value: '${st.acceptedDays.length} / ${plan?.totalDays ?? 0}'),
               _MiniStat(label: '已用推迟', value: '${st.postponeDayKeys.length} / 3 天'),
               _MiniStat(label: '今日总用时', value: '${st.totalStudyMinutesToday} min'),
               _MiniStat(label: '算法完成', value: '${st.algorithmDone} / ${st.algorithmTotal}'),
@@ -192,12 +193,19 @@ class GrowthPage extends ConsumerWidget {
             trailing: '共 ${st.acceptances.length} 项',
           ),
           const SizedBox(height: 12),
+          if (archived.isNotEmpty) ...[
+            sectionCard('旧版本验收', Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+              for (final item in archived)
+                Padding(padding: const EdgeInsets.only(bottom: 6), child: Text('Day ${item.day} · ${item.title}\n${item.summary}')),
+            ])),
+            const SizedBox(height: 12),
+          ],
 
           // 推迟记录
           sectionCard(
             '推迟记录',
             st.postponeDayKeys.isEmpty
-                ? Text('尚未使用推迟额度（168 天内最多 3 天）。', style: TextStyle(fontSize: 13, color: muted))
+                ? Text('尚未使用推迟额度，最多可推迟 3 天。', style: TextStyle(fontSize: 13, color: muted))
                 : Wrap(
                     spacing: 8,
                     runSpacing: 6,
@@ -276,9 +284,6 @@ class GrowthPage extends ConsumerWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('模拟面试由专人线下辅助，本页仅登记计划日期与面试结果，不提供应用内出题。',
-                      style: TextStyle(fontSize: 12, color: muted)),
-                  const SizedBox(height: 8),
                   for (final d in plan.interviewDays)
                     Builder(
                       builder: (context) {

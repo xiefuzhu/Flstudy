@@ -35,6 +35,11 @@ services:
       PAIR_CODE_TTL_MINUTES: ${PAIR_CODE_TTL_MINUTES:-10}
       DAILY_CHECK_INTERVAL_MS: ${DAILY_CHECK_INTERVAL_MS:-60000}
       SSE_HEARTBEAT_MS: ${SSE_HEARTBEAT_MS:-25000}
+      LIBRARY_STORAGE_DIR: /app/data/library
+      LIBRARY_MAX_BLOB_BYTES: ${LIBRARY_MAX_BLOB_BYTES:-536870912}
+    volumes:
+      - librarydata:/app/data/library
 
 volumes:
   pgdata:
+  librarydata:

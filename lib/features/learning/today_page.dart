@@ -33,6 +33,11 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     if (day == null) return;
     final summary = await showAcceptanceDialog(context, day: day);
     if (summary == null || !mounted) return;
+    final current = ref.read(learningControllerProvider);
+    if (current.selection?.instanceId != st.selection?.instanceId || current.currentDay?.taskId != day.taskId) {
+      ref.read(noticeProvider.notifier).show('当前任务已更新，请重新确认验收');
+      return;
+    }
     ref.read(learningControllerProvider.notifier).confirmAcceptance(summary);
   }
 
@@ -126,16 +131,26 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       onUndoPostpone: ctl.undoPostponeToday,
     );
 
-    final coreCard = CoreTaskCard(
-      day: day,
-      progress: progress,
-      todoDone: st.todoDone,
-      allTodosDone: st.allTodosDone,
-      canConfirmAcceptance: st.canConfirmAcceptance,
-      onToggleTodo: ctl.toggleTodo,
-      onOpenFlashcards: () => ref.read(learningNavProvider.notifier).openReview(),
-      onOpenReference: (refStr) => openLearningReference(ref, refStr),
-      onConfirmAcceptance: () => _handleAcceptance(st),
+    final coreCard = AnimatedSwitcher(
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 150),
+      layoutBuilder: (current, previous) => Stack(alignment: Alignment.topCenter, children: [
+        for (final child in previous)
+          Positioned(top: 0, left: 0, right: 0, child: IgnorePointer(child: ExcludeSemantics(child: child))),
+        ?current,
+      ]),
+      child: CoreTaskCard(
+        key: ValueKey((st.selection?.instanceId, day.taskId)),
+        day: day,
+        progress: progress,
+        todoDone: st.todoDone,
+        allTodosDone: st.allTodosDone,
+        canConfirmAcceptance: st.canConfirmAcceptance,
+        onToggleTodo: ctl.toggleTodo,
+        onOpenFlashcards: () => ref.read(learningNavProvider.notifier).openReview(),
+        onOpenReference: (refStr) => openLearningReference(ref, refStr, plan: plan),
+        unavailableReferences: {for (final entry in plan.sharedReferences.entries) if (entry.value.fileId == null) entry.key},
+        onConfirmAcceptance: () => _handleAcceptance(st),
+      ),
     );
 
     final statsGrid = _StatsGrid(
@@ -518,12 +533,10 @@ class _EmptyPlanView extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Text('MY LEARNING SPACE', style: TextStyle(fontSize: 11, letterSpacing: 1.1, color: muted)),
-              const SizedBox(height: 4),
               const Text('欢迎来到学习工作台', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
               Text(
-                '导入 168 天学习路线 Markdown，或先载入内置测试样例路线开始体验；如果已在其他设备学习，可先到设置绑定同步账号。',
+                '导入学习路线，或载入内置样例。要继续其他设备上的进度，请先在设置中绑定账号。',
                 style: TextStyle(fontSize: 13.5, height: 1.5, color: muted),
               ),
               const SizedBox(height: 18),

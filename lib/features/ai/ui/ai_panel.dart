@@ -98,16 +98,8 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     }
   }
 
-  void _jumpCitation(ChatCitation c) {
-    ref.read(navigationProvider.notifier).open(
-          DocLocation(
-            libKey: c.libKey,
-            versionId: c.versionId,
-            page: c.page,
-            anchor: c.anchor.isEmpty ? null : c.anchor,
-            highlight: c.breadcrumb.isNotEmpty ? c.breadcrumb.split('>').last.trim() : null,
-          ),
-        );
+  void _jumpCitation(ChatCitation citation) {
+    ref.read(aiControllerProvider.notifier).openCitation(citation);
   }
 
   void _openAiSettings() {

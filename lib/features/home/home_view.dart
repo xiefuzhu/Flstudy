@@ -12,9 +12,11 @@ import '../library/library_controller.dart';
 import '../library/library_transfer.dart';
 import '../library/manifest_generator.dart';
 import '../library/models.dart';
+import '../library/sharing_dialog.dart';
 import '../library/validator/library_validator.dart';
 import '../reader/navigation/navigation_controller.dart';
 import '../settings/settings_controller.dart';
+import '../sync/account_scope.dart';
 
 /// Home view: responsive library card overview (FR-HOME-01..06).
 class HomeView extends ConsumerWidget {
@@ -29,9 +31,13 @@ class HomeView extends ConsumerWidget {
   final void Function(Library lib) onValidateLibrary;
   final bool mac;
 
-  Future<void> _addRoot(WidgetRef ref) async {
+  Future<void> _addRoot(BuildContext context, WidgetRef ref) async {
+    if (ref.read(accountSpaceProvider)?.isBound == true) {
+      await ref.read(libraryTransferProvider).adoptFolders(context);
+      return;
+    }
     final dir = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库根目录');
-    if (dir == null || dir.trim().isEmpty) return;
+    if (!context.mounted || dir == null || dir.trim().isEmpty) return;
     final norm = dir.replaceAll('\\', '/');
     final roots = List<String>.of(ref.read(settingsProvider).libraryRoots);
     if (!roots.contains(norm)) {
@@ -48,6 +54,7 @@ class HomeView extends ConsumerWidget {
     final valMap = ref.watch(validationResultsProvider);
     final theme = FluentTheme.of(context);
     final transfer = ref.read(libraryTransferProvider);
+    final canShare = ref.watch(syncStatusProvider).isBound;
 
     if (libState.loading && !libState.loadedOnce) {
       return const Center(child: ProgressRing());
@@ -55,7 +62,7 @@ class HomeView extends ConsumerWidget {
 
     if (libState.libraries.isEmpty) {
       return _EmptyHome(
-        onAddRoot: () => _addRoot(ref),
+        onAddRoot: () => _addRoot(context, ref),
         onImportPackage: transfer.importPackage,
         onImport: onImportLibrary,
       );
@@ -71,7 +78,7 @@ class HomeView extends ConsumerWidget {
           const SizedBox(height: 16),
           Wrap(spacing: 10, runSpacing: 8, children: [
             FilledButton(onPressed: transfer.importPackage, child: const Text('导入资料包')),
-            Button(onPressed: () => _addRoot(ref), child: const Text('添加根目录')),
+            Button(onPressed: () => _addRoot(context, ref), child: Text(ref.read(accountSpaceProvider)?.isBound == true ? '导入文件夹' : '添加根目录')),
             Button(onPressed: onImportLibrary, child: const Text('从网站制作文档库')),
           ]),
           const SizedBox(height: 24),
@@ -98,6 +105,7 @@ class HomeView extends ConsumerWidget {
                         items: [
                           MenuFlyoutItem(text: const Text('导出资料包'), onPressed: () => transfer.exportPackage(lib)),
                           MenuFlyoutItem(text: const Text('分享资料包'), onPressed: () => transfer.sharePackage(lib, libraryShareOrigin(context))),
+                          if (canShare) MenuFlyoutItem(text: const Text('发送账号邀请'), onPressed: () => showShareComposer(context, ref, directory: lib.dir)),
                           MenuFlyoutItem(text: const Text('校验文档库'), onPressed: () => onValidateLibrary(lib)),
                           if (lib.format == LibraryFormat.plain)
                             MenuFlyoutItem(text: const Text('生成 manifest'), onPressed: () => _confirmGenerateManifest(context, ref, lib)),
@@ -144,6 +152,7 @@ class HomeView extends ConsumerWidget {
                   onOpen: () => ref.read(navigationProvider.notifier).openLibrary(lib),
                   onExport: () => transfer.exportPackage(lib),
                   onShare: (origin) => transfer.sharePackage(lib, origin),
+                   onShareToAccount: canShare ? () => showShareComposer(context, ref, directory: lib.dir) : null,
                   onValidate: () => onValidateLibrary(lib),
                   onGenerateManifest: lib.format == LibraryFormat.plain
                       ? () => _confirmGenerateManifest(context, ref, lib)
@@ -228,6 +237,7 @@ class _LibraryCard extends StatefulWidget {
     required this.onOpen,
     required this.onExport,
     required this.onShare,
+    this.onShareToAccount,
     required this.onValidate,
     this.onGenerateManifest,
     required this.onRebuildIndex,
@@ -240,6 +250,7 @@ class _LibraryCard extends StatefulWidget {
   final VoidCallback onOpen;
   final VoidCallback onExport;
   final ValueChanged<Rect?> onShare;
+  final VoidCallback? onShareToAccount;
   final VoidCallback onValidate;
   final VoidCallback? onGenerateManifest;
   final VoidCallback onRebuildIndex;
@@ -266,6 +277,8 @@ class _LibraryCardState extends State<_LibraryCard> {
         items: [
           MenuFlyoutItem(text: const Text('导出资料包'), onPressed: widget.onExport),
           MenuFlyoutItem(text: const Text('分享资料包'), onPressed: () => widget.onShare(libraryShareOrigin(context))),
+          if (widget.onShareToAccount != null)
+            MenuFlyoutItem(text: const Text('发送账号邀请'), onPressed: widget.onShareToAccount),
           const MenuFlyoutSeparator(),
           MenuFlyoutItem(
             leading: const Icon(FluentIcons.check_list, size: 14),

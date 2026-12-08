@@ -1,4 +1,5 @@
 // 服务配置：全部来自环境变量，模型密钥与数据库密码只通过部署环境注入。
+import { fileURLToPath } from 'node:url';
 
 function int(name, def) {
   const v = process.env[name];
@@ -9,6 +10,11 @@ function int(name, def) {
 }
 
 export function loadConfig(env = process.env) {
+  const rawBlobLimit = env.LIBRARY_MAX_BLOB_BYTES || '536870912';
+  const libraryMaxBlobBytes = Number(rawBlobLimit);
+  if (!/^\d+$/u.test(rawBlobLimit) || !Number.isSafeInteger(libraryMaxBlobBytes) || libraryMaxBlobBytes <= 0) {
+    throw new Error('LIBRARY_MAX_BLOB_BYTES 应为正整数');
+  }
   return {
     port: int('PORT', 8787),
     host: env.HOST || '0.0.0.0',
@@ -25,5 +31,7 @@ export function loadConfig(env = process.env) {
     dailyCheckIntervalMs: int('DAILY_CHECK_INTERVAL_MS', 60000),
     sseHeartbeatMs: int('SSE_HEARTBEAT_MS', 25000),
     maxBodyBytes: int('MAX_BODY_BYTES', 2 * 1024 * 1024),
+    libraryDir: env.LIBRARY_STORAGE_DIR || fileURLToPath(new URL('../data/library/', import.meta.url)),
+    libraryMaxBlobBytes,
   };
 }

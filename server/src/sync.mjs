@@ -1,5 +1,6 @@
 // 学习数据同步：提交操作（幂等、版本冲突、答题并发）与按游标增量拉取。
 import { getRecord, withTx, writeRecord } from './db.mjs';
+import { isLearningDayKey, readPauseIntervals } from './learning_day.mjs';
 import { applyPostpone } from './postpone.mjs';
 
 /** 与客户端 kSyncEntities 一致。 */
@@ -11,6 +12,16 @@ export const ENTITIES = new Set([
 
 const KINDS = new Set(['upsert', 'delete', 'review']);
 const MAX_OPS = 500;
+const INSTANCE_ID = /^(?:instance|legacy)-[\w-]+$/;
+
+// V1 更新已存在的学习记录时，不覆盖它不认识的归属字段。
+const INSTANCE_FIELDS = new Map([
+  ['todo_state', ['instance_id', 'task_id']], ['acceptance', ['instance_id']],
+  ['coding_session', ['instance_id']], ['code_submission', ['instance_id']],
+  ['algorithm_record', ['instance_id', 'task_id']], ['interview_record', ['instance_id', 'task_id']],
+  ['study_time', ['instance_id', 'task_id']],
+  ['card_batch', ['instance_id', 'route_version_id', 'route_revision', 'plan_state_version', 'instance_revision', 'task_id', 'carried_from']],
+]);
 
 export class SyncError extends Error {
   constructor(message, status = 400) {
@@ -106,7 +117,35 @@ async function applyGeneric(c, { accountId, deviceId, op, base }) {
   const cur = await getRecord(c, accountId, op.entity, op.record_id, { forUpdate: true });
   const curV = cur?.version ?? 0;
   const deleting = op.kind === 'delete';
-  const data = deleting ? (cur?.data ?? null) : (op.payload ?? {});
+  const data = deleting ? (cur?.data ?? null) : { ...op.payload };
+  const current = { entity: op.entity, id: op.record_id, version: curV, deleted: cur?.deleted ?? true, data: cur?.data ?? null };
+  const reject = (message) => ({ status: 'rejected', message, records: [current] });
+  if (!deleting) {
+    for (const field of INSTANCE_FIELDS.get(op.entity) ?? []) {
+      if (data[field] == null && cur?.data?.[field] != null) data[field] = cur.data[field];
+    }
+    if (cur?.data?.instance_id && INSTANCE_FIELDS.has(op.entity) && data.instance_id !== cur.data.instance_id) {
+      return reject('不能变更学习记录所属实例');
+    }
+    if (op.entity === 'plan_state') {
+      if (op.record_id === 'current') {
+        // 活跃资格只来自这个固定主键。保存内容与指针使用独立记录，允许离线基线分批到达。
+        if (data.instance_id != null && (typeof data.instance_id !== 'string' || !INSTANCE_ID.test(data.instance_id) ||
+            typeof data.version_id !== 'string' || !isLearningDayKey(data.start_day_key))) return reject('活跃路线指针无效');
+      } else if (INSTANCE_ID.test(op.record_id)) {
+        if (data.instance_id != null || typeof data.version_id !== 'string' || !isLearningDayKey(data.start_day_key) ||
+            !readPauseIntervals(data.pauses_json)) return reject('学习实例数据无效');
+        const previousVersion = cur?.data?.version_id;
+        const initialLegacy = !previousVersion && op.record_id.startsWith('legacy-') && op.record_id !== `legacy-${data.version_id}`;
+        if (initialLegacy || (previousVersion && previousVersion !== data.version_id && curV === base)) {
+          const revision = await getRecord(c, accountId, 'plan_state', `revision-${op.record_id}-${data.version_id}`);
+          if (!revision || revision.deleted || revision.data?.instance_id !== op.record_id ||
+              revision.data.version_id !== data.version_id ||
+              (previousVersion && revision.data.revision_from !== previousVersion)) return reject('学习实例缺少匹配的路线修订');
+        }
+      }
+    }
+  }
   if (curV !== base) {
     if (cur && cur.deleted === deleting && (deleting || sameData(cur.data, data))) {
       return { status: 'ok', version: curV };
@@ -114,7 +153,7 @@ async function applyGeneric(c, { accountId, deviceId, op, base }) {
     return {
       status: 'conflict',
       message: '该记录已在其他设备修改',
-      records: [{ entity: op.entity, id: op.record_id, version: curV, deleted: cur ? cur.deleted : true, data: cur?.data ?? null }],
+      records: [current],
     };
   }
   if (deleting && (!cur || cur.deleted)) return { status: 'ok', version: curV };

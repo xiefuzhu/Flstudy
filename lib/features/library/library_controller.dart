@@ -4,10 +4,13 @@ import 'dart:io';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../../app/providers.dart';
 import '../../core/log.dart';
 import '../../core/paths.dart';
 import '../reader/links/link_resolver.dart';
 import '../settings/settings_controller.dart';
+import '../sync/account_scope.dart';
+import 'library_cloud.dart';
 import 'models.dart';
 import 'scanner.dart';
 
@@ -53,9 +56,13 @@ class LibraryController extends Notifier<LibraryState> {
 
   @override
   LibraryState build() {
-    _roots = ref.read(settingsProvider).libraryRoots;
-    ref.listen(settingsProvider.select((s) => s.libraryRoots.join('|')), (prev, next) {
-      _roots = ref.read(settingsProvider).libraryRoots;
+    _updateRoots();
+    ref.listen(settingsProvider.select((s) => s.libraryRoots.join('|')), (_, _) {
+      _updateRoots();
+      reload();
+    });
+    ref.listen(libraryCloudProvider.select((s) => s.layoutKey), (_, _) {
+      _updateRoots();
       reload();
     });
     _watcher = LibraryWatcher(_onFsChange);
@@ -64,11 +71,21 @@ class LibraryController extends Notifier<LibraryState> {
     return LibraryState(loading: true);
   }
 
+  void _updateRoots() {
+    _roots = {
+      ...ref.read(settingsProvider).libraryRoots,
+      ...ref.read(libraryCloudProvider).roots,
+    }.toList();
+  }
+
+  Set<String> get _excludedDirs => ref.read(libraryCloudProvider).hiddenDirectories.map(p.normalize).toSet();
+
   List<String> get roots => _roots;
 
   Future<void> reload() async {
     final prev = _inFlight;
     if (prev != null) await prev;
+    if (!ref.mounted) return;
     final c = Completer<void>();
     _inFlight = c.future;
     try {
@@ -83,7 +100,8 @@ class LibraryController extends Notifier<LibraryState> {
       );
       final previous = {for (final l in state.libraries) l.dir: l};
       // Phase 1: fast manifest-only scan so Home becomes interactive well under NFR-01 (<2s).
-      final fastResult = await LibraryScanner.scanAsync(_roots, previous: previous, eagerPageMetas: false);
+      final fastResult = await LibraryScanner.scanAsync(_roots, previous: previous, excludedDirs: _excludedDirs, eagerPageMetas: false);
+      if (!ref.mounted) return;
       _publish(fastResult, null);
       _watcher?.watch(_roots);
       // Phase 2: hydrate front-matter PageMeta & UrlIndex asynchronously in background.
@@ -91,7 +109,7 @@ class LibraryController extends Notifier<LibraryState> {
       if (needsHydrate) {
         final expectedGen = _gen;
         unawaited(LibraryScanner.hydrateMetasAsync(fastResult.libraries).then((hydrated) {
-          if (_gen == expectedGen) {
+          if (ref.mounted && _gen == expectedGen) {
             _publish(ScanResult(hydrated, fastResult.errors), null, bumpGeneration: false);
           }
         }).catchError((Object e, StackTrace st) {
@@ -107,7 +125,8 @@ class LibraryController extends Notifier<LibraryState> {
   }
 
   void _ensureDefaultRoot() {
-    final def = p.normalize(AppPaths.defaultLibraryRoot);
+    final space = ref.read(accountSpaceProvider);
+    final def = p.normalize(space?.isBound == true ? space!.libraryDir : AppPaths.defaultLibraryRoot);
     for (final r in _roots) {
       if (p.equals(p.normalize(r), def)) {
         try {
@@ -120,14 +139,20 @@ class LibraryController extends Notifier<LibraryState> {
   Future<void> _onFsChange(Set<String> dirs, bool rootsChanged) async {
     final prev = _inFlight;
     if (prev != null) await prev;
+    if (!ref.mounted) return;
     final previous = {for (final l in state.libraries) l.dir: l};
     try {
       final result = await LibraryScanner.scanAsync(
         _roots,
         previous: previous,
         onlyDirs: rootsChanged ? null : dirs,
+        excludedDirs: _excludedDirs,
       );
+      if (!ref.mounted) return;
       _publish(result, dirs);
+      if (ref.read(accountSpaceProvider)?.isBound == true) {
+        ref.read(syncControllerProvider).onLibraryChanged();
+      }
       Log.info('libraries reloaded: ${dirs.join(', ')}');
     } catch (e, st) {
       Log.error('incremental reload failed', e, st);

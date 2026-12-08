@@ -148,8 +148,16 @@ class SyncEventHandle {
   }
 }
 
-/// 标准化同步服务地址（去除末尾斜杠）。
-String normalizeServerUrl(String url) => url.trim().replaceAll(RegExp(r'/+$'), '');
+/// 规范主机、默认端口与路径，拒绝作为账号身份不明确的地址片段。
+String normalizeServerUrl(String url) {
+  final parsed = Uri.tryParse(url.trim());
+  if (parsed == null || (parsed.scheme != 'https' && parsed.scheme != 'http') ||
+      !parsed.hasAuthority || parsed.host.isEmpty || parsed.userInfo.isNotEmpty ||
+      parsed.hasQuery || parsed.hasFragment) {
+    return '';
+  }
+  return parsed.normalizePath().toString().replaceAll(RegExp(r'/+$'), '');
+}
 
 /// 版本化同步 HTTP + SSE 客户端。
 class SyncClient {

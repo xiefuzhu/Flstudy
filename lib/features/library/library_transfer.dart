@@ -1,19 +1,24 @@
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
-import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:share_plus/share_plus.dart';
 
 import '../../app/providers.dart';
+import '../../core/atomic_file.dart';
 import '../../core/log.dart';
 import '../../core/paths.dart';
 import '../settings/settings_controller.dart';
+import '../sync/account_scope.dart';
+import 'library_cloud.dart';
 import 'library_controller.dart';
 import 'library_package.dart';
 import 'models.dart';
+import 'scanner.dart';
 
 final libraryTransferProvider = Provider(LibraryTransfer.new);
 
@@ -24,6 +29,91 @@ class LibraryTransfer {
   final Ref _ref;
   bool _busy = false;
 
+  /// 显式选择本机资料，验证并复制到当前账号目录；不挂载外部扫描目录。
+  Future<void> adoptFolders(BuildContext context, {List<String>? sources}) => _run('导入', () async {
+    final space = _ref.read(accountSpaceProvider);
+    if (space == null || !space.isBound) return;
+    var roots = sources;
+    if (roots == null) {
+      final selected = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库或文档库根目录');
+      if (selected == null) return;
+      roots = [selected];
+    }
+    final accountParent = p.dirname(AtomicFile.canonicalizePath(space.directory));
+    final offline = p.join(accountParent, 'offline');
+    final libraries = <String, Library>{};
+    for (final root in roots) {
+      if (!await Directory(root).exists()) continue;
+      final source = AtomicFile.canonicalizePath(root);
+      if (p.equals(source, accountParent) || p.isWithin(source, accountParent) ||
+          (p.isWithin(accountParent, source) && !p.isWithin(offline, source))) {
+        throw const FormatException('不能从其他账号的目录直接导入资料');
+      }
+      final scanned = await LibraryScanner.scanAsync([source], eagerPageMetas: false);
+      for (final lib in scanned.libraries) {
+        libraries[lib.dir] = lib;
+      }
+      if (scanned.libraries.isEmpty) {
+        final single = await Isolate.run(() => LibraryScanner.loadLibrary(source, p.dirname(source), eagerPageMetas: false));
+        if (single != null) libraries[single.dir] = single;
+      }
+    }
+    if (libraries.isEmpty) throw const FormatException('所选目录没有可导入的文档库');
+    final sizes = await Isolate.run(() => {
+      for (final dir in libraries.keys)
+        dir: Directory(dir).listSync(recursive: true, followLinks: false).whereType<File>().fold(0, (n, f) => n + f.lengthSync()),
+    });
+    if (!context.mounted || !_ref.mounted) return;
+    final checked = <String>{};
+    final confirmed = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
+      builder: (ctx, update) => ContentDialog(
+        title: Text('导入到「${space.accountName ?? space.accountId}」'),
+        content: SizedBox(width: 460, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+          const Text('勾选复制到此账号的文档库，原目录保留。后续可在账号副本中编辑。'),
+          const SizedBox(height: 8),
+          Flexible(child: ListView(shrinkWrap: true, children: [
+            for (final lib in libraries.values) Padding(
+              padding: const EdgeInsets.symmetric(vertical: 4),
+              child: Checkbox(
+                checked: checked.contains(lib.dir),
+                onChanged: (value) => update(() { if (value == true) { checked.add(lib.dir); } else { checked.remove(lib.dir); } }),
+                content: Text('${lib.name} · ${((sizes[lib.dir] ?? 0) / 1048576).toStringAsFixed(2)} MB'),
+              ),
+            ),
+          ])),
+        ])),
+        actions: [
+          Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+          FilledButton(onPressed: checked.isEmpty ? null : () => Navigator.of(ctx).pop(true), child: const Text('复制选中资料')),
+        ],
+      ),
+    ));
+    if (confirmed != true || !_ref.mounted) return;
+    final staging = Directory(space.directory).createTempSync('.adopt-');
+    try {
+      var index = 0;
+      for (final path in checked) {
+        final lib = libraries[path]!;
+        final zip = p.join(staging.path, '${index++}.fldoc.zip');
+        _notice('正在复制「${lib.name}」…');
+        await LibraryPackage.export(lib, zip);
+        final imported = await LibraryPackage.importFile(zip, space.packageDir);
+        await File(zip).delete();
+        if (!_ref.mounted) return;
+        await _ref.read(libraryCloudProvider.notifier).registerImportedRoot(imported.root);
+        if (!_ref.mounted) return;
+        final roots = _ref.read(settingsProvider).libraryRoots;
+        if (!roots.any((r) => p.equals(r, imported.root))) {
+          _ref.read(settingsProvider.notifier).set('libraryRoots', [...roots, imported.root]);
+        }
+      }
+      _ref.read(syncControllerProvider).onLibraryChanged();
+      _notice('已复制 ${checked.length} 个文档库到当前账号');
+    } finally {
+      await _deleteCacheDirectory(staging);
+    }
+  });
+
   Future<void> importPackage() => _run('导入', () async {
     final picked = await FilePicker.pickFiles(
       dialogTitle: '导入资料包',
@@ -33,7 +123,7 @@ class LibraryTransfer {
     if (picked == null) return;
     final source = picked.files.single.path;
     if (source == null) throw const FormatException('无法读取所选文件');
-    final storage = p.join(AppPaths.instance.supportDir, 'imported_packages');
+    final storage = _ref.read(accountSpaceProvider)?.packageDir ?? p.join(AppPaths.instance.supportDir, 'imported_packages');
     _notice('正在导入资料包…');
     final ({String root, String name}) imported;
     try {
@@ -48,6 +138,9 @@ class LibraryTransfer {
       }
     }
     if (!_ref.mounted) return;
+    await _ref.read(libraryCloudProvider.notifier).registerImportedRoot(imported.root);
+    if (!_ref.mounted) return;
+    if (_ref.read(accountSpaceProvider)?.isBound == true) _ref.read(syncControllerProvider).onLibraryChanged();
     final root = imported.root.replaceAll('\\', '/');
     final roots = _ref.read(settingsProvider).libraryRoots;
     if (roots.any(
@@ -120,8 +213,9 @@ class LibraryTransfer {
   );
 
   Future<Directory> _newCacheDirectory() async {
+    final space = _ref.read(accountSpaceProvider);
     final cache = await Directory(
-      p.join(AppPaths.instance.cacheDir, 'library-packages'),
+      p.join(space?.directory ?? AppPaths.instance.cacheDir, 'library-packages'),
     ).create(recursive: true);
     final cutoff = DateTime.now().subtract(const Duration(days: 3));
     await for (final item in cache.list(followLinks: false)) {
@@ -149,7 +243,7 @@ class LibraryTransfer {
     }
     _busy = true;
     try {
-      await operation();
+      await _ref.read(accountTransfersProvider).run(operation);
     } catch (error, stack) {
       Log.error('library package $action failed', error, stack);
       final detail = switch (error) {

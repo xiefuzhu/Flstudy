@@ -15,6 +15,7 @@ class CoreTaskCard extends StatelessWidget {
     required this.onToggleTodo,
     required this.onOpenFlashcards,
     required this.onOpenReference,
+    this.unavailableReferences = const {},
     required this.onConfirmAcceptance,
   });
 
@@ -26,6 +27,7 @@ class CoreTaskCard extends StatelessWidget {
   final ValueChanged<PlanTodo> onToggleTodo;
   final VoidCallback onOpenFlashcards;
   final ValueChanged<String> onOpenReference;
+  final Set<String> unavailableReferences;
   final VoidCallback onConfirmAcceptance;
 
   @override
@@ -103,7 +105,7 @@ class CoreTaskCard extends StatelessWidget {
                       padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 5)),
                       shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
                     ),
-                    onPressed: () => onOpenReference(ref),
+                    onPressed: unavailableReferences.contains(ref) ? null : () => onOpenReference(ref),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
@@ -111,7 +113,7 @@ class CoreTaskCard extends StatelessWidget {
                         const SizedBox(width: 5),
                         Flexible(
                           child: Text(
-                            ref,
+                            unavailableReferences.contains(ref) ? '$ref · 未随路线共享' : ref,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: const TextStyle(fontSize: 12),
@@ -160,7 +162,7 @@ class CoreTaskCard extends StatelessWidget {
                   Expanded(
                     child: Text(
                       progress.finished
-                          ? '全部 168 天学习路线已完成验收！'
+                          ? '全部 ${progress.totalDays} 天学习路线已完成验收！'
                           : '今日任务已验收完成。不可提前学后续课程，可在「路线」页预览明日安排。',
                       style: TextStyle(
                         fontSize: 13,
@@ -221,15 +223,15 @@ class _TodoRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final isFlashcard = todo.category == TodoCategory.flashcard;
-    return GestureDetector(
-      behavior: HitTestBehavior.opaque,
-      onTap: onTap,
-      child: Padding(
-        padding: const EdgeInsets.symmetric(vertical: 8),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.center,
-          children: [
-            Container(
+    final duration = MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 140);
+    return Button(
+      onPressed: onTap,
+      style: const ButtonStyle(padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 8, horizontal: 3))),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+            AnimatedContainer(
+              duration: duration,
               width: 18,
               height: 18,
               decoration: BoxDecoration(
@@ -237,7 +239,11 @@ class _TodoRow extends StatelessWidget {
                 color: done ? doneGreen : const Color(0xFF6B7280),
               ),
               alignment: Alignment.center,
-              child: done ? const Icon(FluentIcons.check_mark, size: 11, color: Colors.white) : null,
+              child: AnimatedOpacity(
+                opacity: done ? 1 : 0,
+                duration: duration,
+                child: const Icon(FluentIcons.check_mark, size: 11, color: Colors.white),
+              ),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -269,7 +275,6 @@ class _TodoRow extends StatelessWidget {
             ),
           ],
         ),
-      ),
     );
   }
 }

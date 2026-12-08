@@ -105,11 +105,23 @@ class _Meta {
   static const lastSyncedAt = 'last_synced_at';
 }
 
-/// 生成按服务地址和账号隔离的系统凭据键。
-String syncTokenTarget(String serverUrl, String accountId) {
-  final digest = sha256.convert(utf8.encode('${normalizeServerUrl(serverUrl)}|$accountId')).toString();
+/// 从规范化账号身份生成无歧义的系统凭据键。
+String syncTokenTarget(String serverUrl, String accountId) =>
+    'flDoc/sync/v2/${sha256.convert(utf8.encode(jsonEncode([normalizeServerUrl(serverUrl), accountId])))}';
+
+/// 旧版只去除了末尾斜杠。迁移期间读取其凭据的原有位置。
+String legacySyncTokenTarget(String serverUrl, String accountId) {
+  final legacyUrl = serverUrl.trim().replaceAll(RegExp(r'/+$'), '');
+  final digest = sha256.convert(utf8.encode('$legacyUrl|$accountId')).toString();
   return 'flDoc/sync/${digest.substring(0, 16)}';
 }
+
+/// 旧会话请求已失效，不展示结果，也不写回另一账号。
+class SyncBindingChanged implements Exception {
+  const SyncBindingChanged();
+}
+
+typedef _SyncBinding = ({int generation, String url, String token});
 
 /// 学习数据同步控制器：配对/解绑、推拉同步、SSE 实时通知、断线补拉、每日新卡兜底和冲突处理。
 class SyncController extends ChangeNotifier {
@@ -120,6 +132,7 @@ class SyncController extends ChangeNotifier {
     required this.aiClient,
     DateTime Function()? now,
     this.autoConnect = true,
+    this.syncLibrary,
     this.debounceDuration = const Duration(milliseconds: 150),
   }) : _now = now ?? DateTime.now {
     _status = _loadStatusFromDb();
@@ -135,10 +148,12 @@ class SyncController extends ChangeNotifier {
   final LearningAiClient aiClient;
   final DateTime Function() _now;
   final bool autoConnect;
+  final void Function(String url, String token, bool Function() isCurrent)? syncLibrary;
   final Duration debounceDuration;
 
   late SyncStatus _status;
   SyncStatus get status => _status;
+  bool get isActive => _active;
 
   StreamSubscription<Set<String>>? _dbSub;
   SyncEventHandle? _sse;
@@ -148,6 +163,10 @@ class SyncController extends ChangeNotifier {
 
   bool _syncing = false;
   Completer<void>? _syncCompleter;
+  bool _active = true;
+  bool _foreground = true;
+  int _bindingGeneration = 0;
+  int _sseSerial = 0;
   bool _syncAgain = false;
   bool _disposed = false;
   bool _sseConnected = false;
@@ -157,7 +176,7 @@ class SyncController extends ChangeNotifier {
     final url = _status.serverUrl;
     final acc = _status.accountId;
     if (url.isEmpty || acc == null || acc.isEmpty) return null;
-    final t = credentials.read(syncTokenTarget(url, acc));
+    final t = credentials.read(syncTokenTarget(url, acc)) ?? credentials.read(legacySyncTokenTarget(url, acc));
     return (t == null || t.isEmpty) ? null : t;
   }
 
@@ -204,43 +223,52 @@ class SyncController extends ChangeNotifier {
   }
 
   void _onDbChanged(Set<String> entities) {
-    if (_disposed) return;
+    if (!_active) return;
     final pending = db.outboxCount();
     final conflicts = db.conflicts().length;
     if (pending != _status.pendingCount || conflicts != _status.conflictCount) {
       _emit(_status.copyWith(pendingCount: pending, conflictCount: conflicts));
     }
-    if (entities.contains('sync_outbox') && _status.isBound && _status.connection != SyncConnectionState.revoked) {
+    if (entities.contains('sync_outbox') && _foreground && _captureBinding() != null) {
       _debounce?.cancel();
       _debounce = Timer(debounceDuration, () {
-        if (!_disposed && db.outboxCount() > 0) unawaited(syncNow());
+        if (_foreground && _captureBinding() != null && db.outboxCount() > 0) unawaited(syncNow());
       });
     }
   }
 
   /// 启动实时连接并执行一次补拉同步。
   Future<void> start() async {
-    if (!_status.isBound || _disposed) return;
+    if (!_status.isBound || !_active) return;
     if (activeToken == null) {
-      _emit(_status.copyWith(
-        connection: SyncConnectionState.revoked,
-        lastError: '本机缺少设备令牌，请重新配对',
-      ));
+      _handleRevoked('本机缺少设备令牌，请重新配对');
       return;
     }
     _connectSse();
     await syncNow();
   }
 
-  /// 应用返回前台或网络恢复时调用。
+  void onAppPause() {
+    if (!_active || !_foreground) return;
+    _foreground = false;
+    _debounce?.cancel();
+    _reconnectTimer?.cancel();
+    unawaited(_closeSse());
+    if (_status.connection == SyncConnectionState.connected || _status.connection == SyncConnectionState.connecting) {
+      _emit(_status.copyWith(connection: SyncConnectionState.disconnected));
+    }
+  }
+
+  /// 应用返回前台时触发补拉。网络恢复时由 SSE 重连补拉。
   Future<void> onAppResume() async {
-    if (!_status.isBound || _status.connection == SyncConnectionState.revoked || _disposed) return;
+    if (!_active) return;
+    _foreground = true;
+    if (_captureBinding() == null) return;
     if (!_sseConnected) _connectSse();
     await syncNow();
   }
 
-  /// 使用一次性配对码绑定本设备到一个学习账号。
-  /// [uploadLocalData] 为 true 时保留本机离线学习数据并登记上传；为 false 时清空本机再全量拉取。
+  /// 为调用方已选定的单账号库建立绑定。应用配对由账号空间分配数据库。
   Future<void> pair({
     required String serverUrl,
     required String code,
@@ -248,17 +276,19 @@ class SyncController extends ChangeNotifier {
     required bool uploadLocalData,
   }) async {
     final normalized = normalizeServerUrl(serverUrl);
-    if (normalized.isEmpty) throw SyncApiException(0, '请输入同步服务地址');
-    final res = await client.pair(serverUrl: normalized, code: code, deviceName: deviceName);
-
-    await _closeSse();
-    _reconnectTimer?.cancel();
-    _ensuredBatchDayKey = null;
-
-    if (!uploadLocalData) {
-      db.wipeAll();
+    if (normalized.isEmpty) throw SyncApiException(0, '请输入有效的同步服务地址');
+    if (!_active) throw const SyncBindingChanged();
+    if (!_status.isBound && !uploadLocalData && hasLocalData()) {
+      throw SyncApiException(0, '此学习库已有离线记录，请使用独立账号空间');
     }
-
+    final generation = _bindingGeneration;
+    final res = await client.pair(serverUrl: normalized, code: code, deviceName: deviceName);
+    if (!_active || generation != _bindingGeneration) throw const SyncBindingChanged();
+    final wasBound = _status.isBound;
+    if (wasBound && (normalizeServerUrl(_status.serverUrl) != normalized || _status.accountId != res.accountId)) {
+      throw SyncApiException(0, '不能将其他账号绑定到此学习库');
+    }
+    _invalidateBinding();
     credentials.write(syncTokenTarget(normalized, res.accountId), res.token);
     db.transaction(() {
       db.setMeta(_Meta.serverUrl, normalized);
@@ -266,35 +296,13 @@ class SyncController extends ChangeNotifier {
       db.setMeta(_Meta.accountName, res.accountName);
       db.setMeta(_Meta.deviceId, res.deviceId);
       db.setMeta(_Meta.deviceName, deviceName);
-      db.setMeta(_Meta.cursor, '0');
-      if (uploadLocalData) {
-        _enqueueUnqueuedLocalRecords();
+      if (!wasBound) {
+        db.setMeta(_Meta.cursor, '0');
+        if (uploadLocalData) _enqueueUnqueuedLocalRecords();
       }
     });
-
-    _emit(_loadStatusFromDb().copyWith(
-      connection: SyncConnectionState.connecting,
-      clearError: true,
-      lastNotice: '已绑定账号「${res.accountName}」',
-    ));
-
-    _connectSse();
-    await syncNow();
-  }
-
-  /// 解除绑定：断开 SSE、删除凭据、清空本地学习库和待同步队列。
-  Future<void> unbind() async {
-    final url = _status.serverUrl;
-    final acc = _status.accountId;
-    await _closeSse();
-    _reconnectTimer?.cancel();
-    _debounce?.cancel();
-    _ensuredBatchDayKey = null;
-    if (url.isNotEmpty && acc != null && acc.isNotEmpty) {
-      credentials.delete(syncTokenTarget(url, acc));
-    }
-    db.wipeAll();
-    _emit(const SyncStatus(connection: SyncConnectionState.unbound));
+    _emit(_loadStatusFromDb().copyWith(lastNotice: '已绑定账号「${res.accountName}」'));
+    await start();
   }
 
   /// 首次配对保留本地数据时，将不在 outbox 中的本地业务记录按依赖顺序补登记到同步队列。
@@ -311,21 +319,24 @@ class SyncController extends ChangeNotifier {
   }
 
   void _connectSse() {
-    if (_disposed || !_status.isBound) return;
-    final token = activeToken;
-    if (token == null) return;
+    if (!_foreground) return;
+    final binding = _captureBinding();
+    if (binding == null) return;
     unawaited(_closeSse());
+    final serial = _sseSerial;
+    bool current() => serial == _sseSerial && _isCurrent(binding);
     _reconnectTimer?.cancel();
     _emit(_status.copyWith(
       connection: _syncing ? SyncConnectionState.syncing : SyncConnectionState.connecting,
       clearError: true,
     ));
+    if (!current()) return;
 
     _sse = client.connectEvents(
-      serverUrl: _status.serverUrl,
-      token: token,
+      serverUrl: binding.url,
+      token: binding.token,
       onEvent: (ev) {
-        if (_disposed) return;
+        if (!current()) return;
         if (ev.event == 'hello') {
           _sseConnected = true;
           _reconnectAttempt = 0;
@@ -333,16 +344,18 @@ class SyncController extends ChangeNotifier {
             connection: _syncing ? SyncConnectionState.syncing : SyncConnectionState.connected,
             clearError: true,
           ));
-          final seq = (ev.data['seq'] as num?)?.toInt() ?? 0;
-          if (seq > _cursor) unawaited(syncNow());
+          // 重连时即使云端没有变更，也需要补传离线操作。
+          if (current() && (((ev.data['seq'] as num?)?.toInt() ?? 0) > _cursor || db.outboxCount() > 0)) {
+            unawaited(syncNow());
+          }
         } else if (ev.event == 'change') {
           unawaited(syncNow());
         } else if (ev.event == 'revoked') {
-          _handleRevoked('该设备已被服务端撤销，请重新配对或解除绑定');
+          _handleRevoked('该设备已被服务端撤销，请重新配对');
         }
       },
       onError: (err) {
-        if (_disposed) return;
+        if (!current()) return;
         _sseConnected = false;
         if (err is SyncApiException && err.isUnauthorized) {
           _handleRevoked(err.message);
@@ -355,33 +368,25 @@ class SyncController extends ChangeNotifier {
         _scheduleReconnect();
       },
       onDone: () {
-        if (_disposed) return;
+        if (!current()) return;
         _sseConnected = false;
-        if (_status.connection != SyncConnectionState.revoked && _status.isBound) {
-          _emit(_status.copyWith(connection: SyncConnectionState.disconnected));
-          _scheduleReconnect();
-        }
+        _emit(_status.copyWith(connection: SyncConnectionState.disconnected));
+        _scheduleReconnect();
       },
     );
   }
 
   void _scheduleReconnect() {
-    if (_disposed || !_status.isBound || _status.connection == SyncConnectionState.revoked) return;
+    if (!_foreground || _captureBinding() == null) return;
     _reconnectTimer?.cancel();
     const delays = [2, 5, 10, 20, 30];
     final sec = delays[_reconnectAttempt.clamp(0, delays.length - 1)];
     _reconnectAttempt++;
-    _reconnectTimer = Timer(Duration(seconds: sec), () {
-      if (!_disposed && _status.isBound && _status.connection != SyncConnectionState.revoked) {
-        _connectSse();
-      }
-    });
+    _reconnectTimer = Timer(Duration(seconds: sec), _connectSse);
   }
 
   void _handleRevoked(String message) {
-    _sseConnected = false;
-    _reconnectTimer?.cancel();
-    unawaited(_closeSse());
+    _invalidateBinding();
     _emit(_status.copyWith(
       connection: SyncConnectionState.revoked,
       lastError: message,
@@ -389,7 +394,21 @@ class SyncController extends ChangeNotifier {
     ));
   }
 
+  void _invalidateBinding() {
+    _bindingGeneration++;
+    _debounce?.cancel();
+    _reconnectTimer?.cancel();
+    _reconnectAttempt = 0;
+    unawaited(_closeSse());
+    _ensuredBatchDayKey = null;
+    _syncAgain = false;
+    _syncing = false;
+    _syncCompleter?.complete();
+    _syncCompleter = null;
+  }
+
   Future<void> _closeSse() async {
+    _sseSerial++;
     _sseConnected = false;
     final h = _sse;
     _sse = null;
@@ -398,13 +417,32 @@ class SyncController extends ChangeNotifier {
 
   int get _cursor => int.tryParse(db.meta(_Meta.cursor) ?? '') ?? 0;
 
+  _SyncBinding? _captureBinding() {
+    if (!_active || !_status.isBound || _status.connection == SyncConnectionState.revoked) return null;
+    final token = activeToken;
+    if (token == null) return null;
+    return (generation: _bindingGeneration, url: _status.serverUrl, token: token);
+  }
+
+  bool _isCurrent(_SyncBinding binding) => _active && binding.generation == _bindingGeneration;
+
+  void _checkBinding(_SyncBinding binding) {
+    if (!_isCurrent(binding)) throw const SyncBindingChanged();
+  }
+
+  void onLibraryChanged() {
+    final binding = _captureBinding();
+    if (_foreground && binding != null) {
+      syncLibrary?.call(binding.url, binding.token, () => _foreground && _isCurrent(binding));
+    }
+  }
+
   /// 执行一轮完整的 推送 → 增量拉取 → 每日新卡兜底。
   /// 拉取期间如果又收到新通知，会在本轮结束后自动再同步一次；重入调用等待本轮结束。
   Future<void> syncNow({bool ensureDailyCards = true}) async {
-    if (_disposed || !_status.isBound) return;
-    if (_status.connection == SyncConnectionState.revoked) return;
-    final token = activeToken;
-    if (token == null) return;
+    final binding = _captureBinding();
+    if (binding == null) return;
+    if (_foreground) syncLibrary?.call(binding.url, binding.token, () => _foreground && _isCurrent(binding));
 
     if (_syncing) {
       _syncAgain = true;
@@ -419,30 +457,27 @@ class SyncController extends ChangeNotifier {
     try {
       do {
         _syncAgain = false;
-        await _pushAll(_status.serverUrl, token);
-        if (_disposed) return;
-        await _pullAll(_status.serverUrl, token);
-        if (_disposed) return;
+        await _pushAll(binding);
+        if (!_isCurrent(binding)) return;
+        await _pullAll(binding);
+        if (!_isCurrent(binding)) return;
         if (ensureDailyCards) {
-          await _maybeEnsureDailyCards(_status.serverUrl, token);
-          if (_disposed) return;
+          await _maybeEnsureDailyCards(binding);
+          if (!_isCurrent(binding)) return;
         }
-      } while (_syncAgain && !_disposed && _status.isBound && _status.connection != SyncConnectionState.revoked);
+      } while (_syncAgain);
 
-      if (_disposed) return;
       final syncedAt = _now();
       db.setMeta(_Meta.lastSyncedAt, syncedAt.millisecondsSinceEpoch.toString());
-      if (_status.connection != SyncConnectionState.revoked) {
-        _emit(_status.copyWith(
-          connection: _sseConnected ? SyncConnectionState.connected : SyncConnectionState.disconnected,
-          lastSyncedAt: syncedAt,
-          pendingCount: db.outboxCount(),
-          conflictCount: db.conflicts().length,
-          clearError: true,
-        ));
-      }
+      _emit(_status.copyWith(
+        connection: _sseConnected ? SyncConnectionState.connected : SyncConnectionState.disconnected,
+        lastSyncedAt: syncedAt,
+        pendingCount: db.outboxCount(),
+        conflictCount: db.conflicts().length,
+        clearError: true,
+      ));
     } on SyncApiException catch (e) {
-      if (_disposed) return;
+      if (!_isCurrent(binding)) return;
       if (e.isUnauthorized) {
         _handleRevoked(e.message);
       } else {
@@ -454,7 +489,7 @@ class SyncController extends ChangeNotifier {
         ));
       }
     } catch (e) {
-      if (_disposed) return;
+      if (!_isCurrent(binding)) return;
       _emit(_status.copyWith(
         connection: SyncConnectionState.error,
         lastError: '同步失败：$e',
@@ -462,14 +497,16 @@ class SyncController extends ChangeNotifier {
         conflictCount: db.conflicts().length,
       ));
     } finally {
-      _syncing = false;
+      if (identical(_syncCompleter, done)) {
+        _syncCompleter = null;
+        _syncing = false;
+      }
       if (!done.isCompleted) done.complete();
-      if (identical(_syncCompleter, done)) _syncCompleter = null;
     }
   }
 
-  Future<void> _pushAll(String serverUrl, String token) async {
-    while (!_disposed) {
+  Future<void> _pushAll(_SyncBinding binding) async {
+    while (_isCurrent(binding)) {
       final allPending = db.outbox(limit: 100);
       if (allPending.isEmpty) return;
 
@@ -502,7 +539,8 @@ class SyncController extends ChangeNotifier {
         });
       }
 
-      final results = await client.push(serverUrl: serverUrl, token: token, ops: wireOps);
+      final results = await client.push(serverUrl: binding.url, token: binding.token, ops: wireOps);
+      if (!_isCurrent(binding)) return;
       final byOpId = {for (final r in results) r.opId: r};
       String? latestNotice;
       var progressed = false;
@@ -565,14 +603,17 @@ class SyncController extends ChangeNotifier {
     }
   }
 
-  Future<void> _pullAll(String serverUrl, String token) async {
+  Future<void> _pullAll(_SyncBinding binding) async {
+    if (!_isCurrent(binding)) return;
     var cur = _cursor;
-    while (!_disposed) {
-      final res = await client.pull(serverUrl: serverUrl, token: token, since: cur, limit: 500);
+    while (_isCurrent(binding)) {
+      final res = await client.pull(serverUrl: binding.url, token: binding.token, since: cur, limit: 500);
+      if (!_isCurrent(binding)) return;
       db.transaction(() {
         for (final ch in res.changes) {
           if (db.hasLocalOps(ch.entity, ch.id)) {
-            // 本机有尚未确认的改动，不直接覆盖；下次 push 由服务端根据版本决定是否冲突
+            // 冲突等待用户决定时保留本地内容，但不能丢弃游标已跨过的远端新版本。
+            db.refreshSyncConflict(ch.entity, ch.id, ch.version, ch.deleted ? null : ch.data);
             continue;
           }
           db.applyServerRecord(ch.entity, ch.id, ch.version, ch.deleted, ch.data);
@@ -587,55 +628,55 @@ class SyncController extends ChangeNotifier {
   }
 
   /// 检查当日新卡批次：本地尚无且今天未推迟时请求服务端兜底生成。
-  Future<void> _maybeEnsureDailyCards(String serverUrl, String token) async {
+  Future<void> _maybeEnsureDailyCards(_SyncBinding binding) async {
+    if (!_isCurrent(binding)) return;
     final dayKey = learningDayKey(_now());
-    final hasPlan = db.getRecord('plan_state', 'current') != null;
-    if (!hasPlan) return;
-    final postponed = db.getRecord('postpone', LearningRepository.postponeId(dayKey)) != null;
-    if (postponed) {
-      _emit(_status.copyWith(dailyBatchStatus: 'skipped', clearDailyBatchError: true));
-      return;
-    }
+    final progress = LearningRepository(db, now: _now).progress();
+    if (progress == null) return;
     final localBatch = db.getRecord('card_batch', 'batch-$dayKey');
     if (localBatch != null) {
       _ensuredBatchDayKey = dayKey;
       _emit(_status.copyWith(dailyBatchStatus: 'ready', clearDailyBatchError: true));
       return;
     }
+    if (progress.paused || progress.postponedToday || progress.actualDay == null) {
+      _emit(_status.copyWith(dailyBatchStatus: 'skipped', clearDailyBatchError: true));
+      return;
+    }
     if (_ensuredBatchDayKey == dayKey) return;
     try {
-      final batch = await aiClient.ensureDailyCards(serverUrl: serverUrl, token: token);
+      final batch = await aiClient.ensureDailyCards(serverUrl: binding.url, token: binding.token);
+      if (!_isCurrent(binding)) return;
       _emit(_status.copyWith(
         dailyBatchStatus: batch.status,
         dailyBatchError: batch.error,
         clearDailyBatchError: batch.error == null,
       ));
-      if (batch.status == 'ready' || batch.status == 'skipped') {
+      if (batch.status == 'ready') {
         _ensuredBatchDayKey = dayKey;
-        if (batch.status == 'ready') {
-          await _pullAll(serverUrl, token);
-        }
+        await _pullAll(binding);
       }
     } catch (e) {
-      _emit(_status.copyWith(dailyBatchStatus: 'failed', dailyBatchError: '$e'));
+      if (_isCurrent(binding)) {
+        _emit(_status.copyWith(dailyBatchStatus: 'failed', dailyBatchError: '$e'));
+      }
     }
   }
 
   /// 手动重试当日新卡生成（模型超时或结构错误后由用户触发）。
   Future<DailyBatchStatus?> retryDailyCards() async {
-    final token = activeToken;
-    if (!_status.isBound || token == null) return null;
+    final binding = _captureBinding();
+    if (binding == null) return null;
     _ensuredBatchDayKey = null;
-    final res = await aiClient.ensureDailyCards(serverUrl: _status.serverUrl, token: token);
+    final res = await aiClient.ensureDailyCards(serverUrl: binding.url, token: binding.token);
+    if (!_isCurrent(binding)) return null;
     _emit(_status.copyWith(
       dailyBatchStatus: res.status,
       dailyBatchError: res.error,
       clearDailyBatchError: res.error == null,
     ));
-    if (res.status == 'ready') {
-      await syncNow(ensureDailyCards: false);
-    }
-    return res;
+    if (res.status == 'ready') await syncNow(ensureDailyCards: false);
+    return _isCurrent(binding) ? res : null;
   }
 
   /// 提交代码到后端审查并拉取生成的针对性追加卡。
@@ -645,21 +686,22 @@ class SyncController extends ChangeNotifier {
     required String code,
     String? taskTitle,
   }) async {
-    final token = activeToken;
-    if (!_status.isBound || token == null) {
-      throw SyncApiException(0, '请先在设置中绑定同步服务');
-    }
-    // 先把 code_submission 推送上去，保证服务端能同步更新其 review_text
+    final binding = _captureBinding();
+    if (binding == null) throw SyncApiException(0, '请先在设置中绑定同步服务');
+    // 先把 code_submission 推送上去，保证服务端能同步更新其 review_text。
     await syncNow(ensureDailyCards: false);
+    _checkBinding(binding);
     final res = await aiClient.reviewCode(
-      serverUrl: _status.serverUrl,
-      token: token,
+      serverUrl: binding.url,
+      token: binding.token,
       submissionId: submissionId,
       language: language,
       code: code,
       taskTitle: taskTitle,
     );
+    _checkBinding(binding);
     await syncNow(ensureDailyCards: false);
+    _checkBinding(binding);
     return res;
   }
 
@@ -669,21 +711,22 @@ class SyncController extends ChangeNotifier {
     required String question,
     Map<String, Object?>? context,
   }) async {
-    final token = activeToken;
-    if (!_status.isBound || token == null) {
-      throw SyncApiException(0, '请先在设置中绑定同步服务以使用学习助手');
-    }
-    return aiClient.assist(
-      serverUrl: _status.serverUrl,
-      token: token,
+    final binding = _captureBinding();
+    if (binding == null) throw SyncApiException(0, '请先在设置中绑定同步服务以使用学习助手');
+    final answer = await aiClient.assist(
+      serverUrl: binding.url,
+      token: binding.token,
       kind: kind,
       question: question,
       context: context,
     );
+    _checkBinding(binding);
+    return answer;
   }
 
   /// 解决冲突：采用服务端版本，丢弃该记录的本地冲突修改。
   Future<void> resolveConflictUseServer(String entity, String recordId) async {
+    if (!_active) return;
     final c = db.conflicts().where((x) => x['entity'] == entity && x['record_id'] == recordId).firstOrNull;
     if (c == null) return;
     final serverVersion = c['server_version'] as int;
@@ -702,6 +745,7 @@ class SyncController extends ChangeNotifier {
 
   /// 解决冲突：保留本机修改，并基于服务端最新版本重新提交覆盖。
   Future<void> resolveConflictKeepLocal(String entity, String recordId) async {
+    if (!_active) return;
     final c = db.conflicts().where((x) => x['entity'] == entity && x['record_id'] == recordId).firstOrNull;
     if (c == null) return;
     final serverVersion = c['server_version'] as int;
@@ -725,13 +769,18 @@ class SyncController extends ChangeNotifier {
     if (_status.lastNotice != null) _emit(_status.copyWith(clearNotice: true));
   }
 
+  /// 账号空间切换前调用。持久化队列留在原库，只停止调度并使旧回调失效。
+  void deactivate() {
+    if (!_active) return;
+    _active = false;
+    _invalidateBinding();
+  }
+
   @override
   void dispose() {
+    deactivate();
     _disposed = true;
-    _debounce?.cancel();
-    _reconnectTimer?.cancel();
     unawaited(_dbSub?.cancel());
-    unawaited(_closeSse());
     super.dispose();
   }
 }

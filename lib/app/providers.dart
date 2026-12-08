@@ -6,6 +6,7 @@ import '../features/flashcards/deck_repository.dart';
 import '../features/flashcards/review_repository.dart';
 import '../features/learning/learning_ai_client.dart';
 import '../features/learning/learning_repository.dart';
+import '../features/library/library_cloud.dart';
 import '../features/settings/settings_controller.dart';
 import '../features/sync/sync_client.dart';
 import '../features/sync/sync_controller.dart';
@@ -16,6 +17,8 @@ import '../features/window/window_service.dart';
 final databaseProvider = Provider<AppDatabase>((ref) => throw UnimplementedError('databaseProvider'));
 final uiStateProvider = Provider<UiState>((ref) => throw UnimplementedError('uiStateProvider'));
 final windowServiceProvider = Provider<WindowService?>((ref) => null);
+
+final readingUiStateProvider = Provider<UiState>((ref) => ref.watch(uiStateProvider));
 
 /// 独立本地学习数据库；`main()` 覆盖为持久文件，未覆盖的测试默认使用内存库。
 final learningDatabaseProvider = Provider<LearningDatabase>((ref) {
@@ -61,6 +64,7 @@ final syncControllerProvider = Provider<SyncController>((ref) {
     client: ref.watch(syncClientProvider),
     aiClient: ref.watch(learningAiClientProvider),
     now: ref.watch(learningClockProvider),
+    syncLibrary: ref.read(libraryCloudProvider.notifier).request,
   );
   ref.onDispose(ctl.dispose);
   return ctl;

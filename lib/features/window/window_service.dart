@@ -151,6 +151,7 @@ class WindowService {
   // ---- tray ----
 
   void initTray({required bool alwaysOnTop}) {
+    if (_trayIcon != null) return;
     try {
       final icon = tray.TrayIcon.create();
       if (icon == null) return;

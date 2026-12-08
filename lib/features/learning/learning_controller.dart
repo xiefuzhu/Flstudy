@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
+import '../../core/learning_day.dart';
 import '../flashcards/review_repository.dart';
+import '../sync/sync_controller.dart';
 import 'learning_ai_client.dart';
 import 'learning_repository.dart';
 import 'plan_import.dart';
@@ -196,16 +198,22 @@ final learningControllerProvider = NotifierProvider<LearningController, Learning
 class LearningController extends Notifier<LearningState> {
   StreamSubscription<Set<String>>? _dbSub;
   Timer? _codingTicker;
+  Timer? _dayTicker;
+  ({PlanSelection selection, PlanDay day})? _timerOwner;
 
   @override
   LearningState build() {
     final db = ref.watch(learningDatabaseProvider);
     _dbSub?.cancel();
+    _codingTicker?.cancel();
+    _timerOwner = null;
     _dbSub = db.changes.listen((_) => refresh());
     ref.onDispose(() {
       _dbSub?.cancel();
       _codingTicker?.cancel();
+      _dayTicker?.cancel();
     });
+    _scheduleDayRefresh();
     return _snapshot();
   }
 
@@ -224,7 +232,15 @@ class LearningController extends Notifier<LearningState> {
     final todoMap = <String, bool>{};
     if (sel != null && day != null && prog != null) {
       final raw = _repo.todoStates(sel.versionId, day.day);
-      final flashcardDone = stats.flashcardTodoDone(postponedToday: prog.postponedToday);
+      final batch = _repo.db.getRecord('card_batch', 'batch-$today');
+      final carried = _repo.db.getRecord('card_batch', 'batch-${addLearningDays(today, 1)}');
+      final owner = batch ?? (carried?['carried_from'] == today ? carried : null);
+      final otherInstance = owner?['instance_id'] != null
+          ? owner!['instance_id'] != sel.instanceId
+          : owner?['route_version_id'] != null && (!sel.isLegacy || owner!['route_version_id'] != sel.versionId);
+      final flashcardDone = otherInstance
+          ? stats.oldDue == 0
+          : stats.flashcardTodoDone(postponedToday: prog.postponedToday);
       for (final t in day.todos) {
         if (t.category == TodoCategory.flashcard) {
           // 闪卡类 Todo 由卡片数据推导，仅在当天新卡学完且到期旧卡清零时自动勾选
@@ -269,12 +285,25 @@ class LearningController extends Notifier<LearningState> {
     state = _snapshot(prev: state);
   }
 
+  void _scheduleDayRefresh() {
+    _dayTicker?.cancel();
+    final now = _now();
+    final next = learningDayStartOfKey(addLearningDays(learningDayKey(now), 1));
+    _dayTicker = Timer(next.difference(now), () {
+      refresh();
+      _scheduleDayRefresh();
+    });
+  }
+
   // ---- 路线导入与选择 ----
 
   /// 导入自定义 Markdown 路线，并设为当前路线。
-  PlanVersion importAndSelectPlan(String markdown, {int? startDayKey, int? expectedDays = kPlanTotalDays}) {
-    final plan = _repo.importPlan(markdown, expectedDays: expectedDays);
-    _repo.selectPlan(plan.id, startDayKey ?? _repo.todayKey);
+  PlanVersion importAndSelectPlan(String markdown, {int? startDayKey, int? expectedDays}) {
+    final plan = _repo.db.transaction(() {
+      final plan = _repo.importPlan(markdown, expectedDays: expectedDays);
+      _repo.selectPlan(plan.id, startDayKey ?? _repo.todayKey);
+      return plan;
+    });
     refresh();
     return plan;
   }
@@ -285,9 +314,28 @@ class LearningController extends Notifier<LearningState> {
     return importAndSelectPlan(md, startDayKey: startDayKey, expectedDays: kPlanTotalDays);
   }
 
-  void selectPlanVersion(String versionId, int startDayKey) {
-    _repo.selectPlan(versionId, startDayKey);
-    refresh();
+  List<PlanSelection> routeInstances(String versionId) => _repo.routeInstances(versionId);
+  bool hasLegacyProgress(String versionId) => _repo.hasLegacyProgress(versionId);
+  bool routeHasProgress(String versionId) => _repo.routeHasProgress(versionId);
+  int get unassignedPostpones => _repo.unassignedPostpones;
+
+  void selectPlanVersion(String versionId, int startDayKey, {bool startNew = false, String? instanceId}) {
+    _routeAction(() => _repo.selectPlan(versionId, startDayKey, startNew: startNew, instanceId: instanceId));
+  }
+
+  void updateStartDay(String instanceId, int startDayKey) {
+    _routeAction(() => _repo.updateStartDay(instanceId, startDayKey));
+  }
+
+  void setRoutePaused(bool paused) => _routeAction(() => _repo.setPaused(paused));
+
+  void _routeAction(void Function() action) {
+    try {
+      action();
+      refresh();
+    } on LearningRuleException catch (e) {
+      ref.read(noticeProvider.notifier).show(e.message, isError: true);
+    }
   }
 
   // ---- Todo 与验收 ----
@@ -358,7 +406,11 @@ class LearningController extends Notifier<LearningState> {
   // ---- 独立编码计时器 ----
 
   void startCodingTimer() {
-    if (state.timerRunning) return;
+    if (state.timerRunning || state.progress?.paused == true) return;
+    final selection = state.selection;
+    final day = state.currentDay;
+    if (selection == null || day == null) return;
+    _timerOwner ??= (selection: selection, day: day);
     final started = state.timerStartedAt ?? _now();
     state = state.copyWith(timerRunning: true, timerStartedAt: started);
     _codingTicker?.cancel();
@@ -378,11 +430,12 @@ class LearningController extends Notifier<LearningState> {
     _codingTicker?.cancel();
     final elapsed = state.timerElapsedSeconds;
     final start = state.timerStartedAt ?? _now().subtract(Duration(seconds: elapsed));
-    final day = state.currentDay;
-    if (day != null && elapsed > 0) {
+    final owner = _timerOwner;
+    _timerOwner = null;
+    if (owner != null && elapsed > 0) {
       // 不足 1 分钟按 1 分钟计，保留真实计时记录
       final end = elapsed < 60 ? start.add(const Duration(minutes: 1)) : _now();
-      _repo.addCodingSession(taskId: day.taskId, day: day.day, start: start, end: end);
+      _repo.addCodingSession(taskId: owner.day.taskId, day: owner.day.day, start: start, end: end, owner: owner.selection);
       ref.read(noticeProvider.notifier).show('已记录编码用时 ${(end.difference(start).inSeconds / 60).round()} 分钟');
     }
     state = state.copyWith(timerRunning: false, clearTimerStartedAt: true, timerElapsedSeconds: 0);
@@ -392,7 +445,7 @@ class LearningController extends Notifier<LearningState> {
   /// 手动补录编码分钟数。
   void addManualCodingMinutes(int minutes) {
     final day = state.currentDay;
-    if (day == null || minutes <= 0) return;
+    if (day == null || minutes <= 0 || state.progress?.paused == true) return;
     final end = _now();
     final start = end.subtract(Duration(minutes: minutes));
     _repo.addCodingSession(taskId: day.taskId, day: day.day, start: start, end: end);
@@ -405,11 +458,17 @@ class LearningController extends Notifier<LearningState> {
   Future<CodeReviewResult?> submitCode({required String language, required String code}) async {
     final day = state.currentDay;
     final trimmed = code.trim();
+    if (state.progress?.paused == true) {
+      ref.read(noticeProvider.notifier).show('请先恢复路线', isError: true);
+      return null;
+    }
     if (day == null || trimmed.isEmpty) {
       ref.read(noticeProvider.notifier).show('请输入要审查的独立编码内容', isError: true);
       return null;
     }
-    final submissionId = _repo.addCodeSubmission(
+    final repo = _repo;
+    final sync = ref.read(syncControllerProvider);
+    final submissionId = repo.addCodeSubmission(
       taskId: day.taskId,
       day: day.day,
       language: language,
@@ -418,7 +477,6 @@ class LearningController extends Notifier<LearningState> {
     state = state.copyWith(submittingCode: true);
     refresh();
     try {
-      final sync = ref.read(syncControllerProvider);
       if (!sync.status.isBound) {
         ref.read(noticeProvider.notifier).show('代码已保存在本机，绑定同步服务后可发起 AI 审查与追加卡片');
         return null;
@@ -429,7 +487,8 @@ class LearningController extends Notifier<LearningState> {
         code: trimmed,
         taskTitle: day.title,
       );
-      _repo.updateCodeSubmission(
+      if (!ref.mounted || !sync.isActive) return null;
+      repo.updateCodeSubmission(
         submissionId,
         status: 'reviewed',
         reviewText: res.review,
@@ -440,12 +499,15 @@ class LearningController extends Notifier<LearningState> {
           );
       return res;
     } catch (e) {
-      _repo.updateCodeSubmission(submissionId, status: 'failed');
+      if (!ref.mounted || !sync.isActive || e is SyncBindingChanged) return null;
+      repo.updateCodeSubmission(submissionId, status: 'failed');
       ref.read(noticeProvider.notifier).show('代码审查失败：$e', isError: true);
       return null;
     } finally {
-      state = state.copyWith(submittingCode: false);
-      refresh();
+      if (ref.mounted && sync.isActive) {
+        state = state.copyWith(submittingCode: false);
+        refresh();
+      }
     }
   }
 
@@ -465,9 +527,10 @@ class LearningController extends Notifier<LearningState> {
   void recordInterview(PlanDay day, {required String result, int? score, String note = ''}) {
     final sel = state.selection;
     if (sel == null) return;
-    _repo.recordInterview(sel.versionId, day, result: result, score: score, note: note);
-    refresh();
-    ref.read(noticeProvider.notifier).show('已登记 Day ${day.day} 模拟面试结果');
+    _routeAction(() {
+      _repo.recordInterview(sel.versionId, day, result: result, score: score, note: note);
+      ref.read(noticeProvider.notifier).show('已登记 Day ${day.day} 模拟面试结果');
+    });
   }
 
   // ---- 应用内学习助手 ----
@@ -492,8 +555,10 @@ class LearningController extends Notifier<LearningState> {
               AssistantKind.catchup => '请结合我目前的计划进度、实际进度和推迟额度，给出追赶建议。',
             };
       final text = await sync.askAssistant(kind: kind, question: q);
+      if (!ref.mounted || !sync.isActive) return;
       state = state.copyWith(assistantBusy: false, assistantReply: text, clearAssistantError: true);
     } catch (e) {
+      if (!ref.mounted || e is SyncBindingChanged) return;
       state = state.copyWith(assistantBusy: false, assistantError: '$e');
     }
   }
@@ -501,7 +566,7 @@ class LearningController extends Notifier<LearningState> {
   String _offlineGuidance(AssistantKind kind) {
     final p = state.progress;
     final d = state.currentDay;
-    if (p == null || d == null) return '请先导入 168 天学习路线，再开启今日任务。';
+    if (p == null || d == null) return '请先导入学习路线，再开启今日任务。';
     return switch (kind) {
       AssistantKind.catchup => '当前计划 Day ${p.plannedDay}，实际 Day ${p.actualDay ?? p.plannedDay}，'
           '落后 ${p.behindDays} 天，剩余推迟 ${p.postponesRemaining} 次。建议优先完成当前任务的核心编码与验收；'

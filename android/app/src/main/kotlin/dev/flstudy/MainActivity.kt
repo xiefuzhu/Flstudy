@@ -27,9 +27,16 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.flstudy/libraries")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "importFolder" -> pickLibraryDocument(
-                        Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT_FOLDER, result, ::importFolder,
-                    )
+                    "importFolder" -> {
+                        val key = call.argument<String>("spaceKey")
+                        if (key != null && !Regex("(?:offline|[a-f0-9]{64})").matches(key)) {
+                            result.error("INVALID_ACCOUNT", "无效账号空间", null)
+                        } else {
+                            pickLibraryDocument(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE), IMPORT_FOLDER, result) { uri ->
+                                importFolder(uri, key)
+                            }
+                        }
+                    }
                     "savePackage" -> {
                         val path = call.argument<String>("path")
                         val name = call.argument<String>("name")
@@ -96,8 +103,17 @@ class MainActivity : FlutterActivity() {
         }
     }
 
-    private fun importFolder(tree: Uri): String {
-        val root = File(filesDir, "imported_libraries")
+    private fun importFolder(tree: Uri, spaceKey: String?): String {
+        val root = if (spaceKey == null) {
+            File(filesDir, "imported_libraries")
+        } else {
+            val spaces = File(filesDir, "account_spaces").canonicalFile
+            val account = File(spaces, spaceKey).canonicalFile
+            if (account.parentFile != spaces || !account.isDirectory) throw IOException("账号资料目录不可用")
+            File(account, "imported_folders").canonicalFile.also {
+                if (it.parentFile != account) throw IOException("无效资料目录")
+            }
+        }
         val importId = UUID.randomUUID().toString()
         val staging = File(root, ".import-$importId")
         if (!staging.mkdirs()) throw IOException("无法创建文档库目录")

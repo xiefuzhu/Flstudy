@@ -10,6 +10,8 @@ import '../../../core/paths.dart';
 import '../../ai/index/embed_indexer.dart';
 import '../../library/android_library_import.dart';
 import '../../library/library_controller.dart';
+import '../../library/library_transfer.dart';
+import '../../sync/account_scope.dart';
 import '../../reader/mermaid/mermaid_renderer.dart';
 import '../../reader/navigation/navigation_controller.dart';
 import '../../search/rg/rg_service.dart';
@@ -612,7 +614,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ),
         const SizedBox(height: 10),
-        Row(
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
           children: [
             FilledButton(
               onPressed: () async {
@@ -620,16 +624,24 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                   await importAndroidLibrary(ref, context);
                   return;
                 }
+                if (ref.read(accountSpaceProvider)?.isBound == true) {
+                  await ref.read(libraryTransferProvider).adoptFolders(context);
+                  return;
+                }
                 final dir = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库根目录');
-                if (dir == null || dir.trim().isEmpty) return;
+                if (!mounted || dir == null || dir.trim().isEmpty) return;
                 final norm = dir.replaceAll('\\', '/');
                 if (!roots.contains(norm)) {
                   ctl.set('libraryRoots', [...roots, norm]);
                 }
               },
-              child: Text(_mobile ? '导入文件夹' : '添加根目录'),
+              child: Text(_mobile || ref.read(accountSpaceProvider)?.isBound == true ? '导入文件夹' : '添加根目录'),
             ),
-            const SizedBox(width: 8),
+            if (ref.read(accountSpaceProvider)?.isBound == true && ctl.localImportRoots.isNotEmpty)
+              Button(
+                onPressed: () => ref.read(libraryTransferProvider).adoptFolders(context, sources: ctl.localImportRoots),
+                child: const Text('从本机离线库选取资料'),
+              ),
             Button(
               onPressed: () {
                 ref.read(libraryProvider.notifier).reload();

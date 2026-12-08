@@ -12,6 +12,8 @@ COPY src ./src
 ENV NODE_ENV=production
 ENV PORT=8787
 ENV HOST=0.0.0.0
+ENV LIBRARY_STORAGE_DIR=/app/data/library
+RUN mkdir -p "$LIBRARY_STORAGE_DIR" && chown node:node "$LIBRARY_STORAGE_DIR" && chmod 0700 "$LIBRARY_STORAGE_DIR"
 
 USER node
 EXPOSE 8787

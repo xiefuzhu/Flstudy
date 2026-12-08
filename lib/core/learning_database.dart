@@ -18,15 +18,15 @@ class SyncEntity {
 
 const kSyncEntities = <SyncEntity>[
   SyncEntity('plan_version', ['title', 'source_md', 'parsed_json', 'is_sample', 'imported_at']),
-  SyncEntity('plan_state', ['version_id', 'start_day_key']),
-  SyncEntity('todo_state', ['version_id', 'day', 'todo_id', 'done', 'done_at']),
-  SyncEntity('acceptance', ['version_id', 'day', 'task_id', 'summary', 'accepted_at']),
-  SyncEntity('postpone', ['day_key', 'created_at']),
-  SyncEntity('coding_session', ['task_id', 'day', 'day_key', 'started_at', 'ended_at', 'minutes']),
-  SyncEntity('code_submission', ['task_id', 'day', 'day_key', 'language', 'code', 'review_text', 'card_ids_json', 'status', 'created_at']),
-  SyncEntity('algorithm_record', ['version_id', 'day', 'title', 'done', 'minutes', 'note', 'done_at', 'day_key']),
-  SyncEntity('interview_record', ['version_id', 'day', 'topic', 'result', 'score', 'note', 'held_at']),
-  SyncEntity('study_time', ['day_key', 'category', 'minutes', 'created_at']),
+  SyncEntity('plan_state', ['version_id', 'start_day_key', 'instance_id', 'pauses_json', 'revision_from', 'revision_mapping']),
+  SyncEntity('todo_state', ['version_id', 'day', 'todo_id', 'done', 'done_at', 'instance_id', 'task_id']),
+  SyncEntity('acceptance', ['version_id', 'day', 'task_id', 'summary', 'accepted_at', 'instance_id']),
+  SyncEntity('postpone', ['day_key', 'created_at', 'instance_id']),
+  SyncEntity('coding_session', ['task_id', 'day', 'day_key', 'started_at', 'ended_at', 'minutes', 'instance_id']),
+  SyncEntity('code_submission', ['task_id', 'day', 'day_key', 'language', 'code', 'review_text', 'card_ids_json', 'status', 'created_at', 'instance_id']),
+  SyncEntity('algorithm_record', ['version_id', 'day', 'title', 'done', 'minutes', 'note', 'done_at', 'day_key', 'instance_id', 'task_id']),
+  SyncEntity('interview_record', ['version_id', 'day', 'topic', 'result', 'score', 'note', 'held_at', 'instance_id', 'task_id']),
+  SyncEntity('study_time', ['day_key', 'category', 'minutes', 'created_at', 'instance_id', 'task_id']),
   SyncEntity('deck', ['name', 'description', 'sort_order', 'created_at']),
   SyncEntity('card', ['deck_id', 'front', 'back', 'tags_json', 'sort_order', 'source', 'batch_day_key', 'created_at']),
   SyncEntity('review_state', [
@@ -39,7 +39,7 @@ const kSyncEntities = <SyncEntity>[
     'prev_learning_remaining', 'new_learning_remaining', 'scheduled_due_at_ms', 'is_practice',
     'reviewed_at_ms', 'schedule_applied',
   ]),
-  SyncEntity('card_batch', ['day_key', 'card_ids_json', 'status', 'created_at']),
+  SyncEntity('card_batch', ['day_key', 'card_ids_json', 'status', 'created_at', 'instance_id', 'route_version_id', 'route_revision', 'plan_state_version', 'task_id', 'instance_revision', 'carried_from']),
 ];
 
 final Map<String, SyncEntity> kSyncEntityByName = {for (final e in kSyncEntities) e.name: e};
@@ -78,7 +78,20 @@ class LearningDatabase {
 
   final Database db;
 
-  static const int schemaVersion = 1;
+  static const int schemaVersion = 3;
+
+  static const _instanceColumns = {
+    'plan_state': ['instance_id', 'pauses_json', 'revision_from', 'revision_mapping'],
+    'todo_state': ['instance_id', 'task_id'],
+    'acceptance': ['instance_id'],
+    'postpone': ['instance_id'],
+    'coding_session': ['instance_id'],
+    'code_submission': ['instance_id'],
+    'algorithm_record': ['instance_id', 'task_id'],
+    'interview_record': ['instance_id', 'task_id'],
+    'study_time': ['instance_id', 'task_id'],
+    'card_batch': ['instance_id', 'route_version_id', 'route_revision', 'plan_state_version', 'task_id', 'instance_revision', 'carried_from'],
+  };
 
   static LearningDatabase open(String path) => LearningDatabase._(sqlite3.open(path)).._migrate(wal: true);
 
@@ -100,14 +113,16 @@ class LearningDatabase {
     db.execute('CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT);');
     final rs = db.select("SELECT value FROM schema_meta WHERE key='schema_version'");
     final current = rs.isEmpty ? 0 : int.tryParse(rs.first['value'] as String? ?? '') ?? 0;
-    if (current < 1) {
-      final buf = StringBuffer();
-      for (final e in kSyncEntities) {
-        buf.writeln('CREATE TABLE IF NOT EXISTS ${e.name} (id TEXT PRIMARY KEY, '
-            '${e.columns.join(', ')}, '
-            'server_version INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, updated_at INTEGER);');
-      }
-      buf.writeln('''
+    if (current >= schemaVersion) return;
+    transaction(() {
+      if (current < 1) {
+        final buf = StringBuffer();
+        for (final e in kSyncEntities) {
+          buf.writeln('CREATE TABLE IF NOT EXISTS ${e.name} (id TEXT PRIMARY KEY, '
+              '${e.columns.join(', ')}, '
+              'server_version INTEGER NOT NULL DEFAULT 0, deleted INTEGER NOT NULL DEFAULT 0, updated_at INTEGER);');
+        }
+        buf.writeln('''
 CREATE INDEX IF NOT EXISTS idx_todo_day ON todo_state(version_id, day);
 CREATE INDEX IF NOT EXISTS idx_card_deck ON card(deck_id, sort_order);
 CREATE INDEX IF NOT EXISTS idx_card_batch_day ON card(batch_day_key);
@@ -132,12 +147,22 @@ CREATE TABLE IF NOT EXISTS sync_conflict (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, record_id);
 ''');
-      db.execute(buf.toString());
-    }
-    db.execute(
-      "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)",
-      [schemaVersion.toString()],
-    );
+        db.execute(buf.toString());
+      }
+      // 只增加可空列；不改写旧主键、版本、游标、待同步操作或冲突数据。
+      for (final entry in _instanceColumns.entries) {
+        final entity = entry.key;
+        final existing = db.select('PRAGMA table_info($entity)').map((r) => r['name']).toSet();
+        for (final column in entry.value) {
+          if (!existing.contains(column)) db.execute('ALTER TABLE $entity ADD COLUMN $column');
+        }
+        db.execute('CREATE INDEX IF NOT EXISTS idx_${entity}_instance ON $entity(instance_id)');
+      }
+      db.execute(
+        "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)",
+        [schemaVersion.toString()],
+      );
+    });
   }
 
   // ---- 事务与变更通知 ----
@@ -232,7 +257,10 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
     final e = _entity(entity);
     final r = getRecord(entity, id, includeDeleted: true);
     if (r == null) return null;
-    return {for (final c in e.columns) c: r[c]};
+    return {
+      for (final c in e.columns)
+        if (r[c] != null || !(_instanceColumns[entity]?.contains(c) ?? false)) c: r[c],
+    };
   }
 
   /// 应用服务端版本（拉取或回执），不登记待同步操作。
@@ -360,6 +388,15 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
 
   List<Map<String, Object?>> conflicts() =>
       [for (final r in db.select('SELECT * FROM sync_conflict ORDER BY id')) Map<String, Object?>.of(r)];
+
+  void refreshSyncConflict(String entity, String recordId, int version, Map<String, Object?>? remote) {
+    db.execute(
+      "UPDATE sync_conflict SET server_json=?, server_version=? "
+      "WHERE entity=? AND record_id=? AND source='sync' AND server_version<?",
+      [jsonEncode(remote), version, entity, recordId, version],
+    );
+    if (db.updatedRows > 0) markChanged('sync_conflict');
+  }
 
   void deleteConflict(String entity, String recordId) {
     db.execute('DELETE FROM sync_conflict WHERE entity=? AND record_id=?', [entity, recordId]);

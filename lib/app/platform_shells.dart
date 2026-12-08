@@ -12,8 +12,6 @@ import '../features/search/models.dart';
 import '../features/settings/settings_controller.dart';
 import 'learning_navigation.dart';
 
-const macAccent = Color(0xFF3C5DAD);
-const androidAccent = Color(0xFF07685A);
 
 void openPlatformSearch(WidgetRef ref) {
   final nav = ref.read(navigationProvider);
@@ -57,16 +55,9 @@ class MacShell extends ConsumerWidget {
     final navigation = ref.read(navigationProvider.notifier);
     final border = dark ? const Color(0xFF3B414C) : const Color(0xFFDDE3EC);
     final chrome = dark ? const Color(0xFF22252C) : const Color(0xFFF4F6FA);
-    final paper = dark ? const Color(0xFF191B20) : const Color(0xFFFFFFFF);
     final inKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
 
-    final titleText = lnav.settingsOpen
-        ? '设置'
-        : lnav.reviewActive
-            ? '闪卡抽背'
-            : inKnowledge
-                ? (nav.view == AppView.reader ? (nav.page?.lib.name ?? '阅读') : '知识库')
-                : '学习工作台 · ${lnav.tab.label}';
+    final titleText = nav.page?.title ?? '';
 
     return Column(
       children: [
@@ -145,69 +136,63 @@ class MacShell extends ConsumerWidget {
         Expanded(
           child: LayoutBuilder(
             builder: (context, constraints) {
+              final wide = constraints.maxWidth >= 880;
+              final navWidth = wide ? 224.0 : 124.0;
               return Row(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  if (sidebar && (!aiVisible || constraints.maxWidth >= 1050))
-                    Container(
-                      width: 224,
-                      decoration: BoxDecoration(
-                        color: dark
-                            ? const Color(0xFF222630)
-                            : const Color(0xFFEFF3F9),
-                        border: Border(right: BorderSide(color: border)),
-                      ),
-                      padding: const EdgeInsets.fromLTRB(11, 14, 11, 10),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          for (final t in LearningTab.values)
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 2),
-                              child: _MacRow(
-                                icon: switch (t) {
-                                  LearningTab.today => m.Icons.home_outlined,
-                                  LearningTab.flashcards => m.Icons.layers_outlined,
-                                  LearningTab.knowledge => m.Icons.menu_book_outlined,
-                                  LearningTab.route => m.Icons.alt_route_outlined,
-                                  LearningTab.growth => m.Icons.bar_chart_outlined,
-                                },
-                                label: t.label,
-                                selected: !lnav.settingsOpen && lnav.tab == t,
-                                onTap: () {
-                                  lnavCtl.selectTab(t);
-                                  if (t == LearningTab.knowledge && nav.view == AppView.settings) {
-                                    navigation.goHome(push: false);
-                                  }
-                                },
-                              ),
+                  Container(
+                    key: const ValueKey('mac-nav-rail'),
+                    width: navWidth,
+                    decoration: BoxDecoration(color: chrome, border: Border(right: BorderSide(color: border))),
+                    padding: const EdgeInsets.fromLTRB(8, 12, 8, 10),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        for (final tab in LearningTab.values)
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 2),
+                            child: _MacRow(
+                              icon: tab.icon,
+                              label: tab.label,
+                              selected: !lnav.settingsOpen && lnav.tab == tab,
+                              onTap: () {
+                                lnavCtl.selectTab(tab);
+                                if (tab == LearningTab.knowledge && nav.view == AppView.settings) {
+                                  navigation.goHome(push: false);
+                                }
+                              },
                             ),
-                          const SizedBox(height: 10),
-                          Expanded(
-                            child: inKnowledge
-                                ? const DocumentOutline(compact: true)
-                                : const SizedBox.shrink(),
                           ),
-                          _MacRow(
-                            icon: m.Icons.settings_outlined,
-                            label: '设置',
-                            selected: lnav.settingsOpen,
-                            onTap: () => lnavCtl.openSettings(),
-                          ),
-                        ],
-                      ),
+                        Expanded(
+                          child: inKnowledge && sidebar
+                              ? const DocumentOutline(compact: true)
+                              : const SizedBox.shrink(),
+                        ),
+                        _MacRow(
+                          icon: FluentIcons.settings,
+                          label: '设置',
+                          selected: lnav.settingsOpen,
+                          onTap: () => lnavCtl.openSettings(),
+                        ),
+                      ],
                     ),
-                  Expanded(
-                    child: ColoredBox(color: paper, child: content),
                   ),
-                  if (aiVisible)
-                    SizedBox(
-                      width: 334,
-                      child: AiPanel(
-                        onOpenHistory: onOpenChatHistory,
-                        embedded: true,
-                      ),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(child: ColoredBox(color: theme.scaffoldBackgroundColor, child: content)),
+                        if (!wide && aiVisible)
+                          SizedBox(
+                            height: constraints.maxHeight * .42,
+                            child: AiPanel(onOpenHistory: onOpenChatHistory, embedded: true),
+                          ),
+                      ],
                     ),
+                  ),
+                  if (wide && aiVisible)
+                    SizedBox(width: 334, child: AiPanel(onOpenHistory: onOpenChatHistory, embedded: true)),
                 ],
               );
             },

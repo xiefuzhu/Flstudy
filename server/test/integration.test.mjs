@@ -84,7 +84,7 @@ test('完整后端集成：双账号隔离、实时同步、冲突、并发答�
     const h = await api(srv.base, 'GET', '/healthz');
     assert.equal(h.status, 200);
     assert.equal(h.body.status, 'ready');
-    assert.deepEqual(h.body.migrations, ['001_learning.sql']);
+    assert.deepEqual(h.body.migrations, ['001_learning.sql', '002_library_sync.sql', '004_shares.sql', '005_library_activity.sql', '006_library_blob_gc.sql']);
 
     // 通过管理脚本创建双账号并签发配对码
     const env = { ...process.env, DATABASE_URL: pgInst.url };

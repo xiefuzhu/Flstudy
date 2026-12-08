@@ -1,4 +1,4 @@
-// 推迟操作的服务端校验：以服务端时间为准，按账号校验累计额度和学习日唯一性。
+// 推迟操作以服务端时间为准，按实例校验额度与学习日唯一性；V1 记录保留原账号级作用域。
 import { getRecord, writeRecord } from './db.mjs';
 import { carryDailyBatch, uncarryDailyBatch } from './daily_cards.mjs';
 import { learningDayKey, MAX_POSTPONE_DAYS } from './learning_day.mjs';
@@ -20,9 +20,10 @@ const serverCopy = (entity, id, cur) => ({
  */
 export async function applyPostpone(client, { accountId, deviceId, op, now }) {
   const id = op.record_id;
-  const m = /^pp-(\d{8})$/.exec(id);
+  const m = /^pp-(\d{8})(?::((?:instance|legacy)-[\w-]+))?$/.exec(id);
   if (!m) return { status: 'rejected', message: '推迟记录 ID 无效' };
   const dayKey = Number(m[1]);
+  const instanceId = m[2] ?? null;
   const today = learningDayKey(now);
   const cur = await getRecord(client, accountId, 'postpone', id, { forUpdate: true });
 
@@ -32,30 +33,39 @@ export async function applyPostpone(client, { accountId, deviceId, op, now }) {
     }
     if (!cur || cur.deleted) return { status: 'ok', version: cur?.version ?? 0 };
     const w = await writeRecord(client, { accountId, entity: 'postpone', recordId: id, data: cur.data, deleted: true, deviceId });
-    await uncarryDailyBatch(client, accountId, dayKey);
+    await uncarryDailyBatch(client, accountId, dayKey, instanceId);
     return { status: 'ok', version: w.version, wrote: true };
   }
 
-  if (Number(op.payload?.day_key) !== dayKey) return { status: 'rejected', message: '推迟日期与记录不一致' };
+  if (Number(op.payload?.day_key) !== dayKey || (op.payload?.instance_id ?? null) !== instanceId) {
+    return { status: 'rejected', message: '推迟日期或实例与记录不一致', records: [serverCopy('postpone', id, cur)] };
+  }
   if (dayKey !== today) {
     return { status: 'rejected', message: '只能推迟当前学习日', records: [serverCopy('postpone', id, cur)] };
   }
   if (cur && !cur.deleted) return { status: 'ok', version: cur.version, deduplicated: true };
+  const instance = instanceId && await getRecord(client, accountId, 'plan_state', instanceId);
+  const start = instance?.data?.start_day_key ?? null;
+  if (instanceId && (!instance || instance.deleted || !start || start > dayKey)) {
+    return { status: 'rejected', message: '推迟所属路线不存在或尚未开始', records: [serverCopy('postpone', id, cur)] };
+  }
   const used = await client.query(
-    "SELECT COUNT(*)::int AS n FROM records WHERE account_id=$1 AND entity='postpone' AND NOT deleted AND record_id <> $2",
-    [accountId, id],
+    `SELECT COUNT(*)::int AS n FROM records WHERE account_id=$1 AND entity='postpone' AND NOT deleted
+       AND record_id <> $2 AND (data->>'instance_id') IS NOT DISTINCT FROM $3::text
+       AND ($4::text IS NULL OR substring(record_id FROM 4 FOR 8) >= $4::text)`,
+    [accountId, id, instanceId, start == null ? null : String(start)],
   );
   if (used.rows[0].n >= MAX_POSTPONE_DAYS) {
-    return { status: 'rejected', message: '推迟额度已用完（168 天内最多 3 天）', records: [serverCopy('postpone', id, cur)] };
+    return { status: 'rejected', message: '推迟额度已用完（最多 3 天）', records: [serverCopy('postpone', id, cur)] };
   }
   const w = await writeRecord(client, {
     accountId,
     entity: 'postpone',
     recordId: id,
-    data: { day_key: dayKey, created_at: op.payload?.created_at ?? now.getTime() },
+    data: { day_key: dayKey, created_at: op.payload?.created_at ?? now.getTime(), ...(instanceId && { instance_id: instanceId }) },
     deviceId,
   });
   // 推迟当天不出新卡：已预生成的批次顺延到下一学习日
-  await carryDailyBatch(client, accountId, dayKey);
+  await carryDailyBatch(client, accountId, dayKey, instanceId);
   return { status: 'ok', version: w.version, wrote: true };
 }

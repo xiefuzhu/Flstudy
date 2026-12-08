@@ -61,7 +61,7 @@ class AppSettings {
             'baseUrl': 'https://api.siliconflow.cn/v1',
             'model': 'BAAI/bge-m3',
             'batchSize': 32,
-            'autoIndex': true,
+            'autoIndex': false,
           },
           'rag': {
             'topK': 8,

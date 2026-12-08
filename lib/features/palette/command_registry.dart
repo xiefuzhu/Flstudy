@@ -25,6 +25,7 @@ import '../reader/navigation/navigation_controller.dart';
 import '../reader/ui/reader_view.dart';
 import '../search/models.dart';
 import '../settings/settings_controller.dart';
+import '../sync/account_scope.dart';
 
 // ------------------------------------------------------------------ Submodes
 
@@ -1282,6 +1283,10 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
         ref.read(paletteProvider.notifier).close();
         if (Platform.isAndroid) {
           await importAndroidLibrary(ref, ctx);
+          return;
+        }
+        if (ref.read(accountSpaceProvider)?.isBound == true) {
+          await ref.read(libraryTransferProvider).adoptFolders(ctx);
           return;
         }
         final dir = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库根目录');

@@ -76,7 +76,7 @@ void main() {
 - 背卡 | 10 | 未知类别
 ''';
       try {
-        parsePlanMarkdown(md);
+        parsePlanMarkdown(md, expectedDays: kPlanTotalDays);
         fail('应抛出异常');
       } on PlanImportException catch (e) {
         final all = e.errors.join('\n');
@@ -85,10 +85,34 @@ void main() {
         expect(all, contains('未知 Todo 类别'));
         expect(all, contains('应为 168'));
       }
-      expect(parsePlanMarkdown(md.replaceAll('Day 3', 'Day 2').replaceAll('未知类别', '闪卡').replaceAll('描述\n- 背', '描述\n验收：好\n- 背'),
-              expectedDays: null)
-          .totalDays, 2);
+      expect(parsePlanMarkdown(md.replaceAll('Day 3', 'Day 2').replaceAll('未知类别', '闪卡').replaceAll('描述\n- 背', '描述\n验收：好\n- 背')).totalDays, 2);
     });
+
+    for (final days in [7, 30, 168]) {
+      test('普通 $days 天路线可导入、推进和完成', () {
+        final db = LearningDatabase.inMemory();
+        addTearDown(db.close);
+        var now = sh(2026, 12, 1, 9);
+        final repo = LearningRepository(db, now: () => now);
+        final md = StringBuffer('# 自定义路线\n## 第一阶段\n');
+        for (var day = 1; day <= days; day++) {
+          md.writeln('### Day $day · 核心任务\n练习描述\n验收：完成练习\n- 练习 | 20 | 编码');
+        }
+        final plan = repo.importPlan(md.toString());
+        final start = repo.todayKey;
+        repo.selectPlan(plan.id, start);
+        expect(plan.totalDays, days);
+        expect(repo.progress()!.endDayKey, addLearningDays(start, days - 1));
+        for (final day in plan.days) {
+          expect(repo.progress()!.actualDay, day.day);
+          repo.setTodo(plan.id, day.day, day.todos.single.id, true);
+          repo.accept(versionId: plan.id, day: day.day, summary: '通过验收', allTodosDone: true);
+          now = now.add(const Duration(days: 1));
+        }
+        expect(repo.acceptedDays(plan.id), hasLength(days));
+        expect(repo.progress()!.finished, isTrue);
+      });
+    }
   });
 
   group('进度与推迟规则', () {

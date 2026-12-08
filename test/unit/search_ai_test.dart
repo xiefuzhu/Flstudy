@@ -207,6 +207,7 @@ void main() {
       'libraryRoots': [root.parent.path],
       'ai.embedding.baseUrl': 'http://127.0.0.1:${server.port}/v1',
       'ai.embedding.batchSize': 1,
+      'ai.embedding.autoIndex': true,
     }));
 
     ProviderContainer open() => ProviderContainer(overrides: [
@@ -312,7 +313,9 @@ void main() {
         req.response.headers.contentType = ContentType('text', 'event-stream', charset: 'utf-8');
         req.response.add(utf8.encode('data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}\n\n'));
         req.response.add(utf8.encode('data: {"choices":[{"delta":{"content":"答案 42 [1]"}}]}\n\n'));
-        req.response.add(utf8.encode('data: [DONE]\n\n'));
+        if (!jsonEncode(lastChatBody?['messages']).contains('中断演练')) {
+          req.response.add(utf8.encode('data: [DONE]\n\n'));
+        }
       }
       await req.response.close();
     });
@@ -344,6 +347,14 @@ void main() {
         )
         .toList();
     expect(lastChatBody?['reasoning_effort'], 'high');
+
+    await expectLater(
+      client.streamChat(
+        baseUrl: baseUrl, apiKey: 'sk-test', model: 'deepseek-r1',
+        messages: const [{'role': 'user', 'content': '中断演练'}],
+      ).toList(),
+      throwsA(isA<AiException>().having((error) => error.kind, 'kind', AiErrorKind.invalidResponse)),
+    );
 
     await expectLater(
       client.listModels(baseUrl: baseUrl, apiKey: 'bad-key'),

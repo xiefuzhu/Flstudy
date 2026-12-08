@@ -10,6 +10,9 @@ import { createPool, getRecord, migrate, withTx, writeRecord } from './db.mjs';
 import { buildLearningContext, ensureDailyBatch, ensureDeck, REVIEW_DECK_ID, startDailyScheduler } from './daily_cards.mjs';
 import { assist, createMockModel, createOpenAiModel, ModelError, reviewCode } from './learning_ai.mjs';
 import { learningDayKey } from './learning_day.mjs';
+import { createLibraryActivity } from './library_activity.mjs';
+import { createLibrarySync, LibraryError } from './library_sync.mjs';
+import { createShares, ShareError } from './share.mjs';
 import { applyOps, pullChanges, SyncError } from './sync.mjs';
 
 class HttpError extends Error {
@@ -121,6 +124,10 @@ export async function createApp({
     }
   };
 
+  const library = createLibrarySync({ pool, directory: config.libraryDir, maxBlobBytes: config.libraryMaxBlobBytes, now, onChange });
+  const shares = createShares({ pool, directory: config.libraryDir, now, onChange });
+  const activity = createLibraryActivity({ pool, onChange });
+
   // 管理脚本撤销设备后通过 NOTIFY 通知本进程关闭实时连接。
   const listener = await pool.connect();
   await listener.query('LISTEN device_revoked');
@@ -131,6 +138,16 @@ export async function createApp({
   const daily = scheduler
     ? startDailyScheduler({ pool, model: llm, intervalMs: config.dailyCheckIntervalMs, now, retries: config.modelRetries, onChange, log })
     : null;
+  let trashCollection;
+  function collectTrash() {
+    if (trashCollection) return;
+    trashCollection = library.collectExpiredTrash()
+      .catch((error) => log({ msg: 'library_trash_cleanup_failed', error: error.code ?? error.message }))
+      .finally(() => { trashCollection = undefined; });
+  }
+  const trashTimer = scheduler ? setInterval(collectTrash, 24 * 60 * 60 * 1000) : null;
+  trashTimer?.unref?.();
+  if (scheduler) collectTrash();
 
   const routes = {
     'GET /healthz': async () => {
@@ -151,6 +168,17 @@ export async function createApp({
     },
     'GET /v1/sync/pull': async ({ auth, url }) =>
       pullChanges(pool, { accountId: auth.accountId, since: url.searchParams.get('since'), limit: url.searchParams.get('limit') }),
+    'POST /v1/library/commit': async ({ auth, body }) => library.operation(auth.accountId, 'commit', body),
+    'POST /v1/library/trash': async ({ auth, body }) => library.operation(auth.accountId, 'trash', body),
+    'POST /v1/library/restore': async ({ auth, body }) => library.operation(auth.accountId, 'restore', body),
+    'GET /v1/library/pull': async ({ auth, url }) => library.pull(auth.accountId, url.searchParams),
+    'GET /v1/library/manifest': async ({ auth, url }) => library.manifest(auth.accountId, url.searchParams.get('library_id')),
+    'POST /v1/library/activity/push': async ({ auth, body }) => activity.push(auth.accountId, body.ops),
+    'GET /v1/library/activity/pull': async ({ auth, url }) => activity.pull(auth.accountId, url.searchParams.get('since')),
+    'POST /v1/shares/preview': async ({ auth, body }) => shares.preview(auth.accountId, body),
+    'POST /v1/shares/invite': async ({ auth, body }) => shares.invite(auth.accountId, body),
+    'GET /v1/shares/inbox': async ({ auth, url }) => shares.inbox(auth.accountId, url.searchParams),
+    'POST /v1/shares/accept': async ({ auth, body }) => shares.accept(auth.accountId, body),
     'POST /v1/daily-cards/ensure': async ({ auth }) =>
       ensureDailyBatch({ pool, model: llm, accountId: auth.accountId, now: now(), trigger: 'client', retries: config.modelRetries, onChange, log }),
     'POST /v1/code-review': async ({ auth, body }) => codeReview(auth, body),
@@ -260,15 +288,32 @@ export async function createApp({
         log({ msg: 'sse_open', req: reqId, account: auth.accountId, device: auth.deviceId });
         return;
       }
+      if (url.pathname.startsWith('/v1/library/blob/')) {
+        const result = await library.blob(req, res, url.pathname, auth.accountId);
+        status = result.status;
+        if (result.body) send(res, status, result.body);
+        return;
+      }
       const handler = routes[key];
       if (!handler) throw new HttpError(404, '接口不存在');
       const body = req.method === 'POST' ? await readJson(req, config.maxBodyBytes) : {};
       send(res, 200, await handler({ req, url, body, auth }));
     } catch (e) {
-      status = e instanceof AuthError || e instanceof HttpError || e instanceof SyncError ? e.status : e instanceof ModelError ? 502 : 500;
+      status = e instanceof AuthError || e instanceof HttpError || e instanceof SyncError || e instanceof LibraryError || e instanceof ShareError
+        ? e.status : e instanceof ModelError ? 502 : 500;
       if (key === 'GET /healthz' && status === 500) status = 503;
-      send(res, status, { error: status >= 500 && !(e instanceof ModelError) ? '服务内部错误' : e.message, code: e.code });
-      if (status >= 500) log({ msg: 'request_error', req: reqId, path: url.pathname, error: e.code ?? e.message });
+      if (res.headersSent || res.destroyed) {
+        if (!res.destroyed) res.destroy();
+      } else {
+        if (req.method === 'PUT' && !req.readableEnded) res.setHeader('connection', 'close');
+        send(res, status, { error: status >= 500 && !(e instanceof ModelError) ? '服务内部错误' : e.message,
+          code: e instanceof LibraryError || !url.pathname.startsWith('/v1/library/') ? e.code : undefined,
+          ...(e instanceof LibraryError ? e.details : undefined) });
+      }
+      if (status >= 500) {
+        log({ msg: 'request_error', req: reqId, path: url.pathname,
+          error: e.code ?? (url.pathname.startsWith('/v1/library/') ? 'library_error' : e.message) });
+      }
     } finally {
       if (key !== 'GET /v1/events') log({ msg: 'request', req: reqId, method: req.method, path: url.pathname, status, ms: Date.now() - started });
     }
@@ -281,6 +326,8 @@ export async function createApp({
     daily,
     async close() {
       daily?.stop();
+      if (trashTimer) clearInterval(trashTimer);
+      await trashCollection;
       hub.close();
       await new Promise((r) => server.close(() => r()));
       server.closeAllConnections?.();

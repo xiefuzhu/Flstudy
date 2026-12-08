@@ -241,6 +241,7 @@ class OpenAiClient {
       }
 
       var gotFirstChunk = false;
+      var completed = false;
       final lineStream = streamed.stream.transform(utf8.decoder).transform(const LineSplitter());
       final iter = StreamIterator<String>(lineStream);
 
@@ -263,7 +264,10 @@ class OpenAiClient {
         if (line.isEmpty || line.startsWith(':')) continue;
         if (!line.startsWith('data:')) continue;
         final payload = line.substring(5).trim();
-        if (payload == '[DONE]') break;
+        if (payload == '[DONE]') {
+          completed = true;
+          break;
+        }
 
         Object? decoded;
         try {
@@ -276,6 +280,8 @@ class OpenAiClient {
         if (choices is! List || choices.isEmpty) continue;
         final first = choices.first;
         if (first is! Map) continue;
+        final reason = first['finish_reason'];
+        if (reason is String && reason.isNotEmpty) completed = true;
         final delta = first['delta'];
         if (delta is! Map) continue;
 
@@ -289,6 +295,7 @@ class OpenAiClient {
         }
       }
       await iter.cancel();
+      if (!completed) throw const AiException(AiErrorKind.invalidResponse, '回答流在完成前中断，请重试');
     } on AiException {
       rethrow;
     } on TimeoutException {

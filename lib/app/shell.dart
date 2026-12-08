@@ -85,7 +85,6 @@ class _AppShellState extends ConsumerState<AppShell> {
     final settingsErr = ref.watch(settingsErrorProvider);
     final pal = ref.watch(paletteProvider);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
     final android = widget.platform == TargetPlatform.android;
     final mac = widget.platform == TargetPlatform.macOS;
     final viewPadding = MediaQuery.paddingOf(context);
@@ -176,7 +175,7 @@ class _AppShellState extends ConsumerState<AppShell> {
           Expanded(
             child: RepaintBoundary(
               child: ColoredBox(
-                color: dark ? const Color(0xFF202020) : const Color(0xFFFFFFFF),
+                color: theme.scaffoldBackgroundColor,
                 child: center,
               ),
             ),
@@ -294,15 +293,9 @@ class _TitleBar extends ConsumerWidget {
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
     final borderColor = dark ? const Color(0x22FFFFFF) : const Color(0x18000000);
 
-    final titleText = lnav.settingsOpen
-        ? '学习工作台 · 设置'
-        : lnav.reviewActive
-            ? '学习工作台 · 闪卡抽背'
-            : lnav.tab == LearningTab.knowledge
-                ? (nav.view == AppView.reader && nav.page != null
-                    ? '${nav.page!.title}  /  ${nav.page!.lib.name}'
-                    : '学习工作台 · 知识库')
-                : '学习工作台 · ${lnav.tab.label}';
+    final titleText = !lnav.settingsOpen && lnav.tab == LearningTab.knowledge && nav.view == AppView.reader
+        ? nav.page?.title ?? ''
+        : '';
 
     return Container(
       height: 36,

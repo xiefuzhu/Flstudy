@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../../../app/providers.dart';
 import '../../../core/log.dart';
+import '../../library/library_activity.dart';
 import '../../library/library_controller.dart';
 import '../../library/models.dart';
 import '../../settings/settings_controller.dart';
@@ -111,7 +112,8 @@ class NavState {
 class _Entry {
   _Entry(this.view, [this.loc]);
   final AppView view;
-  DocLocation? loc;
+  final DocLocation? loc;
+  ({String? anchor, double ratio})? position;
 }
 
 final navigationProvider = NotifierProvider<NavigationController, NavState>(NavigationController.new);
@@ -127,6 +129,8 @@ class NavigationController extends Notifier<NavState> {
   double _posRatio = 0;
   int? _posBlock;
   Timer? _saveTimer;
+  int? _pendingPositionAt;
+  int _loadGeneration = 0;
 
   @override
   NavState build() {
@@ -150,6 +154,7 @@ class NavigationController extends Notifier<NavState> {
   void _goView(AppView view, {required bool push}) {
     if (_current.view == view && view != AppView.reader) return;
     _captureCurrentPosition();
+    _loadGeneration++;
     if (push) {
       _back.add(_current);
       _forward.clear();
@@ -167,9 +172,11 @@ class NavigationController extends Notifier<NavState> {
   // ---------------------------------------------------------------- pages
 
   Future<void> open(DocLocation loc, {bool push = true}) async {
+    final same = !_isLoading && state.view == AppView.reader &&
+        state.location?.samePage(loc) == true;
+    if (same && loc.anchor == null && loc.line == null) return;
     _captureCurrentPosition();
-    final same = state.view == AppView.reader && state.location != null && state.location!.samePage(loc);
-    if (push && !(same && loc.anchor == null && loc.line == null)) {
+    if (push) {
       _back.add(_current);
       _forward.clear();
     }
@@ -193,7 +200,7 @@ class NavigationController extends Notifier<NavState> {
     final v = (versionId != null ? lib.version(versionId) : null) ?? lib.defaultVersion;
     final first = v.firstPage;
     if (first == null) return;
-    ref.read(uiStateProvider).lastLibraryId = lib.key;
+    ref.read(readingUiStateProvider).lastLibraryId = lib.key;
     await open(DocLocation(libKey: lib.key, versionId: v.id, page: first));
   }
 
@@ -226,8 +233,11 @@ class NavigationController extends Notifier<NavState> {
     await _restoreEntry(_current);
   }
 
+  bool get _isLoading => state.loading || state.error != null;
+
   Future<void> _restoreEntry(_Entry e) async {
     if (e.view != AppView.reader || e.loc == null) {
+      _loadGeneration++;
       state = NavState(
         view: e.view,
         location: state.location,
@@ -238,26 +248,43 @@ class NavigationController extends Notifier<NavState> {
       return;
     }
     final loc = e.loc!;
-    if (state.page != null && state.location != null && state.location!.samePage(loc)) {
+    final saved = e.position;
+    final page = state.page;
+    if (!_isLoading && state.view == AppView.reader && page != null && state.location?.samePage(loc) == true) {
+      final scroll = saved == null
+          ? ScrollRequest(anchor: loc.anchor, line: loc.line)
+          : _sectionScroll(page.doc, saved.anchor, saved.ratio);
       state = state.copyWith(
         view: AppView.reader,
         location: loc,
-        scroll: ScrollRequest(anchor: loc.anchor, line: loc.line),
+        scroll: scroll,
         canBack: _back.isNotEmpty,
         canForward: _forward.isNotEmpty,
       );
       return;
     }
-    await _load(loc);
+    if (!ref.read(settingsProvider).rememberPosition && saved != null) {
+      await _load(
+        DocLocation(libKey: loc.libKey, versionId: loc.versionId, page: loc.page, anchor: saved.anchor),
+        keepRatio: saved.ratio,
+      );
+      return;
+    }
+    final target = saved == null ? loc : loc.copyWith(clearExtras: true);
+    await _load(target);
   }
 
   Future<void> reloadCurrent({bool keepPosition = true}) async {
     final loc = state.location;
-    if (loc == null || state.page == null) return;
+    if (loc == null || state.page == null || state.view != AppView.reader || _isLoading) return;
+    _flushPosition();
+    final scroll = state.scroll;
+    final anchor = _posBlock == null ? scroll?.anchor : _posAnchor;
+    final ratio = _posBlock == null ? scroll?.ratio ?? 0.0 : _posRatio;
     final anchored = keepPosition
-        ? DocLocation(libKey: loc.libKey, versionId: loc.versionId, page: loc.page, anchor: _posAnchor)
+        ? DocLocation(libKey: loc.libKey, versionId: loc.versionId, page: loc.page, anchor: anchor)
         : loc;
-    await _load(anchored, keepRatio: keepPosition ? _posRatio : null);
+    await _load(anchored, keepRatio: keepPosition ? ratio : null);
   }
 
   void _onLibrariesChanged() {
@@ -275,11 +302,12 @@ class NavigationController extends Notifier<NavState> {
   static Future<MdDocument> _parseMarkdownInIsolate(String text) => Isolate.run(() => MdParser.parse(text));
 
   Future<void> _load(DocLocation loc, {double? keepRatio}) async {
+    final generation = ++_loadGeneration;
     final libs = ref.read(libraryProvider);
     final lib = libs.byKey(loc.libKey);
     final version = lib?.version(loc.versionId);
     if (lib == null || version == null) {
-      state = state.copyWith(view: AppView.reader, location: loc, error: '找不到文档库或版本：${loc.libKey}/${loc.versionId}');
+      state = state.copyWith(view: AppView.reader, location: loc, loading: false, error: '找不到文档库或版本：${loc.libKey}/${loc.versionId}');
       return;
     }
     state = state.copyWith(view: AppView.reader, location: loc, loading: true, clearError: true);
@@ -312,6 +340,7 @@ class NavigationController extends Notifier<NavState> {
       }
       final text = await file.readAsString();
       final doc = text.length > 60000 ? await _parseMarkdownInIsolate(text) : MdParser.parse(text);
+      if (!ref.mounted || generation != _loadGeneration) return;
       final data = PageData(
         lib: lib,
         version: version,
@@ -326,17 +355,24 @@ class NavigationController extends Notifier<NavState> {
       if (loc.anchor != null || loc.line != null) {
         scroll = ScrollRequest(anchor: loc.anchor, line: loc.line, highlight: loc.highlight, ratio: keepRatio);
       } else if (keepRatio != null) {
-        scroll = ScrollRequest(blockIndex: 0, ratio: keepRatio);
+        scroll = _sectionScroll(doc, null, keepRatio);
       } else if (settings.rememberPosition) {
-        final pos = ref.read(databaseProvider).readingPosition(lib.key, version.id, loc.page);
-        scroll = pos == null ? ScrollRequest(blockIndex: 0) : ScrollRequest(anchor: pos.anchor, ratio: pos.ratio, blockIndex: pos.anchor == null ? 0 : null);
+        final db = ref.read(databaseProvider);
+        final document = ref.read(libraryDocumentResolverProvider)?.identify(loc);
+        final stable = document == null ? null : LibraryActivity(db).readingPosition(document);
+        final local = stable == null ? db.readingPosition(lib.key, version.id, loc.page) : null;
+        scroll = _sectionScroll(doc, stable?.anchor ?? local?.anchor, stable?.ratio ?? local?.ratio ?? 0);
       } else {
         scroll = ScrollRequest(blockIndex: 0);
       }
       _posAnchor = null;
       _posRatio = 0;
       _posBlock = null;
-      ref.read(uiStateProvider).lastLocation = loc.toJson();
+      _pendingPositionAt = null;
+      _resumeBlock = loc.line != null
+          ? doc.blockForLine(loc.line!)
+          : scroll.blockIndex ?? _sectionBlock(doc, scroll.anchor, scroll.ratio ?? 0);
+      ref.read(readingUiStateProvider).lastLocation = loc.toJson();
       state = NavState(
         view: AppView.reader,
         location: loc,
@@ -347,42 +383,76 @@ class NavigationController extends Notifier<NavState> {
       );
     } catch (e, st) {
       Log.error('open page failed', e, st);
-      state = state.copyWith(loading: false, error: '打开页面失败：$e');
+      if (ref.mounted && generation == _loadGeneration) {
+        state = state.copyWith(loading: false, error: '打开页面失败：$e');
+      }
     }
   }
 
   // ---------------------------------------------------------------- position
 
+  int? _resumeBlock;
+
+  ScrollRequest _sectionScroll(MdDocument doc, String? anchor, double ratio) {
+    if (anchor != null && doc.blockForAnchor(anchor) != null) {
+      return ScrollRequest(anchor: anchor, ratio: ratio);
+    }
+    return ScrollRequest(blockIndex: _sectionBlock(doc, null, ratio));
+  }
+
+  int _sectionBlock(MdDocument doc, String? anchor, double ratio) {
+    final start = anchor == null ? 0 : doc.blockForAnchor(anchor) ?? 0;
+    final end = doc.outline.where((heading) => heading.blockIndex > start)
+        .firstOrNull?.blockIndex ?? doc.blocks.length;
+    return (start + ((end - start) * ratio).round())
+        .clamp(0, doc.blocks.isEmpty ? 0 : doc.blocks.length - 1);
+  }
+
   /// Called by the reader as the user scrolls.
   /// [anchor] is the nearest heading above the viewport top, [ratio] the
   /// offset of the top block relative to the section, [blockIndex] the top block.
   void reportPosition({String? anchor, required double ratio, required int blockIndex}) {
+    if (state.view != AppView.reader || _isLoading || state.page == null) return;
     _posAnchor = anchor;
     _posRatio = ratio;
     _posBlock = blockIndex;
-    final settings = ref.read(settingsProvider);
-    if (!settings.rememberPosition) return;
     _saveTimer?.cancel();
-    _saveTimer = Timer(const Duration(milliseconds: 600), _persistPosition);
+    if (!ref.read(settingsProvider).rememberPosition || blockIndex == _resumeBlock) {
+      _pendingPositionAt = null;
+      return;
+    }
+    _pendingPositionAt = DateTime.now().millisecondsSinceEpoch;
+    _saveTimer = Timer(const Duration(milliseconds: 600), _flushPosition);
   }
 
-  void _persistPosition() {
-    final page = state.page;
-    if (page == null) return;
+  void _flushPosition() {
+    _saveTimer?.cancel();
+    final timestamp = _pendingPositionAt;
+    _pendingPositionAt = null;
+    final location = state.location;
+    if (timestamp == null || location == null || !ref.read(settingsProvider).rememberPosition) return;
     try {
-      ref.read(databaseProvider).saveReadingPosition(page.lib.key, page.version.id, page.page, _posAnchor, _posRatio);
+      final document = ref.read(libraryDocumentResolverProvider)?.identify(location);
+      LibraryActivity(ref.read(databaseProvider)).saveReadingPosition(
+        location: location,
+        document: document,
+        anchor: _posAnchor,
+        ratio: _posRatio,
+        updatedAt: timestamp,
+      );
+      if (document != null) ref.read(syncControllerProvider).onLibraryChanged();
+      _resumeBlock = _posBlock;
     } catch (e) {
       Log.warn('save position failed: $e');
     }
   }
 
   void _captureCurrentPosition() {
-    if (_current.view == AppView.reader && _current.loc != null && state.page != null) {
-      final l = _current.loc!;
-      _current.loc = DocLocation(libKey: l.libKey, versionId: l.versionId, page: l.page, anchor: _posAnchor ?? l.anchor);
-      _saveTimer?.cancel();
-      if (ref.read(settingsProvider).rememberPosition) _persistPosition();
-    }
+    if (_current.view != AppView.reader || _isLoading || _posBlock == null) return;
+    final l = _current.loc;
+    if (l == null || state.location?.samePage(l) != true) return;
+    _current.position = (anchor: _posAnchor, ratio: _posRatio);
+    _flushPosition();
   }
 
   /// Current reading anchor (for "AI: 就当前页提问" etc.).

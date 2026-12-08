@@ -84,8 +84,8 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
             controller: _codeCtrl,
             minLines: 4,
             maxLines: 8,
-            style: TextStyle(fontFamily: mono, fontSize: 12.5, height: 1.45),
-            placeholder: '粘贴或输入本次独立编码实现，AI 审查后将按问题追加针对性复习卡（不计入每日 10 张）…',
+            style: TextStyle(fontFamily: mono, fontFamilyFallback: const ['Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC'], fontSize: 12.5, height: 1.45),
+            placeholder: '粘贴或输入代码',
           ),
           const SizedBox(height: 8),
           Row(

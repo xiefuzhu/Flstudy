@@ -6,21 +6,23 @@ import '../../core/paths.dart';
 
 /// Persisted UI state (state.json): window bounds, panel widths, last page.
 class UiState {
-  UiState(this._data);
+  UiState(this._data, [this._filePath]);
 
   final Map<String, dynamic> _data;
+  final String? _filePath;
+  String? get _path => _filePath ?? AppPaths.instanceOrNull?.stateFile;
   Timer? _saveTimer;
 
-  static UiState load() {
+  static UiState load([String? filePath]) {
     try {
-      final path = AppPaths.instance.stateFile;
+      final path = filePath ?? AppPaths.instance.stateFile;
       final loaded = AtomicFile.readWithBackupFallback(path, isValid: _isValidStateJson);
       if (loaded != null) {
         final m = jsonDecode(loaded.text);
-        if (m is Map<String, dynamic>) return UiState(m);
+        if (m is Map<String, dynamic>) return UiState(m, filePath);
       }
     } catch (_) {}
-    return UiState({});
+    return UiState({}, filePath);
   }
 
   static bool _isValidStateJson(String text) {
@@ -33,7 +35,7 @@ class UiState {
 
   /// Schedules a debounced write so resize/drag interactions stay responsive.
   void save() {
-    if (AppPaths.instanceOrNull == null) return;
+    if (_path == null) return;
     _saveTimer?.cancel();
     _saveTimer = Timer(const Duration(milliseconds: 150), saveSync);
   }
@@ -42,9 +44,10 @@ class UiState {
   void saveSync() {
     _saveTimer?.cancel();
     _saveTimer = null;
-    if (AppPaths.instanceOrNull == null) return;
+    final path = _path;
+    if (path == null) return;
     try {
-      AtomicFile.writeStringSync(AppPaths.instance.stateFile, jsonEncode(_data), keepBackup: true);
+      AtomicFile.writeStringSync(path, jsonEncode(_data), keepBackup: true);
     } catch (_) {}
   }
 

@@ -106,8 +106,8 @@ export async function startPostgres({ dir } = {}) {
 }
 
 /** 启动服务并监听随机端口。 */
-export async function startServer({ url, model, now, scheduler = false, dailyCheckIntervalMs = 3600000 }) {
-  const config = { ...loadConfig({}), databaseUrl: url, port: 0, sseHeartbeatMs: 1000, dailyCheckIntervalMs, modelRetries: 2 };
+export async function startServer({ url, model, now, scheduler = false, dailyCheckIntervalMs = 3600000, libraryDir }) {
+  const config = { ...loadConfig({}), databaseUrl: url, port: 0, sseHeartbeatMs: 1000, dailyCheckIntervalMs, modelRetries: 2, ...(libraryDir ? { libraryDir } : {}) };
   const logs = [];
   const app = await createApp({ config, pool: createPool(url), model, now, log: (e) => logs.push(e), scheduler });
   await new Promise((r) => app.server.listen(0, '127.0.0.1', r));

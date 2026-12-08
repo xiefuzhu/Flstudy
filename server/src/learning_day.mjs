@@ -28,12 +28,35 @@ export function learningDaysBetween(fromKey, toKey) {
   return Math.round((learningDayStartOfKey(toKey) - learningDayStartOfKey(fromKey)) / DAY_MS);
 }
 
-/**
- * 路线进度（与客户端 postpone_rules.dart 的 computeProgress 一致）。
- * @param {{totalDays:number,startDayKey:number,todayKey:number,postponeDayKeys:number[],acceptedDays:Set<number>}} p
- */
-export function computeProgress({ totalDays, startDayKey, todayKey, postponeDayKeys, acceptedDays }) {
-  const elapsed = learningDaysBetween(startDayKey, todayKey) + 1;
+export function isLearningDayKey(key) {
+  return Number.isInteger(key) && key >= 10000101 && key <= 99991231 && learningDayKey(learningDayStartOfKey(key)) === key;
+}
+
+export function readPauseIntervals(value) {
+  if (value == null) return [];
+  try {
+    const pauses = JSON.parse(value);
+    if (Array.isArray(pauses) && pauses.every((p) => p && isLearningDayKey(p.start) &&
+        (p.end === null || (isLearningDayKey(p.end) && p.end >= p.start)))) return pauses;
+  } catch {}
+  return null;
+}
+
+/** 路线进度（与客户端 postpone_rules.dart 的 computeProgress 一致）。 */
+export function computeProgress({ totalDays, startDayKey, todayKey, postponeDayKeys, acceptedDays, pauses = [] }) {
+  let lastEnd = startDayKey;
+  let pausedDays = 0;
+  let paused = false;
+  for (const pause of [...pauses].sort((a, b) => a.start - b.start)) {
+    if (pause.start > todayKey) break;
+    if (pause.end === null) paused = true;
+    const start = Math.max(lastEnd, pause.start);
+    const end = Math.min(todayKey, pause.end ?? todayKey);
+    if (end <= start) continue;
+    pausedDays += learningDaysBetween(start, end);
+    lastEnd = end;
+  }
+  const elapsed = learningDaysBetween(startDayKey, todayKey) + 1 - pausedDays;
   const postpones = [...new Set(postponeDayKeys)].filter((k) => k >= startDayKey && k <= todayKey).sort((a, b) => a - b);
   const planned = Math.max(0, Math.min(totalDays, elapsed - postpones.length));
   let actual = null;
@@ -51,6 +74,8 @@ export function computeProgress({ totalDays, startDayKey, todayKey, postponeDayK
     postponesUsed: postpones.length,
     postponesRemaining: Math.max(0, MAX_POSTPONE_DAYS - postpones.length),
     postponedToday: postpones.includes(todayKey),
+    paused,
+    pausedDays,
   };
 }
 

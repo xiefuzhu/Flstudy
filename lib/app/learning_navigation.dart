@@ -1,5 +1,10 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+
+import '../features/learning/plan_import.dart';
+import '../features/library/library_sync_store.dart';
+import '../features/sync/account_scope.dart';
 
 import '../features/library/library_controller.dart';
 import '../features/library/models.dart';
@@ -103,7 +108,35 @@ class LearningNavNotifier extends Notifier<LearningNavState> {
 
 /// 跳转到今日任务关联的知识库文档（格式：`库/版本/页面#章节` 或 `库/页面`）。
 /// 若本地缺少对应文档库或页面，切回知识库页并提示导入资料包。
-Future<void> openLearningReference(WidgetRef ref, String reference) async {
+Future<void> openLearningReference(WidgetRef ref, String reference, {PlanVersion? plan}) async {
+  final shared = plan?.sharedReferences[reference];
+  if (shared != null) {
+    final libId = shared.libraryId;
+    final fileId = shared.fileId;
+    if (libId == null || fileId == null) {
+      ref.read(noticeProvider.notifier).show('未随路线共享');
+      return;
+    }
+    final space = ref.read(accountSpaceProvider);
+    final store = space == null ? null : LibrarySyncStore(directory: space.directory, accountId: space.accountId);
+    final path = store?.documentPath(libId, fileId);
+    if (path != null) {
+      final target = p.normalize(path);
+      for (final library in ref.read(libraryProvider).libraries) {
+        for (final version in library.versions) {
+          final root = p.normalize(version.absDir);
+          if (!p.isWithin(root, target)) continue;
+          final page = p.split(p.relative(target, from: root)).join('/');
+          ref.read(learningNavProvider.notifier).selectTab(LearningTab.knowledge);
+          await ref.read(navigationProvider.notifier).open(DocLocation(libKey: library.key, versionId: version.id, page: page, anchor: shared.anchor));
+          return;
+        }
+      }
+    }
+    ref.read(syncControllerProvider).onLibraryChanged();
+    ref.read(noticeProvider.notifier).show('共享资料尚未下载，请同步后再打开');
+    return;
+  }
   final raw = reference.trim();
   if (raw.isEmpty) {
     ref.read(learningNavProvider.notifier).selectTab(LearningTab.knowledge);

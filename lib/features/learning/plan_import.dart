@@ -56,6 +56,7 @@ class PlanDay {
     required this.description,
     required this.acceptance,
     required this.todos,
+    this.stableKey,
     this.algorithm,
     this.interview,
     this.milestone,
@@ -64,6 +65,7 @@ class PlanDay {
 
   final int day;
   final String taskId;
+  final String? stableKey;
   final String phase;
   final String title;
   final String description;
@@ -88,6 +90,7 @@ class PlanDay {
   Map<String, Object?> toJson() => {
         'day': day,
         'taskId': taskId,
+        if (stableKey != null) 'stableKey': stableKey,
         'phase': phase,
         'title': title,
         'description': description,
@@ -102,6 +105,7 @@ class PlanDay {
   factory PlanDay.fromJson(Map<String, Object?> j) => PlanDay(
         day: (j['day'] as num).toInt(),
         taskId: j['taskId'] as String,
+        stableKey: j['stableKey'] as String?,
         phase: j['phase'] as String,
         title: j['title'] as String,
         description: j['description'] as String,
@@ -122,6 +126,7 @@ class PlanVersion {
     required this.isSample,
     required this.days,
     required this.sourceMarkdown,
+    this.sharedReferences = const {},
   });
 
   final String id;
@@ -129,6 +134,7 @@ class PlanVersion {
   final bool isSample;
   final List<PlanDay> days;
   final String sourceMarkdown;
+  final Map<String, ({String? libraryId, String? fileId, String? anchor})> sharedReferences;
 
   int get totalDays => days.length;
 
@@ -148,6 +154,15 @@ class PlanVersion {
       isSample: j['isSample'] as bool? ?? false,
       days: [for (final d in (j['days'] as List)) PlanDay.fromJson((d as Map).cast<String, Object?>())],
       sourceMarkdown: sourceMarkdown,
+      sharedReferences: {
+        for (final raw in j['shared_references'] as List? ?? const [])
+          if (raw is Map && raw['reference'] is String)
+            raw['reference'] as String: (
+              libraryId: raw['library_id'] as String?,
+              fileId: raw['file_id'] as String?,
+              anchor: raw['anchor'] as String?,
+            ),
+      },
     );
   }
 }
@@ -160,12 +175,12 @@ class PlanImportException implements Exception {
   String toString() => '路线导入失败：\n${errors.join('\n')}';
 }
 
-/// 正式路线固定为 168 天。
+/// 个人路线与内置测试样例的天数，不限制其他路线的导入。
 const int kPlanTotalDays = 168;
 
 final _dayHeading = RegExp(r'^###\s+Day\s*(\d+)\s*(?:[·:：\-|]\s*)?(.*)$', caseSensitive: false);
 final _todoLine = RegExp(r'^[-*]\s+(?:\[[ xX]\]\s+)?(.+?)\s*[|｜]\s*(\d+)\s*(?:min|分钟|m)?\s*[|｜]\s*(\S+)\s*$');
-final _keyLine = RegExp(r'^(验收|算法|面试|里程碑|资料)[:：]\s*(.*)$');
+final _keyLine = RegExp(r'^(任务标识|验收|算法|面试|里程碑|资料)[:：]\s*(.*)$');
 const _sampleMarker = '<!-- learning-plan: sample -->';
 
 /// 计算路线版本标识：规范化换行与首尾空白后取 SHA-256 前 16 位。
@@ -189,14 +204,15 @@ String planVersionId(String markdown) {
 /// 资料：库/版本/页面#章节, ...（可选）
 /// ```
 ///
-/// [expectedDays] 为 null 时只校验从 1 开始连续；正式路线传 [kPlanTotalDays]。
-PlanVersion parsePlanMarkdown(String markdown, {int? expectedDays = kPlanTotalDays}) {
+/// 普通路线按文件中的连续学习日计数；[expectedDays] 可为样例等固定长度路线指定校验值。
+PlanVersion parsePlanMarkdown(String markdown, {int? expectedDays}) {
   final errors = <String>[];
   final versionId = planVersionId(markdown);
   final lines = markdown.replaceAll('\r\n', '\n').split('\n');
   String? title;
   String? phase;
   final days = <PlanDay>[];
+  final stableKeys = <String>{};
 
   _DayBuilder? cur;
   void flush() {
@@ -209,10 +225,15 @@ PlanVersion parsePlanMarkdown(String markdown, {int? expectedDays = kPlanTotalDa
     if (desc.isEmpty) errors.add('$where 缺少任务描述');
     if ((b.acceptance ?? '').trim().isEmpty) errors.add('$where 缺少验收条件');
     if (b.todos.isEmpty) errors.add('$where 没有 Todo');
+    final key = b.stableKey;
+    if (key != null && (!RegExp(r'^[\w.-]{1,80}$').hasMatch(key) || !stableKeys.add(key))) {
+      errors.add('$where 的任务标识无效或重复');
+    }
     final taskId = '$versionId-d${b.day}';
     days.add(PlanDay(
       day: b.day,
       taskId: taskId,
+      stableKey: key,
       phase: b.phase,
       title: b.title,
       description: desc,
@@ -258,6 +279,9 @@ PlanVersion parsePlanMarkdown(String markdown, {int? expectedDays = kPlanTotalDa
     if (km != null) {
       final v = km.group(2)!.trim();
       switch (km.group(1)) {
+        case '任务标识':
+          if (b.stableKey != null) errors.add('第 $ln 行重复填写任务标识');
+          b.stableKey = v;
         case '验收':
           b.acceptance = v;
         case '算法':
@@ -319,6 +343,7 @@ class _DayBuilder {
   final String title;
   final description = <String>[];
   String? acceptance;
+  String? stableKey;
   String? algorithm;
   String? interview;
   String? milestone;

@@ -1,6 +1,12 @@
-import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'dart:convert';
 
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+
+import '../../core/atomic_file.dart';
 import '../../core/paths.dart';
+import '../sync/account_scope.dart';
+import '../sync/account_spaces.dart';
 import 'credential_store.dart';
 import 'settings_model.dart';
 import 'settings_store.dart';
@@ -29,49 +35,114 @@ final settingsProvider = NotifierProvider<SettingsController, AppSettings>(Setti
 
 class SettingsController extends Notifier<AppSettings> {
   late SettingsStore _store;
+  late AppSettings _deviceSettings;
+  AccountSpace? _space;
+  List<String>? _accountRoots;
 
   @override
   AppSettings build() {
     _store = ref.watch(settingsStoreProvider);
+    _space = ref.watch(accountSpaceProvider);
+    _accountRoots = _space?.isBound == true ? _loadAccountRoots(_space!) : null;
     final r = _store.load();
+    _deviceSettings = r.settings ?? AppSettings.defaultSettings();
     if (r.error != null) {
-      Future.microtask(() => ref.read(settingsErrorProvider.notifier).set(r.error));
+      Future.microtask(() {
+        if (ref.mounted) ref.read(settingsErrorProvider.notifier).set(r.error);
+      });
     }
     _store.watch((result) {
+      if (!ref.mounted) return;
       if (result.settings != null) {
-        state = result.settings!;
+        _deviceSettings = result.settings!;
+        state = _visibleSettings();
         ref.read(settingsErrorProvider.notifier).set(null);
       } else {
         ref.read(settingsErrorProvider.notifier).set(result.error);
       }
     });
-    return r.settings ?? AppSettings.defaultSettings();
+    return _visibleSettings();
   }
 
-  void set(String path, Object? value) {
-    if (state.get(path) == value) return;
-    final next = state.copyWith(path, value);
-    state = next;
-    _store.save(next);
+  AppSettings _visibleSettings() {
+    if (_space == null) return _deviceSettings;
+    return _deviceSettings.copyWith('libraryRoots', _safeRoots(_accountRoots ?? _deviceSettings.libraryRoots));
   }
+
+  String _rootsFile(AccountSpace space) => p.join(space.directory, 'library_roots.json');
+
+  List<String> _loadAccountRoots(AccountSpace space) {
+    final fallback = [space.libraryDir.replaceAll('\\', '/')];
+    try {
+      bool valid(String text) => jsonDecode(text) is List;
+      final result = AtomicFile.readWithBackupFallback(_rootsFile(space), isValid: valid);
+      if (result != null && valid(result.text)) {
+        return (jsonDecode(result.text) as List).whereType<String>().toList();
+      }
+    } on FormatException {
+      // 账号目录配置损坏时仍不使用其他账号或本机离线目录。
+    }
+    return fallback;
+  }
+
+  /// 本机外部资料只能作为显式导入的来源，登录账号不直接扫描这些目录。
+  List<String> get localImportRoots => _deviceSettings.libraryRoots.where((root) {
+    final space = _space;
+    if (space == null || !p.isAbsolute(root)) return false;
+    final target = AtomicFile.canonicalizePath(root);
+    final all = p.dirname(AtomicFile.canonicalizePath(space.directory));
+    final offline = p.join(all, 'offline');
+    return p.isWithin(offline, target) ||
+        (!p.equals(target, all) && !p.isWithin(all, target) && !p.isWithin(target, all));
+  }).toList();
+
+  List<String> _safeRoots(List<String> roots) {
+    final space = _space;
+    if (space == null) return roots;
+    final own = AtomicFile.canonicalizePath(space.directory);
+    final all = p.dirname(own);
+    return roots.where((root) {
+      if (!p.isAbsolute(root)) return false;
+      final target = AtomicFile.canonicalizePath(root);
+      if (p.isWithin(own, target)) return true;
+      return !space.isBound && !p.equals(target, all) && !p.equals(target, own) &&
+          !p.isWithin(all, target) && !p.isWithin(target, all);
+    }).toList();
+  }
+
+  void set(String path, Object? value) => setMany({path: value});
 
   void setMany(Map<String, Object?> updates) {
-    final changed = <String, Object?>{};
-    for (final entry in updates.entries) {
-      if (state.get(entry.key) != entry.value) {
-        changed[entry.key] = entry.value;
-      }
-    }
+    final changed = <String, Object?>{
+      for (final entry in updates.entries)
+        if (state.get(entry.key) != entry.value) entry.key: entry.value,
+    };
     if (changed.isEmpty) return;
-    final next = state.copyWithMany(changed);
-    state = next;
-    _store.save(next);
+    if (_accountRoots != null && changed.containsKey('libraryRoots')) {
+      _saveAccountRoots((changed.remove('libraryRoots') as List?)?.whereType<String>().toList() ?? []);
+    }
+    if (changed.isNotEmpty) {
+      _deviceSettings = _deviceSettings.copyWithMany(changed);
+      _store.save(_deviceSettings);
+    }
+    state = _visibleSettings();
+  }
+
+  void _saveAccountRoots(List<String> roots) {
+    final safe = _safeRoots(roots);
+    AtomicFile.writeStringSync(_rootsFile(_space!), jsonEncode(safe), keepBackup: true);
+    _accountRoots = safe;
   }
 
   void toggle(String path) => set(path, !(state.get(path) as bool? ?? false));
 
   void replaceAll(AppSettings s) {
-    state = s;
+    if (_accountRoots != null) {
+      _saveAccountRoots(s.libraryRoots);
+      s = s.copyWith('libraryRoots', _deviceSettings.libraryRoots);
+    }
+    _deviceSettings = s;
     _store.save(s);
+    state = _visibleSettings();
   }
 }

@@ -1,0 +1,602 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flstudy/features/library/library_sync_store.dart';
+import 'package:flstudy/features/library/scanner.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+typedef Json = Map<String, dynamic>;
+
+String digest(String text) => sha256.convert(utf8.encode(text)).toString();
+
+class TestCloud {
+  late final HttpServer server;
+  final blobs = <String, List<int>>{};
+  final manifests = <String, Json>{};
+  final committed = <String, Json>{};
+  final attempts = <Json>[];
+  final accountAttempts = <Json>[];
+  final trashFiles = <String, List<Json>>{};
+  final expiresAt = DateTime.utc(2026, 12, 1);
+  final downloads = <String>[];
+  final ranges = <String>[];
+  final uploads = <String>[];
+  final changes = <Json>[];
+  String? refuseDownload;
+  Future<void> Function()? beforePull;
+  Future<void> Function()? beforeAccountAck;
+  bool loseAck = false;
+  bool offline = false;
+
+  String get url => 'http://127.0.0.1:${server.port}';
+
+  Future<void> start() async {
+    server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    server.listen((r) async {
+      try {
+        await handle(r);
+      } finally {
+        await r.response.close();
+      }
+    });
+  }
+
+  Json file(String id, String path, String data) {
+    final bytes = utf8.encode(data);
+    final hash = digest(data);
+    blobs[hash] = bytes;
+    return {'id': id, 'path': path, 'sha256': hash, 'size': bytes.length};
+  }
+
+  void publish(
+    String id,
+    List<Json> files, {
+    bool deleted = false,
+    String name = '资料库',
+  }) {
+    final version = (manifests[id]?['version'] as int? ?? 0) + 1;
+    manifests[id] = {
+      'library_id': id,
+      'version': version,
+      'name': name,
+      'deleted': deleted,
+      'expires_at': deleted ? expiresAt.toIso8601String() : null,
+      'files': files,
+    };
+    changes.add({'library_id': id, 'version': version});
+  }
+
+  Future<void> handle(HttpRequest r) async {
+    final path = r.uri.path;
+    final res = r.response;
+    void json(Object value, [int status = 200]) {
+      res.statusCode = status;
+      res.headers.contentType = ContentType.json;
+      res.write(jsonEncode(value));
+    }
+
+    if (offline) {
+      json({'error': 'offline'}, 503);
+      return;
+    }
+    if (path == '/v1/me') {
+      final auth = r.headers.value('authorization');
+      json({
+        'account': {'id': auth == 'Bearer other' ? 'other-account' : 'account'},
+      });
+    } else if (path == '/v1/library/pull') {
+      await beforePull?.call();
+      final since = int.parse(r.uri.queryParameters['since']!);
+      // 强制分页，验证当前库只需最新清单。
+      final end = since < changes.length ? since + 1 : since;
+      json({
+        'cursor': end,
+        'more': end < changes.length,
+        'changes': changes.sublist(since, end),
+      });
+    } else if (path == '/v1/library/manifest') {
+      final manifest = manifests[r.uri.queryParameters['library_id']];
+      json(
+        manifest ?? {'code': 'library_not_found'},
+        manifest == null ? 404 : 200,
+      );
+    } else if (path == '/v1/library/trash' || path == '/v1/library/restore') {
+      final request = jsonDecode(await utf8.decoder.bind(r).join()) as Json;
+      accountAttempts.add({...request, 'path': path});
+      final op = request['op_id'] as String;
+      if (committed[op] case final Json old) {
+        json(old);
+        return;
+      }
+      final id = request['library_id'] as String;
+      final current = manifests[id]!;
+      if (current['version'] != request['base_version']) {
+        json({'code': 'version_conflict', 'current': current}, 409);
+        return;
+      }
+      final restore = path.endsWith('/restore');
+      if (current['deleted'] != restore) {
+        json({'code': 'state_conflict', 'current': current}, 409);
+        return;
+      }
+      if (!restore) trashFiles[id] = (current['files'] as List).cast<Json>();
+      publish(id, restore ? trashFiles[id]! : [], deleted: !restore);
+      final ack = {...manifests[id]!, 'op_id': op, 'seq': changes.length}
+        ..remove('files');
+      committed[op] = ack;
+      await beforeAccountAck?.call();
+      if (loseAck) {
+        loseAck = false;
+        json({'error': '已提交，但客户端未取得确认'}, 502);
+      } else {
+        json(ack);
+      }
+    } else if (path == '/v1/library/commit') {
+      final request = jsonDecode(await utf8.decoder.bind(r).join()) as Json;
+      attempts.add(request);
+      final op = request['op_id'] as String;
+      if (committed[op] case final Json old) {
+        json(old);
+        return;
+      }
+      final id = request['library_id'] as String;
+      final current = manifests[id];
+      if ((current?['version'] ?? 0) != request['base_version']) {
+        json({'code': 'version_conflict', 'current': current}, 409);
+        return;
+      }
+      final files = (request['upserts'] as List).cast<Json>();
+      final missing = {
+        for (final f in files)
+          if (!blobs.containsKey(f['sha256'])) f['sha256'],
+      }.toList();
+      if (missing.isNotEmpty) {
+        json({'code': 'missing_blob', 'missing': missing}, 409);
+        return;
+      }
+      final upserts = {
+        for (final f in (current?['files'] as List? ?? []).cast<Json>())
+          f['id']: f,
+      };
+      for (final f in files) {
+        upserts[f['id']] = f;
+      }
+      publish(id, upserts.values.toList(), name: request['name'] as String);
+      final ack = {...manifests[id]!, 'op_id': op, 'seq': changes.length};
+      committed[op] = ack;
+      if (loseAck) {
+        loseAck = false;
+        json({'error': '已提交，但客户端未取得确认'}, 502);
+      } else {
+        json(ack);
+      }
+    } else if (path.startsWith('/v1/library/blob/')) {
+      final hash = path.split('/').last;
+      if (r.method == 'PUT') {
+        uploads.add(hash);
+        blobs[hash] = await r.expand((chunk) => chunk).toList();
+        json({'sha256': hash, 'size': blobs[hash]!.length});
+      } else {
+        downloads.add(hash);
+        final bytes = blobs[hash];
+        if (bytes == null || refuseDownload == hash) {
+          res.statusCode = 503;
+          return;
+        }
+        final range = r.headers.value('range');
+        if (range != null) {
+          ranges.add(range);
+          final offset = int.parse(range.substring(6, range.length - 1));
+          res.statusCode = HttpStatus.partialContent;
+          res.headers.set(
+            'content-range',
+            'bytes $offset-${bytes.length - 1}/${bytes.length}',
+          );
+          res.contentLength = bytes.length - offset;
+          res.add(bytes.skip(offset).toList());
+        } else {
+          res.contentLength = bytes.length;
+          res.add(bytes);
+        }
+      }
+    } else {
+      res.statusCode = 404;
+    }
+  }
+}
+
+void main() {
+  late Directory temp;
+  late TestCloud cloud;
+  LibrarySyncStore store(String name) => LibrarySyncStore(
+    directory: (Directory(p.join(temp.path, name))..createSync()).path,
+  );
+  Future<void> sync(
+    LibrarySyncStore store, {
+    String token = 'device',
+    bool Function()? current,
+  }) => store.sync(
+    serverUrl: cloud.url,
+    token: token,
+    isCurrent: current ?? () => true,
+  );
+  String contentDir(String root) =>
+      Directory(root)
+          .listSync(followLinks: false)
+          .whereType<Directory>()
+          .single
+          .path;
+  String read(LibrarySyncStore store, String name) =>
+      File(p.join(contentDir(store.roots.single), name)).readAsStringSync();
+  String write(String dir, String path, String value) {
+    final file = File(p.join(dir, path));
+    file.parent.createSync(recursive: true);
+    file.writeAsStringSync(value);
+    return file.path;
+  }
+
+  setUp(() async {
+    temp = Directory.systemTemp.createTempSync('flstudy-sync-');
+    cloud = TestCloud();
+    await cloud.start();
+  });
+  tearDown(() async {
+    await cloud.server.close(force: true);
+    temp.deleteSync(recursive: true);
+  });
+
+  test('重启重放完整操作；增量上传、改名复用 ID、本地缺失不删除云端', () async {
+    final device = store('first');
+    final dir = p.join(temp.path, 'first', 'library', 'notes');
+    write(dir, 'doc.md', 'first text');
+    write(dir, 'img.png', 'image');
+    await device.manage(libraryDir: dir, name: '资料库');
+    cloud.loseAck = true;
+    await expectLater(sync(device), throwsException);
+    final original = cloud.attempts.last;
+    final rebooted = LibrarySyncStore(directory: p.join(temp.path, 'first'));
+    final docId = (original['upserts'] as List).cast<Json>().singleWhere(
+      (f) => f['path'] == 'doc.md',
+    )['id'];
+    await sync(rebooted);
+    expect(cloud.attempts.last, original);
+    expect(cloud.committed, hasLength(1));
+    expect(
+      cloud.uploads,
+      unorderedEquals([digest('first text'), digest('image')]),
+    );
+    cloud.uploads.clear();
+
+    File(p.join(dir, 'doc.md')).renameSync(p.join(dir, 'renamed.md'));
+    await sync(rebooted);
+    expect(cloud.attempts.last['upserts'], [containsPair('id', docId)]);
+    expect(cloud.attempts.last['upserts'], [
+      containsPair('path', 'renamed.md'),
+    ]);
+    expect(cloud.uploads, isEmpty);
+
+    write(dir, 'renamed.md', 'second text');
+    File(p.join(dir, 'img.png')).deleteSync();
+    await sync(rebooted);
+    expect(cloud.attempts.last['deletes'], isEmpty);
+    expect(cloud.uploads, [digest('second text')]);
+    expect(cloud.downloads, isEmpty);
+    expect(rebooted.hiddenRoots, [dir]);
+    expect(read(rebooted, 'img.png'), 'image');
+    expect(LibraryScanner.scan(rebooted.roots).libraries.single.name, '资料库');
+  });
+
+  test('同库正文附件完整后才发布；失败后复用摘要缓存并恢复本机缺失', () async {
+    final device = store('second');
+    final shared = cloud.file('stable', 'a.png', 'unchanged');
+    cloud.publish('lib', [shared, cloud.file('document', 'doc.md', 'old')]);
+    await sync(device);
+    final previous = device.roots.single;
+    cloud.downloads.clear();
+    cloud.publish('lib', [shared, cloud.file('document', 'doc.md', 'skipped')]);
+    cloud.publish('lib', [
+      shared,
+      cloud.file('document', 'doc.md', 'new'),
+      cloud.file('newAttachment', 'z.png', 'added'),
+    ]);
+    cloud.refuseDownload = digest('added');
+    await expectLater(sync(device), throwsException);
+    expect(device.roots, [previous]);
+    expect(read(device, 'doc.md'), 'old');
+    cloud.refuseDownload = null;
+    await sync(device);
+    expect(device.roots, isNot([previous]));
+    expect(read(device, 'doc.md'), 'new');
+    expect(read(device, 'z.png'), 'added');
+    expect(cloud.downloads, [digest('new'), digest('added'), digest('added')]);
+    Directory(device.roots.single).deleteSync(recursive: true);
+    await sync(device);
+    expect(read(device, 'doc.md'), 'new');
+    expect(cloud.downloads, hasLength(3));
+    expect(cloud.attempts, isEmpty);
+  });
+
+  test('并发提交保留本机并发布旁本，云端回收后不丢本机编辑', () async {
+    final device = store('third');
+    cloud.publish('lib', [cloud.file('doc', 'file.md', 'original')]);
+    await sync(device);
+    final local = device.roots.single;
+    write(contentDir(local), 'file.md', 'local edit');
+    cloud.publish('lib', [cloud.file('doc', 'file.md', 'remote edit')]);
+    await sync(device);
+    final conflict = device.conflicts.single;
+    expect(conflict.code, 'version_conflict');
+    expect(device.roots, [local]);
+    expect(
+      File(p.join(conflict.localRoot!, 'file.md')).readAsStringSync(),
+      'local edit',
+    );
+    expect(
+      File(p.join(conflict.cloudRoot!, 'file.md')).readAsStringSync(),
+      'remote edit',
+    );
+    expect(cloud.uploads, isEmpty);
+
+    cloud.publish('lib', [], deleted: true);
+    await sync(device);
+    expect(device.conflicts.single.cloudRoot, isNull);
+    expect(read(device, 'file.md'), 'local edit');
+  });
+
+  test('禁止跨账号纳管与错误凭据；拒绝云端目录穿越', () async {
+    final device = store('fourth');
+    final another = p.join(temp.path, 'another');
+    write(another, 'private.md', 'private data');
+    await expectLater(
+      device.manage(libraryDir: another, name: '资料'),
+      throwsArgumentError,
+    );
+    await sync(device);
+    final mine = p.join(temp.path, 'fourth', 'library');
+    write(mine, 'my.md', 'private');
+    await device.manage(libraryDir: mine, name: '资料');
+    await expectLater(sync(device, token: 'other'), throwsStateError);
+    expect(cloud.uploads, isEmpty);
+    cloud.publish('bad', [cloud.file('doc', '../outside.md', 'traversal')]);
+    await expectLater(sync(device), throwsFormatException);
+    expect(cloud.downloads, isEmpty);
+    expect(device.roots, isEmpty);
+  });
+
+  test('重启后续传附件；干净副本随云端回收和恢复', () async {
+    final device = store('resume');
+    final contents = 'large-attachment';
+    final file = cloud.file('asset', 'image.png', contents);
+    cloud.publish('lib', [file]);
+    write(
+      p.join(temp.path, 'resume', 'library_sync', 'blobs'),
+      '${digest(contents)}.part',
+      'large-',
+    );
+    await sync(device);
+    expect(cloud.ranges, ['bytes=6-']);
+    final original = device.roots.single;
+    expect(read(device, 'image.png'), contents);
+    cloud.publish('lib', [], deleted: true);
+    await sync(device);
+    expect(device.roots, isEmpty);
+    expect(Directory(original).existsSync(), isTrue);
+    cloud.publish('lib', [file]);
+    await sync(device);
+    expect(read(device, 'image.png'), contents);
+    expect(cloud.downloads, [digest(contents)]);
+  });
+
+  Future<void> change(
+    LibrarySyncStore device, {
+    bool restore = false,
+    bool Function()? current,
+  }) => device.changeAccountLibrary(
+    libraryId: 'lib',
+    restore: restore,
+    serverUrl: cloud.url,
+    token: 'device',
+    isCurrent: current ?? () => true,
+  );
+
+  test('主动回收和恢复；重启同步重放丢失确认的相同操作', () async {
+    final device = store('trash');
+    final other = store('trash-other');
+    cloud.publish('lib', [cloud.file('doc', 'a.md', 'original')]);
+    await sync(device);
+    await sync(other);
+    expect(device.items.single.localRoot, contentDir(device.roots.single));
+    cloud.loseAck = true;
+    await expectLater(change(device), throwsException);
+    final original = cloud.accountAttempts.single;
+    expect(device.items.single.deleted, isFalse);
+
+    final rebooted = LibrarySyncStore(directory: p.join(temp.path, 'trash'));
+    await sync(rebooted);
+    await sync(other);
+    expect(cloud.accountAttempts, [original, original]);
+    expect(cloud.committed, hasLength(1));
+    for (final store in [rebooted, other]) {
+      expect(store.items.single.deleted, isTrue);
+      expect(store.items.single.version, 2);
+      expect(store.items.single.expiresAt, cloud.expiresAt);
+      expect(store.items.single.localRoot, isNull);
+      expect(store.roots, isEmpty);
+    }
+
+    await change(other, restore: true);
+    await sync(rebooted);
+    for (final store in [rebooted, other]) {
+      expect(store.items.single.deleted, isFalse);
+      expect(store.items.single.version, 3);
+      expect(store.items.single.expiresAt, isNull);
+      expect(read(store, 'a.md'), 'original');
+    }
+    expect(cloud.attempts, isEmpty);
+  });
+
+  test('回收遇到更新版本时刷新条目而不自动回收云端新版', () async {
+    final device = store('trash-stale');
+    cloud.publish('lib', [cloud.file('doc', 'a.md', 'original')]);
+    await sync(device);
+    cloud.publish('lib', [cloud.file('doc', 'a.md', 'newer')]);
+    await expectLater(change(device), throwsException);
+    await sync(device);
+    expect(cloud.accountAttempts.single['base_version'], 1);
+    expect(cloud.manifests['lib']!['deleted'], isFalse);
+    expect(device.items.single.version, 2);
+    expect(read(device, 'a.md'), 'newer');
+  });
+
+  test('主动回收遇断网先落盘，账号离开后旧确认不写回', () async {
+    final device = store('trash-session');
+    cloud.publish('lib', [cloud.file('doc', 'a.md', 'original')]);
+    await sync(device);
+    cloud.offline = true;
+    await expectLater(change(device), throwsException);
+    expect(cloud.accountAttempts, isEmpty);
+    cloud.offline = false;
+
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    cloud.beforeAccountAck = () async {
+      entered.complete();
+      await release.future;
+    };
+    var current = true;
+    final rebooted = LibrarySyncStore(
+      directory: p.join(temp.path, 'trash-session'),
+    );
+    final old = sync(rebooted, current: () => current);
+    await entered.future;
+    current = false;
+    release.complete();
+    await old;
+    expect(rebooted.items.single.deleted, isFalse);
+    final original = cloud.accountAttempts.single;
+    cloud.beforeAccountAck = null;
+    await sync(rebooted);
+    expect(cloud.accountAttempts, [original, original]);
+    expect(rebooted.items.single.deleted, isTrue);
+  });
+
+  Future<void> resolve(
+    LibrarySyncStore device, {
+    required bool useCloud,
+    String? localCopyName,
+  }) => device.resolveConflict(
+    libraryId: 'lib',
+    useCloud: useCloud,
+    localCopyName: localCopyName,
+    serverUrl: cloud.url,
+    token: 'device',
+    isCurrent: () => true,
+  );
+
+  test('采用旁本前检查是否已有新版，不向原库上传本机修改', () async {
+    final device = store('resolve-cloud');
+    cloud.publish('lib', [cloud.file('doc', 'a.md', 'original')]);
+    await sync(device);
+    final local = write(contentDir(device.roots.single), 'a.md', 'local');
+    cloud.publish('lib', [cloud.file('doc', 'a.md', 'remote')]);
+    await sync(device);
+    expect(device.items.single.hasConflict, isTrue);
+    cloud.publish('lib', [cloud.file('doc', 'a.md', 'newer')]);
+    await expectLater(resolve(device, useCloud: true), throwsStateError);
+    expect(device.items.single.version, 3);
+    expect(device.items.single.hasConflict, isTrue);
+    expect(read(device, 'a.md'), 'local');
+
+    await resolve(device, useCloud: true);
+    expect(device.items.single.hasConflict, isFalse);
+    expect(read(device, 'a.md'), 'newer');
+    expect(File(local).readAsStringSync(), 'local');
+    await sync(device);
+    expect(cloud.committed, isEmpty);
+  });
+
+  for (final deleted in [false, true]) {
+    test('云端${deleted ? '回收' : '修改'}后把本机编辑另存为独立库', () async {
+      final device = store('resolve-local');
+      cloud.publish('lib', [cloud.file('doc', 'a.md', 'original')]);
+      await sync(device);
+      final old = write(contentDir(device.roots.single), 'a.md', 'local');
+      if (deleted) {
+        await change(device);
+      } else {
+        cloud.publish('lib', [cloud.file('doc', 'a.md', 'remote')]);
+        await sync(device);
+      }
+      final selected = device.items.single;
+      expect(selected.deleted, deleted);
+      expect(selected.hasConflict, isTrue);
+      expect(selected.localRoot, p.dirname(old));
+      expect(device.conflicts.single.cloudRoot == null, deleted);
+      expect(read(device, 'a.md'), 'local');
+
+      final attemptsBeforeFork = cloud.attempts.length;
+      await resolve(device, useCloud: false, localCopyName: '个人副本');
+      final original = device.items.firstWhere(
+        (item) => item.libraryId == 'lib',
+      );
+      final copy = device.items.singleWhere((item) => item.libraryId != 'lib');
+      expect(original.deleted, deleted);
+      expect(original.hasConflict, isFalse);
+      expect(copy.version, 0);
+      expect(copy.name, '个人副本');
+      expect(File(p.join(copy.localRoot!, 'a.md')).readAsStringSync(), 'local');
+      expect(File(old).readAsStringSync(), 'local');
+      if (!deleted) {
+        expect(
+          File(p.join(original.localRoot!, 'a.md')).readAsStringSync(),
+          'remote',
+        );
+      }
+      await sync(device);
+      expect(cloud.attempts.skip(attemptsBeforeFork).map((entry) => entry['library_id']).toSet(), {
+        copy.libraryId,
+      });
+      expect(cloud.manifests['lib']!['version'], 2);
+      expect(cloud.manifests[copy.libraryId]!['version'], 1);
+    });
+  }
+
+  test('不沿目录链接纳管或上传', () async {
+    final device = store('links');
+    final another = p.join(temp.path, 'another');
+    write(another, 'private.md', 'private data');
+    final dir = p.join(temp.path, 'links', 'library');
+    Directory(dir).createSync();
+    Link(p.join(dir, 'nested')).createSync(another);
+    await expectLater(
+      device.manage(libraryDir: dir, name: '资料'),
+      throwsFormatException,
+    );
+    expect(cloud.uploads, isEmpty);
+  });
+
+  test('会话失效后旧拉取不写入，重入仍可同步', () async {
+    final device = store('fifth');
+    cloud.publish('lib', [cloud.file('doc', 'a.md', 'text')]);
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    cloud.beforePull = () async {
+      entered.complete();
+      await release.future;
+    };
+    var current = true;
+    final old = sync(device, current: () => current);
+    await entered.future;
+    current = false;
+    release.complete();
+    await old;
+    expect(device.roots, isEmpty);
+    expect(cloud.downloads, isEmpty);
+    cloud.beforePull = null;
+    await sync(device);
+    expect(read(device, 'a.md'), 'text');
+  });
+}

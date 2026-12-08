@@ -32,7 +32,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
       final hit = libs.where((l) => l.key == nav.location!.libKey).firstOrNull;
       if (hit != null) return hit;
     }
-    final lastKey = ref.read(uiStateProvider).lastLibraryId;
+    final lastKey = ref.read(readingUiStateProvider).lastLibraryId;
     if (lastKey != null) {
       final hit = libs.where((l) => l.key == lastKey).firstOrNull;
       if (hit != null) return hit;

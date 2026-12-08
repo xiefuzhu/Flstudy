@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
 import '../../core/log.dart';
+import '../library/library_activity.dart';
 import '../library/library_controller.dart';
 import '../library/models.dart';
 import '../reader/navigation/navigation_controller.dart';
@@ -88,17 +89,26 @@ class AiPanelState {
 }
 
 final chatHistoryRepoProvider = Provider<ChatHistoryRepo>((ref) {
-  return ChatHistoryRepo(ref.watch(databaseProvider));
+  return ChatHistoryRepo(
+    ref.watch(databaseProvider),
+    documentResolver: ref.watch(libraryDocumentResolverProvider),
+  );
 });
 
 final aiControllerProvider = NotifierProvider<AiController, AiPanelState>(AiController.new);
 
 class AiController extends Notifier<AiPanelState> {
-  final OpenAiClient _client = OpenAiClient();
+  AiController({OpenAiClient? client}) : _client = client ?? OpenAiClient();
+
+  final OpenAiClient _client;
   AiCancelToken? _cancel;
 
   @override
   AiPanelState build() {
+    ref.onDispose(() {
+      _cancel?.cancel();
+      _cancel = null;
+    });
     final ui = ref.read(uiStateProvider);
     final defScope = ref.read(settingsProvider).defaultScope == 'allLibraries'
         ? SearchScope.allLibraries
@@ -202,13 +212,42 @@ class AiController extends Notifier<AiPanelState> {
     }
   }
 
+  Future<void> openCitation(ChatCitation citation) async {
+    final location = citation.location(ref.read(libraryDocumentResolverProvider));
+    if (location == null) {
+      ref.read(noticeProvider.notifier).show('来源文档在本机不可用，请先下载对应资料');
+      return;
+    }
+    await ref.read(navigationProvider.notifier).open(location);
+  }
+
   void stop() {
     _cancel?.cancel();
     _cancel = null;
-    if (state.streaming) {
-      _finalizeStreaming(stopped: true);
-    }
+    if (!state.streaming) return;
+    final sess = state.session;
+    final content = state.streamingContent.trim();
+    final reasoning = state.streamingReasoning.trim();
+    state = state.copyWith(
+      messages: sess != null && (content.isNotEmpty || reasoning.isNotEmpty)
+          ? [...state.messages, ChatMessageModel(
+              sessionId: sess.id,
+              role: 'assistant',
+              content: '$content\n\n*（已停止生成）*',
+              reasoning: reasoning,
+              citations: state.streamingCitations,
+              createdAt: DateTime.now().millisecondsSinceEpoch,
+            )]
+          : state.messages,
+      streaming: false,
+      streamingContent: '',
+      streamingReasoning: '',
+      streamingCitations: const [],
+    );
   }
+
+  bool _isActive(AiCancelToken cancel) =>
+      ref.mounted && identical(_cancel, cancel) && !cancel.isCancelled;
 
   /// Performs hybrid AI search (used by `search.ai` command palette submode).
   Future<HybridSearchResult> hybridSearch(
@@ -282,7 +321,7 @@ class AiController extends Notifier<AiPanelState> {
     if (session == null) {
       final title = q.length > 28 ? '${q.substring(0, 28)}…' : q;
       session = ChatSessionModel(
-        id: 'chat_$now',
+        id: newLibraryActivityId(),
         title: title,
         scope: ChatScope(
           libId: state.scope == SearchScope.currentLibrary ? curLib?.key : null,
@@ -292,17 +331,19 @@ class AiController extends Notifier<AiPanelState> {
         createdAt: now,
         updatedAt: now,
       );
-      if (s.saveHistory) {
-        ref.read(chatHistoryRepoProvider).upsertSession(session);
-      }
     }
 
-    final userMsg = ChatMessageModel(sessionId: session.id, role: 'user', content: q, createdAt: now);
+    final history = s.saveHistory ? ref.read(chatHistoryRepoProvider) : null;
+    final resolver = ref.read(libraryDocumentResolverProvider);
+    final userMsg = ChatMessageModel(
+      stableId: newLibraryActivityId(),
+      sessionId: session.id,
+      role: 'user',
+      content: q,
+      createdAt: now,
+    );
     final priorMessages = List<ChatMessageModel>.of(state.messages);
     final updatedMessages = [...priorMessages, userMsg];
-    if (s.saveHistory) {
-      ref.read(chatHistoryRepoProvider).addMessage(userMsg);
-    }
 
     final cancel = AiCancelToken();
     _cancel = cancel;
@@ -348,7 +389,7 @@ class AiController extends Notifier<AiPanelState> {
         }
       }
 
-      if (cancel.isCancelled) return;
+      if (!_isActive(cancel)) return;
 
       // 2. Hybrid retrieval (unless pre-retrieved chunks were handed over from AI search).
       List<RetrievedChunk> retrieved;
@@ -386,7 +427,7 @@ class AiController extends Notifier<AiPanelState> {
         vectorNotice = res.vectorNotice;
       }
 
-      if (cancel.isCancelled) return;
+      if (!_isActive(cancel)) return;
 
       // 3. Assemble numbered context [1]..[n] respecting contextWindow tier (274k / 500k).
       final is500k = s.chatContextWindow == 500000;
@@ -420,6 +461,7 @@ class AiController extends Notifier<AiPanelState> {
           title: ch.pageTitle,
           breadcrumb: ch.breadcrumb,
           snippet: snippet.length > 260 ? '${snippet.substring(0, 260)}…' : snippet,
+          document: resolver?.identify(DocLocation(libKey: ch.libKey, versionId: ch.versionId, page: ch.page)),
         ));
       }
 
@@ -470,7 +512,7 @@ ${ctxBuf.isEmpty ? '（未检索到相关文档片段）' : ctxBuf.toString()}''
         reasoningEffort: s.chatReasoningEffort,
         cancelToken: cancel,
       )) {
-        if (cancel.isCancelled) break;
+        if (!_isActive(cancel)) return;
         if (delta.content.isNotEmpty) contentBuf.write(delta.content);
         if (delta.reasoning.isNotEmpty) reasoningBuf.write(delta.reasoning);
         state = state.copyWith(
@@ -479,58 +521,51 @@ ${ctxBuf.isEmpty ? '（未检索到相关文档片段）' : ctxBuf.toString()}''
         );
       }
 
-      if (!cancel.isCancelled) {
-        _finalizeStreaming(stopped: false);
+      if (!_isActive(cancel)) return;
+      final content = contentBuf.toString().trim();
+      final reasoning = reasoningBuf.toString().trim();
+      if (content.isEmpty && reasoning.isEmpty) {
+        throw const AiException(AiErrorKind.invalidResponse, '模型未返回回答');
       }
+      final assistantMsg = ChatMessageModel(
+        stableId: newLibraryActivityId(),
+        sessionId: session.id,
+        role: 'assistant',
+        content: content,
+        reasoning: reasoning,
+        citations: citations,
+        createdAt: math.max(now + 1, DateTime.now().millisecondsSinceEpoch),
+      );
+      if (ref.read(settingsProvider).saveHistory) {
+        history?.addCompletedTurn(session, userMsg, assistantMsg);
+        ref.read(syncControllerProvider).onLibraryChanged();
+      }
+      state = state.copyWith(
+        messages: [...state.messages, assistantMsg],
+        streaming: false,
+        streamingContent: '',
+        streamingReasoning: '',
+        streamingCitations: const [],
+      );
     } on AiException catch (e) {
+      if (!_isActive(cancel)) return;
       if (e.kind == AiErrorKind.cancelled) {
-        _finalizeStreaming(stopped: true);
+        stop();
       } else {
-        state = state.copyWith(
-          streaming: false,
-          error: e.message,
-          errorKind: e.kind,
-        );
+        state = state.copyWith(streaming: false, error: e.message, errorKind: e.kind);
       }
     } catch (e, st) {
       Log.error('RAG ask failed', e, st);
-      state = state.copyWith(
-        streaming: false,
-        error: '回答生成失败：$e',
-        errorKind: AiErrorKind.network,
-      );
+      if (_isActive(cancel)) {
+        state = state.copyWith(
+          streaming: false,
+          error: '回答生成失败：$e',
+          errorKind: AiErrorKind.network,
+        );
+      }
     } finally {
       if (_cancel == cancel) _cancel = null;
     }
-  }
-
-  void _finalizeStreaming({required bool stopped}) {
-    final sess = state.session;
-    final content = state.streamingContent.trim();
-    final reasoning = state.streamingReasoning.trim();
-    if (sess == null || (content.isEmpty && reasoning.isEmpty)) {
-      state = state.copyWith(streaming: false, streamingContent: '', streamingReasoning: '');
-      return;
-    }
-    final finalText = stopped ? '$content\n\n*（已停止生成）*' : content;
-    final assistantMsg = ChatMessageModel(
-      sessionId: sess.id,
-      role: 'assistant',
-      content: finalText,
-      reasoning: reasoning,
-      citations: state.streamingCitations,
-      createdAt: DateTime.now().millisecondsSinceEpoch,
-    );
-    if (ref.read(settingsProvider).saveHistory) {
-      ref.read(chatHistoryRepoProvider).addMessage(assistantMsg);
-    }
-    state = state.copyWith(
-      messages: [...state.messages, assistantMsg],
-      streaming: false,
-      streamingContent: '',
-      streamingReasoning: '',
-      streamingCitations: const [],
-    );
   }
 
   Future<void> retryLast() async {

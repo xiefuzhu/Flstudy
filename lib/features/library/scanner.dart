@@ -43,6 +43,7 @@ class LibraryScanner {
     List<String> roots, {
     Map<String, Library> previous = const {},
     Set<String>? onlyDirs,
+    Set<String> excludedDirs = const {},
     bool eagerPageMetas = true,
   }) {
     final libs = <Library>[];
@@ -63,6 +64,7 @@ class LibraryScanner {
         final name = p.basename(d.path);
         if (name.startsWith('.')) continue;
         final dir = p.normalize(d.path);
+        if (excludedDirs.contains(dir)) continue;
         Library? lib;
         if (onlyDirs != null && !onlyDirs.contains(dir) && previous.containsKey(dir)) {
           lib = previous[dir];
@@ -96,9 +98,10 @@ class LibraryScanner {
     List<String> roots, {
     Map<String, Library> previous = const {},
     Set<String>? onlyDirs,
+    Set<String> excludedDirs = const {},
     bool eagerPageMetas = true,
   }) {
-    return Isolate.run(() => scan(roots, previous: previous, onlyDirs: onlyDirs, eagerPageMetas: eagerPageMetas));
+    return Isolate.run(() => scan(roots, previous: previous, onlyDirs: onlyDirs, excludedDirs: excludedDirs, eagerPageMetas: eagerPageMetas));
   }
 
   /// Hydrates front-matter [PageMeta] for all contract libraries in a background isolate.

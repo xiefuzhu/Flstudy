@@ -2,16 +2,23 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flstudy/app/providers.dart';
+import 'package:flstudy/core/database.dart';
 import 'package:flstudy/core/learning_database.dart';
+import 'package:flstudy/features/ai/history/chat_history.dart';
 import 'package:flstudy/features/flashcards/backup_import.dart';
 import 'package:flstudy/features/flashcards/deck_repository.dart';
 import 'package:flstudy/features/flashcards/models.dart';
 import 'package:flstudy/features/flashcards/review_repository.dart';
 import 'package:flstudy/features/learning/learning_ai_client.dart';
 import 'package:flstudy/features/learning/learning_repository.dart';
+import 'package:flstudy/features/library/library_activity.dart';
+import 'package:flstudy/features/library/library_activity_sync.dart';
+import 'package:flstudy/features/library/library_sync_store.dart';
 import 'package:flstudy/features/settings/credential_store.dart';
 import 'package:flstudy/features/sync/sync_client.dart';
 import 'package:flstudy/features/sync/sync_controller.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -27,13 +34,17 @@ class _RealServerHarness {
 
   Future<void> start(String serverDir) async {
     const script = r'''
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { createAccount, issuePairingCode, revokeDevice } from './src/auth.mjs';
 import { createMockModel } from './src/learning_ai.mjs';
 import { makeClock, sh, startPostgres, startServer } from './test/helpers.mjs';
 
 const pgInst = await startPostgres();
+const libraryDir = mkdtempSync(path.join(tmpdir(), 'flstudy-e2e-library-'));
 const clock = makeClock(sh(2026, 12, 18, 9, 0, 0));
-const srv = await startServer({ url: pgInst.url, model: createMockModel(), now: clock, scheduler: false });
+const srv = await startServer({ url: pgInst.url, model: createMockModel(), now: clock, scheduler: false, libraryDir });
 
 await createAccount(srv.app.pool, 'me', '本人');
 await createAccount(srv.app.pool, 'friend', '朋友');
@@ -65,6 +76,7 @@ process.stdin.on('data', async (chunk) => {
       await srv.close();
       await pgInst.stop();
       pgInst.cleanup();
+      rmSync(libraryDir, { recursive: true, force: true });
       process.exit(0);
     }
   }
@@ -231,6 +243,38 @@ void main() {
         syncWin.status.connection == SyncConnectionState.connected &&
         syncPhone.status.connection == SyncConnectionState.connected);
 
+    // 用同一个真实服务验证资料与学习记录复用鉴权，但按账号独立保存。
+    final data = Directory.systemTemp.createTempSync('flstudy-library-e2e-');
+    addTearDown(() => data.deleteSync(recursive: true));
+    final article = File(p.join(data.path, 'windows', 'docs', 'Guide', 'intro.md'));
+    await article.parent.create(recursive: true);
+    await article.writeAsString('# 初版\n![插图](diagram.png)');
+    await File(p.join(article.parent.path, 'diagram.png')).writeAsBytes([1, 2, 3, 4]);
+    final cloudWin = LibrarySyncStore(directory: p.join(data.path, 'windows'), accountId: 'me');
+    final cloudPhone = LibrarySyncStore(directory: p.join(data.path, 'phone'), accountId: 'me');
+    final cloudFriend = LibrarySyncStore(directory: p.join(data.path, 'friend'), accountId: 'friend');
+    for (final key in ['phone', 'friend']) {
+      await Directory(p.join(data.path, key)).create();
+    }
+    Future<void> syncLibrary(LibrarySyncStore store, SyncController session) => store.sync(
+      serverUrl: harness.baseUrl, token: session.activeToken!, isCurrent: () => session.isActive,
+    );
+    await cloudWin.manage(libraryDir: article.parent.path, name: 'Guide');
+    await syncLibrary(cloudWin, syncWin);
+    await syncLibrary(cloudPhone, syncPhone);
+    await syncLibrary(cloudFriend, syncFriend);
+    expect(cloudFriend.roots, isEmpty);
+    File phoneFile(String filename) => File(p.join(cloudPhone.roots.single, 'Guide', filename));
+    expect(await phoneFile('intro.md').readAsString(), contains('初版'));
+    expect(await phoneFile('diagram.png').readAsBytes(), [1, 2, 3, 4]);
+    final oldArticle = phoneFile('intro.md');
+    await article.writeAsString('# 更新版\n![插图](diagram.png)');
+    await syncLibrary(cloudWin, syncWin);
+    await syncLibrary(cloudPhone, syncPhone);
+    expect(await phoneFile('intro.md').readAsString(), contains('更新版'));
+    expect(await oldArticle.readAsString(), contains('初版'));
+    expect(await phoneFile('diagram.png').readAsBytes(), [1, 2, 3, 4]);
+
     // 2. 电脑端导入 168 天路线（开始日 20261201，验收前 15 天 -> 计划 Day 18、实际 Day 16、落后 2 天）+ 旧闪卡备份
     final repoWin = LearningRepository(dbWin, now: () => fixedNow);
     final plan = repoWin.importPlan(sampleMd);
@@ -253,6 +297,77 @@ void main() {
     expect(DeckRepository(dbPhone, now: () => fixedNow).decks().length, greaterThanOrEqualTo(2));
     expect(LearningRepository(dbFriend, now: () => fixedNow).selection(), isNull);
     expect(DeckRepository(dbFriend, now: () => fixedNow).decks(), isEmpty);
+
+    Future<Map<String, Object?>> api(SyncController session, String method, String path, {Map<String, Object?>? body}) =>
+        client.jsonRequest(harness.baseUrl, method, path, token: session.activeToken!, body: body);
+    final firstDocument = cloudWin.documents().single;
+    final reading = {'op_id': 'e2e-reading', 'kind': 'reading_position', 'payload': {
+      'library_id': firstDocument.libraryId, 'document_id': firstDocument.fileId, 'anchor': '更新版', 'offset_ratio': 0.4,
+      'updated_at': fixedNow.millisecondsSinceEpoch,
+    }};
+    final message = {'op_id': 'e2e-message', 'kind': 'chat_message', 'payload': {
+      'session': {'id': 'e2e-chat', 'title': '指南问答', 'scope': {'all': true},
+        'created_at': fixedNow.millisecondsSinceEpoch, 'updated_at': fixedNow.millisecondsSinceEpoch},
+      'stable_id': 'e2e-message', 'role': 'assistant', 'content': '这是私有回答', 'citations': [],
+      'created_at': fixedNow.millisecondsSinceEpoch,
+    }};
+    for (var i = 0; i < 2; i++) {
+      final reply = await api(syncWin, 'POST', '/v1/library/activity/push', body: {'ops': [reading, message]});
+      expect(reply['ack'], ['e2e-reading', 'e2e-message']);
+    }
+    expect((await api(syncPhone, 'GET', '/v1/library/activity/pull'))['changes'], hasLength(2));
+    expect((await api(syncFriend, 'GET', '/v1/library/activity/pull'))['changes'], isEmpty);
+    final docs = AppDatabase.inMemory();
+    final simulatedPhone = ProviderContainer(overrides: [databaseProvider.overrideWithValue(docs), syncClientProvider.overrideWithValue(client)]);
+    addTearDown(() { simulatedPhone.dispose(); docs.close(); });
+    final activityDownload = Provider<Future<void> Function()>((ref) => () => syncLibraryActivity(
+      ref, harness.baseUrl, syncPhone.activeToken!, () => syncPhone.isActive,
+    ));
+    await simulatedPhone.read(activityDownload)();
+    await simulatedPhone.read(activityDownload)();
+    expect(LibraryActivity(docs).readingPosition((libraryId: firstDocument.libraryId, documentId: firstDocument.fileId))?.ratio, 0.4);
+    expect(ChatHistoryRepo(docs).loadMessages('e2e-chat').single.content, '这是私有回答');
+    expect(LibraryActivity(docs).pending(), isEmpty);
+
+    for (final second in ['extra.md', 'private.md']) {
+      await File(p.join(article.parent.path, second)).writeAsString('# $second');
+    }
+    await syncLibrary(cloudWin, syncWin);
+    final sharingPlan = repoWin.importPlan('''
+# 可分享路线
+## 阶段
+### Day 1 · 核心任务
+阅读并练习
+验收：完成练习
+- 练习 | 20 | 编码
+资料：Guide/intro.md, Guide/extra.md, Guide/private.md
+''');
+    await syncWin.syncNow(ensureDailyCards: false);
+    final choice = <String, Object?>{'recipient_id': 'friend', 'route_version_id': sharingPlan.id,
+      'library_id': firstDocument.libraryId, 'file_ids': [firstDocument.fileId]};
+    final preview = await api(syncWin, 'POST', '/v1/shares/preview', body: choice);
+    final invite = await api(syncWin, 'POST', '/v1/shares/invite', body: {
+      ...choice, 'op_id': 'e2e-share-once', 'preview_token': preview['preview_token'],
+    });
+    final accepted = await api(syncFriend, 'POST', '/v1/shares/accept', body: {'invite_id': invite['invite_id']});
+    expect(await api(syncFriend, 'POST', '/v1/shares/accept', body: {'invite_id': invite['invite_id']}), accepted);
+    await syncFriend.syncNow(ensureDailyCards: false);
+    await syncLibrary(cloudFriend, syncFriend);
+    final recipient = LearningRepository(dbFriend, now: () => fixedNow);
+    final copyId = (accepted['route'] as Map)['route_version_id'] as String;
+    final copy = recipient.planVersion(copyId)!;
+    expect(copy.sharedReferences.values.where((r) => r.fileId == null), hasLength(2));
+    expect(copy.sharedReferences.values.where((r) => r.fileId != null), hasLength(1));
+    expect(recipient.selection(), isNull);
+    expect(cloudFriend.documents(), hasLength(1));
+    recipient.selectPlan(copyId, 20261219);
+    expect(recipient.selection()!.startDayKey, 20261219);
+    expect(repoWin.selection()!.startDayKey, 20261201);
+    await cloudWin.changeAccountLibrary(libraryId: firstDocument.libraryId, restore: false,
+      serverUrl: harness.baseUrl, token: syncWin.activeToken!, isCurrent: () => syncWin.isActive);
+    await syncLibrary(cloudFriend, syncFriend);
+    final received = copy.sharedReferences['Guide/intro.md']!;
+    expect(await File(cloudFriend.documentPath(received.libraryId!, received.fileId!)!).readAsString(), contains('更新版'));
 
     // 4. 电脑端提交独立编码 -> 服务端审查并追加针对性卡片（不计入每日 10 张）-> 手机实时同步收到
     final subId = repoWin.addCodeSubmission(

@@ -4,12 +4,14 @@ import 'dart:io';
 
 import 'package:flstudy/core/learning_database.dart';
 import 'package:flstudy/core/learning_day.dart';
+import 'package:flstudy/core/paths.dart';
 import 'package:flstudy/features/flashcards/deck_repository.dart';
 import 'package:flstudy/features/flashcards/models.dart';
 import 'package:flstudy/features/flashcards/review_repository.dart';
 import 'package:flstudy/features/learning/learning_ai_client.dart';
 import 'package:flstudy/features/learning/learning_repository.dart';
 import 'package:flstudy/features/settings/credential_store.dart';
+import 'package:flstudy/features/sync/account_spaces.dart';
 import 'package:flstudy/features/sync/sync_client.dart';
 import 'package:flstudy/features/sync/sync_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -28,6 +30,7 @@ class _FakeSyncServer {
 
   /// 故障注入钩子。
   bool dropNextPushResponseAfterCommit = false;
+  Completer<void>? holdNextPush;
   Completer<void>? holdNextPull;
   int pullCallCount = 0;
   int pushCallCount = 0;
@@ -284,6 +287,11 @@ class _FakeSyncServer {
       }
 
       if (changed) notifyChange(acc);
+      final gate = holdNextPush;
+      if (gate != null) {
+        holdNextPush = null;
+        await gate.future;
+      }
       if (dropNextPushResponseAfterCommit) {
         dropNextPushResponseAfterCommit = false;
         // 服务端已提交，但直接断开连接让客户端收不到响应
@@ -372,7 +380,7 @@ void main() {
     );
   }
 
-  test('同账号双端实时同步、双账号隔离、首次配对上传本地数据与解除绑定清空', () async {
+  test('同账号双端实时同步、双账号隔离、首次配对上传本地数据与退出保留本机数据', () async {
     final dbA = LearningDatabase.inMemory();
     final dbB = LearningDatabase.inMemory();
     final dbFriend = LearningDatabase.inMemory();
@@ -417,11 +425,11 @@ void main() {
     await _waitUntil(() => revA.state('c1')?.totalReviews == 1);
     expect(revA.history(cardId: 'c1').length, 1);
 
-    // 解除绑定清空本地学习库与队列
-    await syncB.unbind();
-    expect(syncB.status.isBound, isFalse);
-    expect(DeckRepository(dbB).decks(), isEmpty);
-    expect(dbB.outboxCount(), 0);
+    // 退出时仅停止原控制器，本机账号库和凭据均保留。
+    syncB.deactivate();
+    expect(syncB.isActive, isFalse);
+    expect(DeckRepository(dbB).decks(), isNotEmpty);
+    expect(syncB.activeToken, isNotNull);
   });
 
   test('断网连续勾选再取消重启补传 + 服务端已提交但丢响应的幂等重试', () async {
@@ -598,5 +606,71 @@ void main() {
     server.revokeToken(sync.activeToken!);
     await _waitUntil(() => sync.status.connection == SyncConnectionState.revoked);
     expect(sync.status.lastError, contains('撤销'));
+  });
+
+  test('切换账号后忽略晚到的推送确认和拉取，切回原账号后从队列恢复', () async {
+    final dir = Directory.systemTemp.createTempSync('sync-account-switch-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final paths = await AppPaths.init(overrideSupportDir: dir.path, overrideDefaultLibraryRoot: dir.path);
+    final credentials = MemoryCredentialStore();
+    final spaces = AccountSpaces.open(paths, credentials);
+    addTearDown(spaces.dispose);
+    final client = SyncClient();
+    Future<AccountSpace> bind(String account) async {
+      final result = await client.pair(serverUrl: server.baseUrl, code: server.issueCode(account), deviceName: account);
+      spaces.addOrUpdateBinding(server.baseUrl, result, deviceName: account);
+      return spaces.active;
+    }
+    final b = await bind('friend');
+    final a = await bind('me');
+    final dbA = LearningDatabase.open(a.learningDbFile);
+    final dbB = LearningDatabase.open(b.learningDbFile);
+    addTearDown(dbA.close);
+    addTearDown(dbB.close);
+    dbA.upsertRecord('deck', {'id': 'same', 'name': 'A'});
+    dbB.upsertRecord('deck', {'id': 'same', 'name': 'B'}, enqueue: false);
+    dbB.setMeta('cursor', '43');
+
+    SyncController session(LearningDatabase db) {
+      final ctl = SyncController(db: db, credentials: credentials, client: client, aiClient: LearningAiClient(client), autoConnect: false);
+      addTearDown(ctl.dispose);
+      spaces.onDeactivate = ctl.deactivate;
+      return ctl;
+    }
+    final first = session(dbA);
+    final holdAck = Completer<void>();
+    server.holdNextPush = holdAck;
+    final ack = first.syncNow(ensureDailyCards: false);
+    await _waitUntil(() => server.recordsByAccount['me']?['deck/same'] != null);
+    spaces.switchTo(b);
+    final friend = session(dbB);
+    holdAck.complete();
+    await ack;
+    expect(dbA.outbox().single.state, 'inflight');
+    expect(friend.status.accountId, 'friend');
+    expect(dbB.meta('cursor'), '43');
+    expect(dbB.getRecord('deck', 'same')?['name'], 'B');
+
+    spaces.switchTo(a);
+    final resumed = session(dbA);
+    await resumed.syncNow(ensureDailyCards: false);
+    expect(dbA.outboxCount(), 0);
+    expect(dbA.serverVersionOf('deck', 'same'), 1);
+    final oldCursor = dbA.meta('cursor');
+    final token = resumed.activeToken!;
+    await client.push(serverUrl: server.baseUrl, token: token, ops: [
+      {'op_id': 'test-remote-addition', 'kind': 'upsert', 'base_version': 0, 'entity': 'deck', 'record_id': 'remote', 'payload': {'name': 'A 的云端资料'}},
+    ]);
+    final holdPull = Completer<void>();
+    server.holdNextPull = holdPull;
+    final pull = resumed.syncNow(ensureDailyCards: false);
+    await _waitUntil(() => server.holdNextPull == null);
+    spaces.switchTo(b);
+    holdPull.complete();
+    await pull;
+    expect(dbA.meta('cursor'), oldCursor);
+    expect(dbA.getRecord('deck', 'remote'), isNull);
+    expect(dbB.meta('cursor'), '43');
+    expect(dbB.getRecord('deck', 'remote'), isNull);
   });
 }

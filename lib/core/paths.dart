@@ -96,6 +96,8 @@ class AppPaths {
   String get stateFile => p.join(supportDir, 'state.json');
   String get dbFile => p.join(supportDir, 'fldoc.db');
   String get learningDbFile => p.join(supportDir, 'learning.db');
+  String get accountSpacesDir => p.join(supportDir, 'account_spaces');
+  String get accountSpacesFile => p.join(accountSpacesDir, 'spaces.json');
   String get mermaidCacheDir => p.join(cacheDir, 'mermaid');
   String get logsDir => p.join(supportDir, 'logs');
 

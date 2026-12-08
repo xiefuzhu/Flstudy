@@ -10,7 +10,6 @@ import '../features/library/library_controller.dart';
 import '../features/settings/settings_controller.dart';
 import '../features/settings/settings_model.dart';
 import '../features/window/window_service.dart';
-import 'platform_shells.dart';
 import 'providers.dart';
 import 'shell.dart';
 import 'shortcuts.dart';
@@ -37,16 +36,22 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
     HardwareKeyboard.instance.addHandler(_onGlobalKey);
     _lifecycle = AppLifecycleListener(
       onInactive: _flushPersistence,
-      onPause: _flushPersistence,
-      onHide: _flushPersistence,
-      onDetach: _flushPersistence,
+      onPause: _onAppPause,
+      onHide: _onAppPause,
+      onDetach: _onAppPause,
       onExitRequested: () async {
-        _flushPersistence();
+        _onAppPause();
         return AppExitResponse.exit;
       },
       onResume: _onAppResume,
     );
-    WidgetsBinding.instance.addPostFrameCallback((_) => _bindWindow());
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    if (lifecycle == AppLifecycleState.paused || lifecycle == AppLifecycleState.hidden) {
+      ref.read(syncControllerProvider).onAppPause();
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _bindWindow();
+    });
   }
 
   @override
@@ -59,6 +64,7 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
   void _flushPersistence() {
     try {
       ref.read(uiStateProvider).saveSync();
+      ref.read(readingUiStateProvider).saveSync();
     } catch (_) {}
     try {
       ref.read(databaseProvider).checkpoint();
@@ -67,6 +73,13 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
       ref.read(learningDatabaseProvider).db.execute('PRAGMA wal_checkpoint(PASSIVE);');
     } catch (_) {}
     Log.flushSyncBestEffort();
+  }
+
+  void _onAppPause() {
+    try {
+      ref.read(syncControllerProvider).onAppPause();
+    } catch (_) {}
+    _flushPersistence();
   }
 
   void _onAppResume() {
@@ -133,17 +146,12 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
     });
 
     final platform = _platform;
-    final accent = switch (platform) {
-      TargetPlatform.macOS => macAccent,
-      TargetPlatform.android => androidAccent,
-      _ => null,
-    };
     return FluentApp(
       title: 'Flstudy',
       debugShowCheckedModeBanner: false,
       themeMode: themeModeOf(settings.theme),
-      theme: buildTheme(settings, Brightness.light, defaultAccent: accent),
-      darkTheme: buildTheme(settings, Brightness.dark, defaultAccent: accent),
+      theme: buildTheme(settings, Brightness.light),
+      darkTheme: buildTheme(settings, Brightness.dark),
       home: AppShell(platform: platform),
     );
   }
