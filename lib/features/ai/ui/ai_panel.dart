@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
+import '../../../app/resizable_divider.dart';
 import '../../../app/theme.dart';
 import '../../library/models.dart';
 import '../../reader/markdown/md_model.dart';
@@ -44,7 +45,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   @override
   void initState() {
     super.initState();
-    _width = ref.read(uiStateProvider).aiPanelWidth.clamp(280.0, 640.0);
+    _width = ref.read(uiStateProvider).aiPanelWidth.clamp(260.0, 720.0);
     _inputFocus.addListener(_onFocusChange);
     final initState = ref.read(aiControllerProvider);
     if (initState.draftNonce > 0 && initState.draftInput != null) {
@@ -147,9 +148,10 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       (_, _) => _scrollToBottom(),
     );
 
+    // 字号与缩放已由全局 MediaQuery.textScaler 统一生效，此处使用聊天区基准字号 13.8px 避免双重缩放
     final style = ReaderStyle(
       theme: theme,
-      fontSize: (settings.fontSize * 0.92).clamp(12.0, 18.0),
+      fontSize: 13.8,
       bodyFont: settings.bodyFont,
       codeFont: settings.codeFont,
       maxWidth: null,
@@ -160,11 +162,15 @@ class _AiPanelState extends ConsumerState<AiPanel> {
         if (ai.session != null && a.sessionId == ai.session!.id) a,
     ];
 
+    final maxPanelWidth = (MediaQuery.sizeOf(context).width * 0.55).clamp(320.0, 720.0);
+    final effectiveWidth = _width.clamp(260.0, maxPanelWidth);
+
     final panel = Container(
-      width: widget.embedded ? double.infinity : _width,
+      key: const ValueKey('ai-panel-body'),
+      width: widget.embedded ? double.infinity : effectiveWidth,
       decoration: BoxDecoration(
         color: bgColor,
-        border: Border(left: BorderSide(color: borderColor)),
+        border: widget.embedded ? Border(left: BorderSide(color: borderColor)) : null,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -334,17 +340,19 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     if (widget.embedded) return panel;
     return Row(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        MouseRegion(
-          cursor: SystemMouseCursors.resizeColumn,
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onHorizontalDragUpdate: (d) {
-              setState(() => _width = (_width - d.delta.dx).clamp(280.0, 640.0));
-            },
-            onHorizontalDragEnd: (_) => ref.read(uiStateProvider).aiPanelWidth = _width,
-            child: const SizedBox(width: 4),
-          ),
+        ResizableDivider(
+          key: const ValueKey('ai-panel-resize-divider'),
+          tooltip: '拖拽调整聊天宽度（双击复原）',
+          onDragUpdate: (dx) {
+            setState(() => _width = (effectiveWidth - dx).clamp(260.0, maxPanelWidth));
+          },
+          onDragEnd: () => ref.read(uiStateProvider).aiPanelWidth = _width,
+          onDoubleTap: () {
+            setState(() => _width = 380.0.clamp(260.0, maxPanelWidth));
+            ref.read(uiStateProvider).aiPanelWidth = _width;
+          },
         ),
         panel,
       ],
@@ -865,12 +873,14 @@ class _MessageBubble extends StatelessWidget {
             ),
             const SizedBox(height: 8),
           ],
-          SelectionArea(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                for (final block in doc.blocks) BlockView(block: block, ctx: renderCtx),
-              ],
+          ClipRect(
+            child: SelectionArea(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (final block in doc.blocks) BlockView(block: block, ctx: renderCtx),
+                ],
+              ),
             ),
           ),
           if (streaming)

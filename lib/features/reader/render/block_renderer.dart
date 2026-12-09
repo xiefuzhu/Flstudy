@@ -1,5 +1,6 @@
 import 'dart:collection';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/gestures.dart';
@@ -236,6 +237,7 @@ class _Renderer {
 
   Widget _table(TableNode t) {
     final cols = t.header.length;
+    if (cols == 0) return const SizedBox.shrink();
     TextAlign align(int c) => switch (c < t.aligns.length ? t.aligns[c] : CellAlign.left) {
           CellAlign.center => TextAlign.center,
           CellAlign.right => TextAlign.right,
@@ -262,31 +264,20 @@ class _Renderer {
           ],
         ),
     ];
-    return LayoutBuilder(builder: (context, box) {
-      final minW = cols * 120.0;
-      final table = Table(
-        border: TableBorder.all(color: s.border, width: 1),
-        defaultColumnWidth: const IntrinsicColumnWidth(flex: 1),
-        defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-        children: rows,
-      );
-      if (box.maxWidth >= minW) return table;
-      return SingleChildScrollView(scrollDirection: Axis.horizontal, child: SizedBox(width: minW, child: table));
-    });
+    return _AdaptiveTableView(table: t, rows: rows, style: s);
   }
 
   Widget _mathBlock(String tex) {
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
+    return _OverflowHorizontalScroll(
+      key: const ValueKey('md-math-block-scroll'),
+      centerWhenFits: true,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 6),
-        child: Center(
-          child: Math.tex(
-            tex,
-            mathStyle: MathStyle.display,
-            textStyle: s.body.copyWith(fontSize: s.fontSize * 1.1),
-            onErrorFallback: (e) => _mathError(tex, e.message),
-          ),
+        child: Math.tex(
+          tex,
+          mathStyle: MathStyle.display,
+          textStyle: s.body.copyWith(fontSize: s.fontSize * 1.1),
+          onErrorFallback: (e) => _mathError(tex, e.message),
         ),
       ),
     );
@@ -481,13 +472,6 @@ class CodeBlockView extends StatefulWidget {
 
 class _CodeBlockViewState extends State<CodeBlockView> {
   bool _copied = false;
-  final _hScroll = ScrollController();
-
-  @override
-  void dispose() {
-    _hScroll.dispose();
-    super.dispose();
-  }
 
   Future<void> _copy() async {
     await Clipboard.setData(ClipboardData(text: widget.run.text));
@@ -550,17 +534,408 @@ class _CodeBlockViewState extends State<CodeBlockView> {
               ),
             ]),
           ),
-          Scrollbar(
-            controller: _hScroll,
-            child: SingleChildScrollView(
-              controller: _hScroll,
-              scrollDirection: Axis.horizontal,
+          _OverflowHorizontalScroll(
+            key: const ValueKey('md-code-block-scroll'),
+            child: Padding(
               padding: const EdgeInsets.fromLTRB(14, 10, 14, 12),
               child: Text.rich(TextSpan(children: spans), softWrap: false),
             ),
           ),
         ],
       ),
+    );
+  }
+}
+
+/// 允许桌面端用鼠标拖动、触控板与滚动条平滑横向滚动。
+class _HorizontalDragScrollBehavior extends ScrollBehavior {
+  const _HorizontalDragScrollBehavior();
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.mouse,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+        PointerDeviceKind.unknown,
+      };
+}
+
+/// 仅当子元素宽度真正超过当前可用空间时才激活横向滚动与底部滚动条；
+/// 未超出宽度时保持完全静止（不可横向滚动、不显示滚动条），滚动范围严格限定在本块内部。
+class _OverflowHorizontalScroll extends StatefulWidget {
+  const _OverflowHorizontalScroll({
+    super.key,
+    required this.child,
+    this.centerWhenFits = false,
+  });
+
+  final Widget child;
+  final bool centerWhenFits;
+
+  @override
+  State<_OverflowHorizontalScroll> createState() => _OverflowHorizontalScrollState();
+}
+
+class _OverflowHorizontalScrollState extends State<_OverflowHorizontalScroll> {
+  final ScrollController _controller = ScrollController();
+  bool _hasOverflow = false;
+  bool _canScrollLeft = false;
+  bool _canScrollRight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_syncFromController);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncFromController());
+  }
+
+  @override
+  void didUpdateWidget(covariant _OverflowHorizontalScroll oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _syncFromController());
+  }
+
+  @override
+  void dispose() {
+    _controller
+      ..removeListener(_syncFromController)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _syncFromController() {
+    if (!mounted || !_controller.hasClients) return;
+    _updateMetrics(_controller.position);
+  }
+
+  void _updateMetrics(ScrollMetrics m) {
+    final overflow = m.maxScrollExtent > 1.0;
+    final left = overflow && m.pixels > 1.0;
+    final right = overflow && m.pixels < m.maxScrollExtent - 1.0;
+    if (overflow != _hasOverflow || left != _canScrollLeft || right != _canScrollRight) {
+      if (mounted) {
+        setState(() {
+          _hasOverflow = overflow;
+          _canScrollLeft = left;
+          _canScrollRight = right;
+        });
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = FluentTheme.of(context).resources.solidBackgroundFillColorBase;
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxW = constraints.maxWidth.isFinite ? constraints.maxWidth : 0.0;
+        final content = widget.centerWhenFits && maxW > 0
+            ? ConstrainedBox(
+                constraints: BoxConstraints(minWidth: maxW),
+                child: Align(
+                  alignment: _hasOverflow ? Alignment.centerLeft : Alignment.center,
+                  child: widget.child,
+                ),
+              )
+            : widget.child;
+
+        Widget scrollView = ScrollConfiguration(
+          behavior: const _HorizontalDragScrollBehavior().copyWith(scrollbars: false),
+          child: NotificationListener<ScrollMetricsNotification>(
+            onNotification: (n) {
+              _updateMetrics(n.metrics);
+              return false;
+            },
+            child: SingleChildScrollView(
+              controller: _controller,
+              scrollDirection: Axis.horizontal,
+              physics: _hasOverflow ? const ClampingScrollPhysics() : const NeverScrollableScrollPhysics(),
+              padding: EdgeInsets.only(bottom: _hasOverflow ? 10 : 0),
+              child: content,
+            ),
+          ),
+        );
+
+        if (_hasOverflow) {
+          scrollView = Scrollbar(
+            controller: _controller,
+            thumbVisibility: true,
+            style: const ScrollbarThemeData(
+              thickness: 4,
+              hoveringThickness: 6,
+            ),
+            child: scrollView,
+          );
+        }
+
+        if (!_canScrollLeft && !_canScrollRight) return scrollView;
+        return Stack(
+          children: [
+            scrollView,
+            if (_canScrollLeft)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 10,
+                width: 14,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [bg.withValues(alpha: 0.72), bg.withValues(alpha: 0.0)],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (_canScrollRight)
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 10,
+                width: 16,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerRight,
+                        end: Alignment.centerLeft,
+                        colors: [bg.withValues(alpha: 0.72), bg.withValues(alpha: 0.0)],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+  }
+}
+
+/// 实测列宽的自适应 Markdown 表格：
+/// - 表格未超过可用宽度时渲染静止表格，不产生横向滚动；
+/// - 表格超过可用宽度时，仅该表格自身启用独立横向滚动与底部滚动条，消息中其他正文保持静止。
+class _AdaptiveTableView extends StatefulWidget {
+  const _AdaptiveTableView({
+    required this.table,
+    required this.rows,
+    required this.style,
+  });
+
+  final TableNode table;
+  final List<TableRow> rows;
+  final ReaderStyle style;
+
+  @override
+  State<_AdaptiveTableView> createState() => _AdaptiveTableViewState();
+}
+
+class _AdaptiveTableViewState extends State<_AdaptiveTableView> {
+  final ScrollController _hScroll = ScrollController();
+  bool _canScrollLeft = false;
+  bool _canScrollRight = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _hScroll.addListener(_syncEdges);
+  }
+
+  @override
+  void dispose() {
+    _hScroll
+      ..removeListener(_syncEdges)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _syncEdges() {
+    if (!mounted || !_hScroll.hasClients) return;
+    final m = _hScroll.position;
+    final left = m.maxScrollExtent > 1.0 && m.pixels > 1.0;
+    final right = m.maxScrollExtent > 1.0 && m.pixels < m.maxScrollExtent - 1.0;
+    if (left != _canScrollLeft || right != _canScrollRight) {
+      setState(() {
+        _canScrollLeft = left;
+        _canScrollRight = right;
+      });
+    }
+  }
+
+  double _measureTextWidth(String text, TextStyle style, TextScaler scaler) {
+    if (text.isEmpty) return 0;
+    final tp = TextPainter(
+      text: TextSpan(text: text, style: style),
+      textDirection: TextDirection.ltr,
+      textScaler: scaler,
+      maxLines: 1,
+    )..layout();
+    final w = tp.width;
+    tp.dispose();
+    return w;
+  }
+
+  double _longestUnbreakableTokenWidth(String text, TextStyle style, TextScaler scaler) {
+    var best = 0.0;
+    for (final token in text.split(RegExp(r'\s+'))) {
+      if (token.isEmpty) continue;
+      // 只对连续 ASCII 单词/标识符/URL 保留不可折行宽；中文长句允许按字符自然折行
+      if (RegExp(r'^[\x21-\x7E]+$').hasMatch(token)) {
+        final w = _measureTextWidth(token, style, scaler);
+        if (w > best) best = w;
+      }
+    }
+    return best;
+  }
+
+  ({List<double> minWidths, List<double> idealWidths}) _measureColumns(TextScaler scaler) {
+    final t = widget.table;
+    final cols = t.header.length;
+    final bodyStyle = widget.style.body;
+    final headStyle = bodyStyle.copyWith(fontWeight: FontWeight.w600);
+    const cellHPad = 24.0; // 左右 padding 20 + 边框余量 4
+
+    final minWidths = List<double>.filled(cols, 44.0);
+    final idealWidths = List<double>.filled(cols, 56.0);
+
+    for (var c = 0; c < cols; c++) {
+      final headText = t.header[c].text.trim();
+      final headSingle = _measureTextWidth(headText, headStyle, scaler) + cellHPad;
+      final headToken = _longestUnbreakableTokenWidth(headText, headStyle, scaler) + cellHPad;
+
+      var maxSingle = headSingle;
+      var maxToken = headToken;
+      for (final row in t.rows) {
+        if (c >= row.length) continue;
+        final txt = row[c].text.trim();
+        final sw = _measureTextWidth(txt, bodyStyle, scaler) + cellHPad;
+        if (sw > maxSingle) maxSingle = sw;
+        final tw = _longestUnbreakableTokenWidth(txt, bodyStyle, scaler) + cellHPad;
+        if (tw > maxToken) maxToken = tw;
+      }
+
+      // 短列贴合内容，不浪费空间；长列允许在合理宽度内折行，同时保护不可断行的长标识符
+      final readableFloor = math.min(maxSingle, 112.0);
+      final tokenFloor = math.min(maxToken, 220.0);
+      final colMin = math.max(44.0, math.max(readableFloor, tokenFloor));
+      final colIdeal = math.max(colMin, math.min(maxSingle, 240.0));
+      minWidths[c] = colMin;
+      idealWidths[c] = colIdeal;
+    }
+    return (minWidths: minWidths, idealWidths: idealWidths);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scaler = MediaQuery.textScalerOf(context);
+    final bg = FluentTheme.of(context).resources.solidBackgroundFillColorBase;
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final available = constraints.maxWidth.isFinite ? constraints.maxWidth : double.infinity;
+        final measured = _measureColumns(scaler);
+        final minSum = measured.minWidths.fold<double>(0, (a, b) => a + b);
+        final idealSum = measured.idealWidths.fold<double>(0, (a, b) => a + b);
+
+        // 1. 表格放得下当前宽度：直接渲染静止表格，绝不产生横向滚动
+        if (minSum <= available) {
+          final weights = idealSum <= available ? measured.idealWidths : measured.minWidths;
+          return Table(
+            key: const ValueKey('md-table-static'),
+            border: TableBorder.all(color: widget.style.border, width: 1),
+            columnWidths: {
+              for (var c = 0; c < weights.length; c++) c: FlexColumnWidth(weights[c]),
+            },
+            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+            children: widget.rows,
+          );
+        }
+
+        // 2. 表格确实超过可用宽度：仅该表格自身独立横向滚动，并附带滚动条与边缘渐隐提示
+        final colWidths = measured.idealWidths;
+        final totalWidth = math.max(available + 1, colWidths.fold<double>(0, (a, b) => a + b));
+
+        WidgetsBinding.instance.addPostFrameCallback((_) => _syncEdges());
+
+        final table = SizedBox(
+          width: totalWidth,
+          child: Table(
+            key: const ValueKey('md-table-scrollable'),
+            border: TableBorder.all(color: widget.style.border, width: 1),
+            columnWidths: {
+              for (var c = 0; c < colWidths.length; c++) c: FixedColumnWidth(colWidths[c]),
+            },
+            defaultVerticalAlignment: TableCellVerticalAlignment.middle,
+            children: widget.rows,
+          ),
+        );
+
+        final scrollable = Scrollbar(
+          controller: _hScroll,
+          thumbVisibility: true,
+          style: const ScrollbarThemeData(
+            thickness: 5,
+            hoveringThickness: 7,
+          ),
+          child: ScrollConfiguration(
+            behavior: const _HorizontalDragScrollBehavior().copyWith(scrollbars: false),
+            child: SingleChildScrollView(
+              key: const ValueKey('md-table-scroll-view'),
+              controller: _hScroll,
+              scrollDirection: Axis.horizontal,
+              physics: const ClampingScrollPhysics(),
+              padding: const EdgeInsets.only(bottom: 10),
+              child: table,
+            ),
+          ),
+        );
+
+        return Stack(
+          children: [
+            scrollable,
+            if (_canScrollLeft)
+              Positioned(
+                left: 0,
+                top: 0,
+                bottom: 10,
+                width: 14,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        colors: [bg.withValues(alpha: 0.72), bg.withValues(alpha: 0.0)],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (_canScrollRight)
+              Positioned(
+                right: 0,
+                top: 0,
+                bottom: 10,
+                width: 16,
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerRight,
+                        end: Alignment.centerLeft,
+                        colors: [bg.withValues(alpha: 0.72), bg.withValues(alpha: 0.0)],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
     );
   }
 }
