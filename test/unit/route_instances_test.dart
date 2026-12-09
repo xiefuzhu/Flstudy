@@ -117,7 +117,8 @@ void main() {
     repo.selectPlan(plan.id, secondStart, instanceId: first.instanceId);
     expect(repo.selection()!.startDayKey, first.startDayKey);
     expect(repo.acceptances(plan.id).first['summary'], '实例一：1');
-    expect(repo.progress()!.postponesRemaining, 2);
+    expect(repo.progress()!.postponesUsed, 1);
+    expect(repo.progress()!.postponesRemaining, 3);
     expect(repo.codingMinutes(first.startDayKey), 12);
     expect(repo.algorithmMinutes(first.startDayKey), 5);
     expect(repo.studyMinutes(first.startDayKey), 6);

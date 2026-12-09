@@ -1,11 +1,16 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
 import '../../app/providers.dart';
 import '../../core/learning_day.dart';
+import '../ai/ai_controller.dart';
 import '../flashcards/models.dart';
 import 'learning_controller.dart';
+import 'plan_import.dart';
 import 'postpone_rules.dart';
 import 'widgets/acceptance_dialog.dart';
 import 'widgets/code_submit_panel.dart';
@@ -59,7 +64,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
             _kv('计划进度', 'Day ${p.plannedDay} / ${plan.totalDays}'),
             _kv('实际任务', p.actualDay == null ? '今日已验收' : 'Day ${p.actualDay}'),
             _kv('落后天数', '${p.behindDays} 天'),
-            _kv('已用推迟', '${p.postponesUsed} / $kMaxPostponeDays 天（余 ${p.postponesRemaining} 天）'),
+            _kv('推迟状态', '累计 ${p.postponesUsed} 天 · 当前连续 ${p.consecutivePostpones}/$kMaxPostponeDays 天（余 ${p.postponesRemaining} 天）'),
             _kv('今日已记录用时', '${st.totalStudyMinutesToday} 分钟（预算 $kDailyBudgetMinutes 分钟，超出仅统计）'),
           ],
         ),
@@ -103,9 +108,29 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       return ColoredBox(
         color: pageBg,
         child: _EmptyPlanView(
-          onLoadSample: () async {
-            await ctl.loadSamplePlan();
-            ref.read(noticeProvider.notifier).show('已载入 168 天测试样例路线（非正式大纲）');
+          onChatGenerate: () {
+            ref.read(aiControllerProvider.notifier).openWithDraft(
+                  '请帮我生成并导入一条学习路线（告诉我你的学习主题、总天数和每天可用时长即可）：',
+                );
+          },
+          onImportFile: () async {
+            final res = await FilePicker.pickFiles(
+              dialogTitle: '选择学习路线 Markdown',
+              type: FileType.custom,
+              allowedExtensions: const ['md', 'markdown', 'txt'],
+            );
+            final path = res?.files.single.path;
+            if (path == null || !mounted) return;
+            try {
+              final text = await File(path).readAsString();
+              if (!mounted) return;
+              final plan = ctl.importAndSelectPlan(text);
+              ref.read(noticeProvider.notifier).show('已导入路线「${plan.title}」（${plan.totalDays} 天）');
+            } on PlanImportException catch (e) {
+              ref.read(noticeProvider.notifier).show(e.toString(), isError: true, title: '路线校验未通过');
+            } catch (e) {
+              ref.read(noticeProvider.notifier).show('导入失败：$e', isError: true);
+            }
           },
           onGoRoute: () => ref.read(learningNavProvider.notifier).selectTab(LearningTab.route),
           onGoSettings: () => ref.read(learningNavProvider.notifier).openSettings(section: 'sync'),
@@ -510,12 +535,14 @@ class _StatTile extends StatelessWidget {
 
 class _EmptyPlanView extends StatelessWidget {
   const _EmptyPlanView({
-    required this.onLoadSample,
+    required this.onChatGenerate,
+    required this.onImportFile,
     required this.onGoRoute,
     required this.onGoSettings,
   });
 
-  final VoidCallback onLoadSample;
+  final VoidCallback onChatGenerate;
+  final VoidCallback onImportFile;
   final VoidCallback onGoRoute;
   final VoidCallback onGoSettings;
 
@@ -533,21 +560,26 @@ class _EmptyPlanView extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              const Text('欢迎来到学习工作台', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
+              const Text('欢迎来到 Flstudy 学习工作台', style: TextStyle(fontSize: 24, fontWeight: FontWeight.w700)),
               const SizedBox(height: 8),
               Text(
-                '导入学习路线，或载入内置样例。要继续其他设备上的进度，请先在设置中绑定账号。',
+                '当前尚未载入学习路线。你可以直接让右侧学习 Agent 通过对话生成或导入路线，也可以选择本地 Markdown 路线文件。',
                 style: TextStyle(fontSize: 13.5, height: 1.5, color: muted),
               ),
               const SizedBox(height: 18),
               FilledButton(
-                onPressed: onLoadSample,
-                child: const Text('载入 168 天测试样例路线'),
+                onPressed: onChatGenerate,
+                child: const Text('用 AI 对话生成或导入路线'),
+              ),
+              const SizedBox(height: 10),
+              Button(
+                onPressed: onImportFile,
+                child: const Text('导入本地 Markdown 路线'),
               ),
               const SizedBox(height: 10),
               Button(
                 onPressed: onGoRoute,
-                child: const Text('导入正式 Markdown 路线'),
+                child: const Text('前往路线页管理已有路线'),
               ),
               const SizedBox(height: 10),
               Button(

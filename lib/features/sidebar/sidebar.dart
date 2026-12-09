@@ -1,13 +1,16 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/learning_navigation.dart';
 import '../../app/providers.dart';
 import '../library/library_controller.dart';
 import '../library/models.dart';
 import '../reader/navigation/navigation_controller.dart';
 import '../settings/settings_controller.dart';
+import '../sync/sync_controller.dart';
 
-/// Fluent / WPF UI Gallery inspired left navigation sidebar (FR-SB-01..08).
+/// Fluent UI 统一主导航侧栏：一级包含「今日 / 闪卡 / 知识库 / 路线 / 成长」，
+/// 切入「知识库」时自动展开子级文档库选择、资料库总览与章节目录树，切到其他一级模块时自动折叠。
 class AppSidebar extends ConsumerStatefulWidget {
   const AppSidebar({super.key});
 
@@ -57,21 +60,32 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     walk(toc, prefix);
   }
 
+  void _selectTab(LearningTab tab, NavState nav) {
+    ref.read(learningNavProvider.notifier).selectTab(tab);
+    if (tab == LearningTab.knowledge && nav.view == AppView.settings) {
+      ref.read(navigationProvider.notifier).goHome(push: false);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final settings = ref.watch(settingsProvider);
     final libState = ref.watch(libraryProvider);
     final nav = ref.watch(navigationProvider);
+    final lnav = ref.watch(learningNavProvider);
+    final syncStatus = ref.watch(syncStatusProvider);
     final theme = FluentTheme.of(context);
     final dark = theme.brightness == Brightness.dark;
     final borderColor = dark ? const Color(0x22FFFFFF) : const Color(0x18000000);
     final bgColor = dark ? const Color(0xFF1A1A1A) : const Color(0xFFF5F5F5);
 
+    final inKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
+
     if (!settings.sidebarVisible) {
       if (settings.sidebarCollapsedMode == 'iconBar') {
-        return _buildIconRail(theme, borderColor, bgColor, nav, libState.libraries);
+        return _buildIconRail(theme, borderColor, bgColor, nav, lnav);
       }
-      return const SizedBox.shrink();
+      return const SizedBox.shrink(key: ValueKey('desktop-nav-rail'));
     }
 
     final activeLib = _activeLibrary(libState.libraries, nav);
@@ -90,10 +104,14 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
       }
     }
 
+    const upperTabs = [LearningTab.today, LearningTab.flashcards, LearningTab.knowledge];
+    const lowerTabs = [LearningTab.route, LearningTab.growth];
+
     return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
+          key: const ValueKey('desktop-nav-rail'),
           width: _width,
           decoration: BoxDecoration(
             color: bgColor,
@@ -102,9 +120,9 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              // Top bar: hamburger + library selector + version selector (FR-SB-01)
+              // Top bar: hamburger + unified app label
               Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 8, 6),
+                padding: const EdgeInsets.fromLTRB(8, 8, 10, 6),
                 child: Row(
                   children: [
                     Tooltip(
@@ -114,99 +132,198 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
                         onPressed: () => ref.read(settingsProvider.notifier).toggle('sidebar.visible'),
                       ),
                     ),
-                    const SizedBox(width: 4),
-                    Expanded(
-                      child: libState.libraries.isEmpty
-                          ? Text('无文档库', style: TextStyle(fontSize: 13, color: theme.resources.textFillColorSecondary))
-                          : ComboBox<String>(
-                              isExpanded: true,
-                              value: activeLib?.key,
-                              items: [
-                                for (final l in libState.libraries)
-                                  ComboBoxItem<String>(
-                                    value: l.key,
-                                    child: Text(l.name, overflow: TextOverflow.ellipsis),
-                                  ),
-                              ],
-                              onChanged: (key) {
-                                if (key == null) return;
-                                final lib = libState.byKey(key);
-                                if (lib != null) ref.read(navigationProvider.notifier).openLibrary(lib);
-                              },
-                            ),
-                    ),
-                    if (activeLib != null && activeLib.versions.length > 1 && activeVer != null) ...[
-                      const SizedBox(width: 6),
-                      SizedBox(
-                        width: 82,
-                        child: ComboBox<String>(
-                          isExpanded: true,
-                          value: activeVer.id,
-                          items: [
-                            for (final v in activeLib.versions)
-                              ComboBoxItem<String>(
-                                value: v.id,
-                                child: Text(v.label, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12)),
-                              ),
-                          ],
-                          onChanged: (vid) {
-                            if (vid == null) return;
-                            if (nav.location != null && nav.location!.libKey == activeLib.key) {
-                              ref.read(navigationProvider.notifier).switchVersion(vid);
-                            } else {
-                              ref.read(navigationProvider.notifier).openLibrary(activeLib, versionId: vid);
-                            }
-                          },
-                        ),
+                    const SizedBox(width: 6),
+                    const Expanded(
+                      child: Text(
+                        'Flstudy',
+                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                        overflow: TextOverflow.ellipsis,
                       ),
-                    ],
+                    ),
                   ],
                 ),
               ),
-              // Fixed Home item (FR-SB-02)
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 6),
-                child: _NavRow(
-                  icon: FluentIcons.home,
-                  label: 'Home',
-                  selected: nav.view == AppView.home,
-                  onTap: () => ref.read(navigationProvider.notifier).goHome(),
+
+              // Upper primary navigation items: 今日 / 闪卡 / 知识库（父级）
+              for (final tab in upperTabs)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  child: _NavRow(
+                    icon: tab.icon,
+                    label: tab.label,
+                    selected: !lnav.settingsOpen && lnav.tab == tab,
+                    trailingIcon: tab == LearningTab.knowledge
+                        ? (inKnowledge ? FluentIcons.chevron_down : FluentIcons.chevron_right)
+                        : null,
+                    onTap: () => _selectTab(tab, nav),
+                  ),
                 ),
-              ),
-              Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                child: Container(height: 1, color: borderColor),
-              ),
-              // TOC tree (FR-SB-03)
-              Expanded(
-                child: activeLib == null || activeVer == null
-                    ? Center(
-                        child: Text(
-                          '暂无目录',
-                          style: TextStyle(fontSize: 12, color: theme.resources.textFillColorSecondary),
+
+              // Sub-tree under「知识库」: auto-expands only when Knowledge tab is active
+              if (inKnowledge)
+                Expanded(
+                  child: Container(
+                    margin: const EdgeInsets.fromLTRB(18, 4, 6, 4),
+                    padding: const EdgeInsets.only(left: 8),
+                    decoration: BoxDecoration(
+                      border: Border(left: BorderSide(color: borderColor, width: 1.5)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Library + version selector (downshifted one level under 知识库)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(2, 2, 2, 4),
+                          child: Row(
+                            children: [
+                              Expanded(
+                                child: libState.libraries.isEmpty
+                                    ? Padding(
+                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                        child: Text(
+                                          '无文档库',
+                                          style: TextStyle(fontSize: 12.5, color: theme.resources.textFillColorSecondary),
+                                        ),
+                                      )
+                                    : ComboBox<String>(
+                                        isExpanded: true,
+                                        value: activeLib?.key,
+                                        items: [
+                                          for (final l in libState.libraries)
+                                            ComboBoxItem<String>(
+                                              value: l.key,
+                                              child: Text(l.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                                            ),
+                                        ],
+                                        onChanged: (key) {
+                                          if (key == null) return;
+                                          final lib = libState.byKey(key);
+                                          if (lib != null) ref.read(navigationProvider.notifier).openLibrary(lib);
+                                        },
+                                      ),
+                              ),
+                              if (activeLib != null && activeLib.versions.length > 1 && activeVer != null) ...[
+                                const SizedBox(width: 4),
+                                SizedBox(
+                                  width: 74,
+                                  child: ComboBox<String>(
+                                    isExpanded: true,
+                                    value: activeVer.id,
+                                    items: [
+                                      for (final v in activeLib.versions)
+                                        ComboBoxItem<String>(
+                                          value: v.id,
+                                          child: Text(v.label, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
+                                        ),
+                                    ],
+                                    onChanged: (vid) {
+                                      if (vid == null) return;
+                                      if (nav.location != null && nav.location!.libKey == activeLib.key) {
+                                        ref.read(navigationProvider.notifier).switchVersion(vid);
+                                      } else {
+                                        ref.read(navigationProvider.notifier).openLibrary(activeLib, versionId: vid);
+                                      }
+                                    },
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
-                      )
-                    : ListView(
-                        padding: const EdgeInsets.fromLTRB(6, 0, 6, 12),
-                        children: _buildTocNodes(
-                          activeVer.toc,
-                          activeLib,
-                          activeVer,
-                          activePage,
-                          '${activeLib.key}|${activeVer.id}',
-                          0,
+                        _NavRow(
+                          icon: FluentIcons.library,
+                          label: '资料库总览',
+                          compact: true,
+                          selected: nav.view == AppView.home,
+                          onTap: () => ref.read(navigationProvider.notifier).goHome(),
+                        ),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                          child: Container(height: 1, color: borderColor),
+                        ),
+                        Expanded(
+                          child: activeLib == null || activeVer == null
+                              ? Center(
+                                  child: Text(
+                                    '暂无目录',
+                                    style: TextStyle(fontSize: 12, color: theme.resources.textFillColorSecondary),
+                                  ),
+                                )
+                              : ListView(
+                                  padding: const EdgeInsets.fromLTRB(0, 0, 2, 8),
+                                  children: _buildTocNodes(
+                                    activeVer.toc,
+                                    activeLib,
+                                    activeVer,
+                                    activePage,
+                                    '${activeLib.key}|${activeVer.id}',
+                                    0,
+                                  ),
+                                ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+              // Lower primary navigation items: 路线 / 成长（与知识库同级）
+              for (final tab in lowerTabs)
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                  child: _NavRow(
+                    icon: tab.icon,
+                    label: tab.label,
+                    selected: !lnav.settingsOpen && lnav.tab == tab,
+                    onTap: () => _selectTab(tab, nav),
+                  ),
+                ),
+
+              if (!inKnowledge) const Spacer() else const SizedBox(height: 4),
+
+              Container(height: 1, color: borderColor),
+
+              if (syncStatus.isBound)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(14, 6, 12, 0),
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: switch (syncStatus.connection) {
+                            SyncConnectionState.connected => const Color(0xFF16A34A),
+                            SyncConnectionState.syncing || SyncConnectionState.connecting => const Color(0xFF2563EB),
+                            SyncConnectionState.revoked || SyncConnectionState.error => const Color(0xFFDC2626),
+                            _ => const Color(0xFF9CA3AF),
+                          },
                         ),
                       ),
-              ),
-              Container(height: 1, color: borderColor),
-              // Fixed bottom Settings item (FR-SB-04)
+                      const SizedBox(width: 6),
+                      Expanded(
+                        child: Text(
+                          syncStatus.conflictCount > 0
+                              ? '冲突 ${syncStatus.conflictCount}'
+                              : (syncStatus.accountName ?? syncStatus.connection.label),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 11.5, color: theme.resources.textFillColorSecondary),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+              // Fixed bottom Settings item (single unified entry)
               Padding(
                 padding: const EdgeInsets.all(6),
                 child: _NavRow(
+                  key: const ValueKey('desktop-rail-settings-btn'),
                   icon: FluentIcons.settings,
                   label: '设置',
-                  selected: nav.view == AppView.settings,
-                  onTap: () => ref.read(navigationProvider.notifier).openSettings(),
+                  selected: lnav.settingsOpen,
+                  onTap: () => ref.read(learningNavProvider.notifier).openSettings(),
                 ),
               ),
             ],
@@ -233,10 +350,10 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     Color borderColor,
     Color bgColor,
     NavState nav,
-    List<Library> libs,
+    LearningNavState lnav,
   ) {
-    final activeLib = _activeLibrary(libs, nav);
     return Container(
+      key: const ValueKey('desktop-nav-rail'),
       width: 48,
       decoration: BoxDecoration(
         color: bgColor,
@@ -253,25 +370,26 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
             ),
           ),
           const SizedBox(height: 6),
-          _RailIcon(
-            icon: FluentIcons.home,
-            tooltip: 'Home',
-            selected: nav.view == AppView.home,
-            onTap: () => ref.read(navigationProvider.notifier).goHome(),
-          ),
-          if (activeLib != null)
+          for (final tab in LearningTab.values)
             _RailIcon(
-              icon: FluentIcons.library,
-              tooltip: '${activeLib.name}（点击展开目录）',
-              selected: nav.view == AppView.reader,
-              onTap: () => ref.read(settingsProvider.notifier).set('sidebar.visible', true),
+              icon: tab.icon,
+              tooltip: tab.label,
+              selected: !lnav.settingsOpen && lnav.tab == tab,
+              onTap: () {
+                if (tab == LearningTab.knowledge && !lnav.settingsOpen && lnav.tab == LearningTab.knowledge) {
+                  ref.read(settingsProvider.notifier).set('sidebar.visible', true);
+                } else {
+                  _selectTab(tab, nav);
+                }
+              },
             ),
           const Spacer(),
           _RailIcon(
+            key: const ValueKey('desktop-rail-settings-btn'),
             icon: FluentIcons.settings,
             tooltip: '设置',
-            selected: nav.view == AppView.settings,
-            onTap: () => ref.read(navigationProvider.notifier).openSettings(),
+            selected: lnav.settingsOpen,
+            onTap: () => ref.read(learningNavProvider.notifier).openSettings(),
           ),
           const SizedBox(height: 8),
         ],
@@ -330,12 +448,22 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
 }
 
 class _NavRow extends StatefulWidget {
-  const _NavRow({required this.icon, required this.label, required this.selected, required this.onTap});
+  const _NavRow({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+    this.trailingIcon,
+    this.compact = false,
+  });
 
   final IconData icon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final IconData? trailingIcon;
+  final bool compact;
 
   @override
   State<_NavRow> createState() => _NavRowState();
@@ -356,8 +484,8 @@ class _NavRowState extends State<_NavRow> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: Container(
-          height: 34,
-          padding: const EdgeInsets.symmetric(horizontal: 10),
+          height: widget.compact ? 30 : 34,
+          padding: EdgeInsets.symmetric(horizontal: widget.compact ? 8 : 10),
           decoration: BoxDecoration(
             color: widget.selected || _hovered ? hoverBg : Colors.transparent,
             borderRadius: BorderRadius.circular(5),
@@ -366,25 +494,29 @@ class _NavRowState extends State<_NavRow> {
             children: [
               Container(
                 width: 3,
-                height: 16,
+                height: widget.compact ? 14 : 16,
                 decoration: BoxDecoration(
                   color: widget.selected ? accent : Colors.transparent,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
               const SizedBox(width: 8),
-              Icon(widget.icon, size: 15, color: widget.selected ? accent : null),
+              Icon(widget.icon, size: widget.compact ? 14 : 15, color: widget.selected ? accent : null),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
                   widget.label,
                   style: TextStyle(
-                    fontSize: 13.5,
+                    fontSize: widget.compact ? 12.5 : 13.5,
                     fontWeight: widget.selected ? FontWeight.w600 : FontWeight.normal,
                   ),
                   overflow: TextOverflow.ellipsis,
                 ),
               ),
+              if (widget.trailingIcon != null) ...[
+                const SizedBox(width: 4),
+                Icon(widget.trailingIcon, size: 10, color: theme.resources.textFillColorSecondary),
+              ],
             ],
           ),
         ),
@@ -487,7 +619,7 @@ class _TocRowState extends State<_TocRow> {
 }
 
 class _RailIcon extends StatelessWidget {
-  const _RailIcon({required this.icon, required this.tooltip, required this.selected, required this.onTap});
+  const _RailIcon({super.key, required this.icon, required this.tooltip, required this.selected, required this.onTap});
 
   final IconData icon;
   final String tooltip;

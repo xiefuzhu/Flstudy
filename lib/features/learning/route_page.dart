@@ -7,9 +7,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/learning_navigation.dart';
 import '../../app/providers.dart';
 import '../../core/learning_day.dart';
+import '../ai/ai_controller.dart';
 import '../library/sharing_dialog.dart';
 import 'learning_ai_client.dart';
 import 'learning_controller.dart';
+import 'postpone_rules.dart';
 import 'route_revision.dart';
 import 'plan_import.dart';
 
@@ -316,7 +318,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                         if (progress != null && plan != null)
                           Text(
                             '开始 ${formatDayKey(progress.startDayKey)} · 预计结束 ${formatDayKey(progress.endDayKey)} · '
-                            '已验收 ${st.acceptedDays.length}/${plan.totalDays} 天 · 推迟 ${progress.postponesUsed}/3 天'
+                            '已验收 ${st.acceptedDays.length}/${plan.totalDays} 天 · 累计推迟 ${progress.postponesUsed} 天（连续 ${progress.consecutivePostpones}/$kMaxPostponeDays）'
                             '${progress.paused ? ' · 已暂停' : ''}',
                             style: TextStyle(fontSize: 12.5, color: muted),
                           ),
@@ -331,11 +333,14 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                           child: const Text('导入 Markdown'),
                         ),
                         Button(
-                          onPressed: () async {
-                            await ctl.loadSamplePlan();
-                            ref.read(noticeProvider.notifier).show('已载入 168 天测试样例路线');
+                          onPressed: () {
+                            ref.read(aiControllerProvider.notifier).openWithDraft(
+                                  plan == null
+                                      ? '请帮我生成并导入一条学习路线：'
+                                      : '请帮我查看或调整当前学习路线「${plan.title}」：',
+                                );
                           },
-                          child: const Text('载入测试样例'),
+                          child: Text(plan == null ? 'AI 对话生成路线' : 'AI 调整路线'),
                         ),
                          if (plan != null && ref.watch(syncStatusProvider).isBound)
                            Button(onPressed: () => showShareComposer(context, ref, routeVersion: plan.id), child: const Text('分享路线')),
@@ -395,7 +400,43 @@ class _RoutePageState extends ConsumerState<RoutePage> {
           Expanded(
             child: plan == null
                 ? Center(
-                    child: Text('请先导入学习路线 Markdown 或载入测试样例', style: TextStyle(color: muted)),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 440),
+                      child: Padding(
+                        padding: const EdgeInsets.all(24),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Text(
+                              '当前尚未载入学习路线',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                            ),
+                            const SizedBox(height: 8),
+                            Text(
+                              '你可以直接在对话里让学习 Agent 按你的目标生成或导入路线，也可以导入本地 Markdown 路线文件。',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(fontSize: 13, height: 1.5, color: muted),
+                            ),
+                            const SizedBox(height: 16),
+                            FilledButton(
+                              onPressed: () {
+                                ref.read(aiControllerProvider.notifier).openWithDraft(
+                                      '请帮我生成并导入一条学习路线（告诉我你的学习主题、阶段目标与每天可用时长即可）：',
+                                    );
+                              },
+                              child: const Text('用 AI 对话生成或导入路线'),
+                            ),
+                            const SizedBox(height: 8),
+                            Button(
+                              onPressed: _importFromFile,
+                              child: const Text('导入本地 Markdown 文件'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   )
                 : ListView.separated(
                     padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),

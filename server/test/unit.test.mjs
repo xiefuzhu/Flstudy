@@ -31,6 +31,20 @@ test('进度：计划 Day 18、实际 Day 16 时落后 2 天；推迟 1 天后�
   assert.equal(q.behindDays, 1);
   assert.equal(q.postponesRemaining, 2);
   assert.equal(q.postponedToday, true);
+
+  // 非连续 3 次推迟不耗尽连续额度，连续 3 天推迟后第 4 天额度为 0，间隔 1 天后恢复为 3
+  const nonConsec = computeProgress({ totalDays: 168, startDayKey: 20261201, todayKey: 20261220, postponeDayKeys: [20261205, 20261209, 20261212], acceptedDays: accepted });
+  assert.equal(nonConsec.postponesUsed, 3);
+  assert.equal(nonConsec.consecutivePostpones, 0);
+  assert.equal(nonConsec.postponesRemaining, 3);
+
+  const consec3 = computeProgress({ totalDays: 168, startDayKey: 20261201, todayKey: 20261220, postponeDayKeys: [20261217, 20261218, 20261219], acceptedDays: accepted });
+  assert.equal(consec3.consecutivePostpones, 3);
+  assert.equal(consec3.postponesRemaining, 0);
+
+  const resetDay = computeProgress({ totalDays: 168, startDayKey: 20261201, todayKey: 20261221, postponeDayKeys: [20261217, 20261218, 20261219], acceptedDays: accepted });
+  assert.equal(resetDay.consecutivePostpones, 0);
+  assert.equal(resetDay.postponesRemaining, 3);
 });
 
 test('卡片校验：丢弃无效项、去重（含已有卡片）、限制数量', () => {

@@ -29,7 +29,7 @@ import 'package:path/path.dart' as p;
 
 void main() {
   final fixturesRoot = p.normalize(p.join(Directory.current.path, 'test', 'fixtures', 'libraries'));
-  final samplePlanMd = File(p.join(Directory.current.path, 'assets', 'learning', 'sample_plan.md')).readAsStringSync();
+  final samplePlanMd = File(p.join(Directory.current.path, 'test', 'fixtures', 'sample_plan.md')).readAsStringSync();
 
   /// 构造测试容器：可预置开始日、已验收天数、固定上海时刻和闪卡数据。
   (ProviderContainer, Directory, AppDatabase, LearningDatabase, SettingsStore, UiState) makeWorkspaceEnv({

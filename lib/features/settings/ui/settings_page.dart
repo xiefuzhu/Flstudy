@@ -558,7 +558,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
         _SettingTile(
           title: '关闭按钮最小化到托盘',
-          subtitle: '托盘右键菜单可真正退出 flDoc',
+          subtitle: '托盘右键菜单可真正退出 Flstudy',
           trailing: ToggleSwitch(
             checked: s.closeToTray,
             onChanged: (v) => ctl.set('window.closeToTray', v),
@@ -659,8 +659,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        const _SectionTitle('关于 flDoc'),
-        const _SettingTile(title: 'flDoc', subtitle: '离线 Markdown 文档阅读器 · 版本 0.1.3'),
+        const _SectionTitle('关于 Flstudy'),
+        const _SettingTile(title: 'Flstudy', subtitle: '学习工作台与离线知识库 · 版本 0.1.3'),
         _SettingTile(
           title: '全文搜索引擎',
           subtitle: _rgVersion ?? '检测中…',

@@ -1,6 +1,6 @@
 import '../../core/learning_day.dart';
 
-/// 当前路线累计最多推迟天数。
+/// 当前路线连续最多推迟天数（只要中间按日历中断一天未推迟，连续额度即重置）。
 const int kMaxPostponeDays = 3;
 
 /// 每日训练预算（分钟），超出只统计不拦截。
@@ -50,7 +50,20 @@ class LearningProgress {
 
   int get postponesUsed => postponeDays.length;
 
-  int get postponesRemaining => (kMaxPostponeDays - postponesUsed).clamp(0, kMaxPostponeDays);
+  /// 截至当前学习日已连续推迟的天数（若昨日未推迟且今日未推迟则为 0）。
+  int get consecutivePostpones {
+    final set = postponeDays.toSet();
+    var streak = postponedToday ? 1 : 0;
+    var cursor = addLearningDays(todayKey, -1);
+    while (set.contains(cursor)) {
+      streak++;
+      cursor = addLearningDays(cursor, -1);
+    }
+    return streak;
+  }
+
+  /// 当前连续周期内剩余可推迟天数。
+  int get postponesRemaining => (kMaxPostponeDays - consecutivePostpones).clamp(0, kMaxPostponeDays);
 
   /// 落后天数 = 计划 Day − 实际任务的 Day。
   int get behindDays => actualDay == null ? 0 : (plannedDay - actualDay!).clamp(0, totalDays);
@@ -76,7 +89,7 @@ class LearningProgress {
     if (notStarted) return const PostponeCheck.denied('路线尚未开始');
     if (finished) return const PostponeCheck.denied('路线已全部完成');
     if (postponedToday) return const PostponeCheck.denied('今天已经推迟');
-    if (postponesUsed >= kMaxPostponeDays) return const PostponeCheck.denied('推迟额度已用完');
+    if (consecutivePostpones >= kMaxPostponeDays) return const PostponeCheck.denied('连续推迟已达 3 天上限');
     if (todayKey > endDayKey) return const PostponeCheck.denied('已超出路线周期');
     return const PostponeCheck.allowed();
   }

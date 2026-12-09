@@ -20,10 +20,36 @@ class AiException implements Exception {
   String toString() => message;
 }
 
+class ToolCallSpec {
+  const ToolCallSpec({
+    required this.id,
+    required this.name,
+    required this.arguments,
+  });
+
+  final String id;
+  final String name;
+  final String arguments;
+
+  Map<String, dynamic> toOpenAiJson() => {
+        'id': id,
+        'type': 'function',
+        'function': {
+          'name': name,
+          'arguments': arguments,
+        },
+      };
+}
+
 class ChatDelta {
-  const ChatDelta({this.content = '', this.reasoning = ''});
+  const ChatDelta({
+    this.content = '',
+    this.reasoning = '',
+    this.toolCalls = const [],
+  });
   final String content;
   final String reasoning;
+  final List<ToolCallSpec> toolCalls;
 }
 
 class EmbedResponse {
@@ -193,13 +219,14 @@ class OpenAiClient {
     return sw.elapsedMilliseconds;
   }
 
-  /// Streaming SSE chat completion (spec 06 §7).
+  /// Streaming SSE chat completion (spec 06 §7), supporting OpenAI-compatible `tools`.
   /// Timeouts: 10s connect, 60s first chunk, 5m total.
   Stream<ChatDelta> streamChat({
     required String baseUrl,
     required String apiKey,
     required String model,
-    required List<Map<String, String>> messages,
+    required List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>>? tools,
     double temperature = 0.2,
     int maxTokens = 2048,
     String? reasoningEffort,
@@ -226,6 +253,10 @@ class OpenAiClient {
         'max_tokens': maxTokens,
         'stream': true,
       };
+      if (tools != null && tools.isNotEmpty) {
+        payload['tools'] = tools;
+        payload['tool_choice'] = 'auto';
+      }
       if (reasoningEffort != null && reasoningEffort.isNotEmpty && reasoningEffort != 'auto') {
         payload['reasoning_effort'] = reasoningEffort;
       }
@@ -242,6 +273,9 @@ class OpenAiClient {
 
       var gotFirstChunk = false;
       var completed = false;
+      final toolAcc = <int, ({String id, String name, StringBuffer args})>{};
+      final nonSseBuf = StringBuffer();
+      var sawSseData = false;
       final lineStream = streamed.stream.transform(utf8.decoder).transform(const LineSplitter());
       final iter = StreamIterator<String>(lineStream);
 
@@ -262,16 +296,20 @@ class OpenAiClient {
 
         final line = iter.current.trim();
         if (line.isEmpty || line.startsWith(':')) continue;
-        if (!line.startsWith('data:')) continue;
-        final payload = line.substring(5).trim();
-        if (payload == '[DONE]') {
+        if (!line.startsWith('data:')) {
+          if (!sawSseData) nonSseBuf.writeln(line);
+          continue;
+        }
+        sawSseData = true;
+        final dataStr = line.substring(5).trim();
+        if (dataStr == '[DONE]') {
           completed = true;
           break;
         }
 
         Object? decoded;
         try {
-          decoded = jsonDecode(payload);
+          decoded = jsonDecode(dataStr);
         } catch (_) {
           continue;
         }
@@ -282,8 +320,28 @@ class OpenAiClient {
         if (first is! Map) continue;
         final reason = first['finish_reason'];
         if (reason is String && reason.isNotEmpty) completed = true;
-        final delta = first['delta'];
+        final delta = first['delta'] ?? first['message'];
         if (delta is! Map) continue;
+
+        final rawTools = delta['tool_calls'];
+        if (rawTools is List) {
+          for (var i = 0; i < rawTools.length; i++) {
+            final tc = rawTools[i];
+            if (tc is! Map) continue;
+            gotFirstChunk = true;
+            final idx = (tc['index'] as num?)?.toInt() ?? i;
+            final prev = toolAcc[idx] ?? (id: '', name: '', args: StringBuffer());
+            final nextId = (tc['id'] is String && (tc['id'] as String).isNotEmpty) ? tc['id'] as String : prev.id;
+            final fn = tc['function'];
+            final nextName = (fn is Map && fn['name'] is String && (fn['name'] as String).isNotEmpty)
+                ? fn['name'] as String
+                : prev.name;
+            if (fn is Map && fn['arguments'] is String) {
+              prev.args.write(fn['arguments'] as String);
+            }
+            toolAcc[idx] = (id: nextId, name: nextName, args: prev.args);
+          }
+        }
 
         final content = delta['content'] is String ? delta['content'] as String : '';
         final reasoning = delta['reasoning_content'] is String
@@ -295,6 +353,57 @@ class OpenAiClient {
         }
       }
       await iter.cancel();
+
+      // Fallback when an OpenAI-compatible gateway returns a non-SSE JSON body even with stream=true.
+      if (!sawSseData && nonSseBuf.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(nonSseBuf.toString());
+          if (decoded is Map && decoded['choices'] is List && (decoded['choices'] as List).isNotEmpty) {
+            final first = (decoded['choices'] as List).first;
+            final msg = first is Map ? first['message'] : null;
+            if (msg is Map) {
+              completed = true;
+              final content = msg['content'] is String ? msg['content'] as String : '';
+              final reasoning = msg['reasoning_content'] is String ? msg['reasoning_content'] as String : '';
+              if (content.isNotEmpty || reasoning.isNotEmpty) {
+                yield ChatDelta(content: content, reasoning: reasoning);
+              }
+              final rawTools = msg['tool_calls'];
+              if (rawTools is List) {
+                for (var i = 0; i < rawTools.length; i++) {
+                  final tc = rawTools[i];
+                  if (tc is! Map) continue;
+                  final fn = tc['function'];
+                  if (fn is! Map || fn['name'] is! String) continue;
+                  toolAcc[i] = (
+                    id: tc['id'] is String ? tc['id'] as String : 'call_$i',
+                    name: fn['name'] as String,
+                    args: StringBuffer(fn['arguments'] is String ? fn['arguments'] as String : '{}'),
+                  );
+                }
+              }
+            }
+          }
+        } catch (_) {}
+      }
+
+      if (toolAcc.isNotEmpty) {
+        final orderedKeys = toolAcc.keys.toList()..sort();
+        final specs = <ToolCallSpec>[
+          for (final k in orderedKeys)
+            if (toolAcc[k]!.name.isNotEmpty)
+              ToolCallSpec(
+                id: toolAcc[k]!.id.isNotEmpty ? toolAcc[k]!.id : 'call_$k',
+                name: toolAcc[k]!.name,
+                arguments: toolAcc[k]!.args.isEmpty ? '{}' : toolAcc[k]!.args.toString(),
+              ),
+        ];
+        if (specs.isNotEmpty) {
+          completed = true;
+          yield ChatDelta(toolCalls: specs);
+        }
+      }
+
       if (!completed) throw const AiException(AiErrorKind.invalidResponse, '回答流在完成前中断，请重试');
     } on AiException {
       rethrow;
@@ -380,13 +489,13 @@ class OpenAiClient {
     }
   }
 
-  /// Tests embedding connection with `"flDoc"` and returns `(dim, elapsedMs)`.
+  /// Tests embedding connection with `"Flstudy"` and returns `(dim, elapsedMs)`.
   Future<({int dim, int elapsedMs})> testEmbedding({
     required String baseUrl,
     required String apiKey,
     required String model,
   }) async {
-    final res = await embed(baseUrl: baseUrl, apiKey: apiKey, model: model, inputs: const ['flDoc']);
+    final res = await embed(baseUrl: baseUrl, apiKey: apiKey, model: model, inputs: const ['Flstudy']);
     return (dim: res.dim, elapsedMs: res.elapsedMs);
   }
 

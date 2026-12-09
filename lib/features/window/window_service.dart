@@ -34,7 +34,7 @@ class WindowService {
     _window = WindowManager.instance.getCurrent();
     final w = _window;
     if (w == null) return;
-    w.title = 'flDoc';
+    w.title = 'Flstudy';
     w.titleBarStyle = TitleBarStyle.hidden;
     w.minimumSize = const Size(360, 400).toNative();
     _restoreBounds(w);
@@ -157,7 +157,7 @@ class WindowService {
       if (icon == null) return;
       final img = tray.ImageAsset.fromAsset('assets/icons/tray.png');
       if (img != null) icon.icon = img;
-      icon.setTooltip('flDoc');
+      icon.setTooltip('Flstudy');
 
       final menu = tray.Menu.create()!;
       final show = tray.MenuItem.createWithLabelAndType('显示主窗口', tray.MenuItemType.normal)!;
@@ -205,7 +205,7 @@ class WindowService {
   // ---- launch at startup ----
 
   static void setupLaunchAtStartup() {
-    launchAtStartup.setup(appName: 'flDoc', appPath: Platform.resolvedExecutable);
+    launchAtStartup.setup(appName: 'Flstudy', appPath: Platform.resolvedExecutable);
   }
 
   static Future<void> setLaunchAtStartup(bool enabled) async {

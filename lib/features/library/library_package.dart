@@ -169,7 +169,7 @@ class LibraryPackage {
       }
       final descriptor = files.remove(_descriptor);
       if (descriptor == null || descriptor.uncompressedSize > 16 * 1024) {
-        throw FormatException('请选择 flDoc 导出的资料包');
+        throw FormatException('请选择 Flstudy 导出的资料包');
       }
       final metadata = jsonDecode(
         utf8.decode(descriptor.getStream().toUint8List()),

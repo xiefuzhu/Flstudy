@@ -806,7 +806,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
     AppCommand(
       id: 'app.quit',
       category: '应用',
-      title: '退出 flDoc',
+      title: '退出 Flstudy',
       keywords: ['quit', 'exit'],
       run: (ctx, ref) {
         ref.read(paletteProvider.notifier).close();
@@ -1427,11 +1427,11 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
     AppCommand(
       id: 'help.about',
       category: '帮助',
-      title: '关于 flDoc',
+      title: '关于 Flstudy',
       keywords: ['about', 'version'],
       run: (ctx, ref) {
         ref.read(paletteProvider.notifier).pushSubmode(const FormSubmode(
-              title: '关于 flDoc',
+              title: '关于 Flstudy',
               kind: FormModeKind.about,
             ));
       },

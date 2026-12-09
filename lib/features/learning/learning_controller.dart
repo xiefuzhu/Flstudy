@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
@@ -308,12 +307,6 @@ class LearningController extends Notifier<LearningState> {
     return plan;
   }
 
-  /// 加载内置 168 天测试样例路线（UI 明示为样例）。
-  Future<PlanVersion> loadSamplePlan({int? startDayKey}) async {
-    final md = await rootBundle.loadString('assets/learning/sample_plan.md');
-    return importAndSelectPlan(md, startDayKey: startDayKey, expectedDays: kPlanTotalDays);
-  }
-
   List<PlanSelection> routeInstances(String versionId) => _repo.routeInstances(versionId);
   bool hasLegacyProgress(String versionId) => _repo.hasLegacyProgress(versionId);
   bool routeHasProgress(String versionId) => _repo.routeHasProgress(versionId);
@@ -569,8 +562,8 @@ class LearningController extends Notifier<LearningState> {
     if (p == null || d == null) return '请先导入学习路线，再开启今日任务。';
     return switch (kind) {
       AssistantKind.catchup => '当前计划 Day ${p.plannedDay}，实际 Day ${p.actualDay ?? p.plannedDay}，'
-          '落后 ${p.behindDays} 天，剩余推迟 ${p.postponesRemaining} 次。建议优先完成当前任务的核心编码与验收；'
-          '绑定同步服务后可调用云端 AI 给出更具体的追赶拆分。',
+          '落后 ${p.behindDays} 天，当前连续推迟 ${p.consecutivePostpones}/$kMaxPostponeDays 天（余 ${p.postponesRemaining} 次）。建议优先完成当前任务的核心编码与验收；'
+          '也可在右侧学习 Agent 对话中直接调整路线或生成补充闪卡。',
       AssistantKind.hint => '当前任务「${d.title}」最小提示：先拆出最小数据结构与输入输出，围绕验收条件「${d.acceptance}」写出第一版可运行代码。',
       AssistantKind.explain => '当前任务重点围绕「${d.title}」（${d.phase}）。先完成资料阅读与闪卡抽背，再独立编码并提交代码审查。绑定同步服务后支持在线问答。',
     };

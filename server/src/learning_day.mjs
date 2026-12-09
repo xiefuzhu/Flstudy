@@ -58,6 +58,13 @@ export function computeProgress({ totalDays, startDayKey, todayKey, postponeDayK
   }
   const elapsed = learningDaysBetween(startDayKey, todayKey) + 1 - pausedDays;
   const postpones = [...new Set(postponeDayKeys)].filter((k) => k >= startDayKey && k <= todayKey).sort((a, b) => a - b);
+  const postponeSet = new Set(postpones);
+  let consecutivePostpones = postponeSet.has(todayKey) ? 1 : 0;
+  let cursor = addLearningDays(todayKey, -1);
+  while (postponeSet.has(cursor)) {
+    consecutivePostpones++;
+    cursor = addLearningDays(cursor, -1);
+  }
   const planned = Math.max(0, Math.min(totalDays, elapsed - postpones.length));
   let actual = null;
   for (let d = 1; d <= planned; d++) {
@@ -72,8 +79,9 @@ export function computeProgress({ totalDays, startDayKey, todayKey, postponeDayK
     actualDay: elapsed <= 0 ? null : actual,
     behindDays: actual == null ? 0 : planned - actual,
     postponesUsed: postpones.length,
-    postponesRemaining: Math.max(0, MAX_POSTPONE_DAYS - postpones.length),
-    postponedToday: postpones.includes(todayKey),
+    consecutivePostpones,
+    postponesRemaining: Math.max(0, MAX_POSTPONE_DAYS - consecutivePostpones),
+    postponedToday: postponeSet.has(todayKey),
     paused,
     pausedDays,
   };

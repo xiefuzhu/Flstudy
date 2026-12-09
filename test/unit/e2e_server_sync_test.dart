@@ -141,7 +141,7 @@ void main() {
     addTearDown(harness.stop);
 
     final fixedNow = DateTime.utc(2026, 12, 18, 1, 0); // 上海 2026-12-18 09:00
-    final sampleMd = File(p.join(Directory.current.path, 'assets', 'learning', 'sample_plan.md')).readAsStringSync();
+    final sampleMd = File(p.join(Directory.current.path, 'test', 'fixtures', 'sample_plan.md')).readAsStringSync();
     final oldDueAtMs = fixedNow.add(const Duration(days: 3)).millisecondsSinceEpoch;
     final backupJson = jsonEncode({
       'format': 'mc00flash-backup',

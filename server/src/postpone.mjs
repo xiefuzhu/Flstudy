@@ -1,7 +1,7 @@
 // 推迟操作以服务端时间为准，按实例校验额度与学习日唯一性；V1 记录保留原账号级作用域。
 import { getRecord, writeRecord } from './db.mjs';
 import { carryDailyBatch, uncarryDailyBatch } from './daily_cards.mjs';
-import { learningDayKey, MAX_POSTPONE_DAYS } from './learning_day.mjs';
+import { addLearningDays, learningDayKey, MAX_POSTPONE_DAYS } from './learning_day.mjs';
 
 const serverCopy = (entity, id, cur) => ({
   entity,
@@ -15,7 +15,7 @@ const serverCopy = (entity, id, cur) => ({
  * 处理 postpone 记录的写入或撤销。返回同步结果对象。
  * - 只能推迟当前学习日；已过去的学习日不能补点，也不能预先推迟。
  * - 同一学习日多台设备推迟只记一次（同一记录 ID 去重）。
- * - 累计超出额度时拒绝，客户端以服务端结果为准。
+ * - 连续推迟达到上限（连续 3 天）时拒绝，中间按日历中断一天即重置连续额度。
  * - 撤销只在该学习日换日前有效。
  */
 export async function applyPostpone(client, { accountId, deviceId, op, now }) {
@@ -49,14 +49,27 @@ export async function applyPostpone(client, { accountId, deviceId, op, now }) {
   if (instanceId && (!instance || instance.deleted || !start || start > dayKey)) {
     return { status: 'rejected', message: '推迟所属路线不存在或尚未开始', records: [serverCopy('postpone', id, cur)] };
   }
-  const used = await client.query(
-    `SELECT COUNT(*)::int AS n FROM records WHERE account_id=$1 AND entity='postpone' AND NOT deleted
-       AND record_id <> $2 AND (data->>'instance_id') IS NOT DISTINCT FROM $3::text
-       AND ($4::text IS NULL OR substring(record_id FROM 4 FOR 8) >= $4::text)`,
-    [accountId, id, instanceId, start == null ? null : String(start)],
-  );
-  if (used.rows[0].n >= MAX_POSTPONE_DAYS) {
-    return { status: 'rejected', message: '推迟额度已用完（最多 3 天）', records: [serverCopy('postpone', id, cur)] };
+  const prevKeys = [];
+  for (let i = 1; i <= MAX_POSTPONE_DAYS; i++) {
+    const k = addLearningDays(dayKey, -i);
+    if (start == null || k >= start) prevKeys.push(k);
+  }
+  let streakBefore = 0;
+  if (prevKeys.length === MAX_POSTPONE_DAYS) {
+    const used = await client.query(
+      `SELECT substring(record_id FROM 4 FOR 8)::int AS dk FROM records WHERE account_id=$1 AND entity='postpone' AND NOT deleted
+         AND record_id <> $2 AND (data->>'instance_id') IS NOT DISTINCT FROM $3::text
+         AND substring(record_id FROM 4 FOR 8)::int = ANY($4::int[])`,
+      [accountId, id, instanceId, prevKeys],
+    );
+    const hit = new Set(used.rows.map((r) => r.dk));
+    for (const k of prevKeys) {
+      if (hit.has(k)) streakBefore++;
+      else break;
+    }
+  }
+  if (streakBefore >= MAX_POSTPONE_DAYS) {
+    return { status: 'rejected', message: '连续推迟额度已用完（最多连续 3 天）', records: [serverCopy('postpone', id, cur)] };
   }
   const w = await writeRecord(client, {
     accountId,

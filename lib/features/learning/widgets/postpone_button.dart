@@ -46,7 +46,7 @@ class PostponeButton extends StatelessWidget {
 
     final check = progress.checkPostpone();
     return Tooltip(
-      message: check.allowed ? '整条路线顺延 1 天，今天不生成新卡（最多 3 天）' : (check.reason ?? '当前不可推迟'),
+      message: check.allowed ? '整条路线顺延 1 天，今天不生成新卡（最多连续 3 天）' : (check.reason ?? '当前不可推迟'),
       child: Button(
         style: ButtonStyle(
           padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 5)),

@@ -8,7 +8,7 @@ import 'package:flstudy/features/learning/postpone_rules.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
-final samplePlan = File('assets/learning/sample_plan.md').readAsStringSync();
+final samplePlan = File('test/fixtures/sample_plan.md').readAsStringSync();
 
 /// 上海时间 → UTC 时刻。
 DateTime sh(int y, int m, int d, [int h = 0, int min = 0, int s = 0]) =>
@@ -56,8 +56,9 @@ void main() {
     });
 
     test('版本标识按内容生成且稳定', () {
-      final a = parsePlanMarkdown(samplePlan);
-      final b = parsePlanMarkdown(samplePlan.replaceAll('\n', '\r\n'));
+      final lf = samplePlan.replaceAll('\r\n', '\n');
+      final a = parsePlanMarkdown(lf);
+      final b = parsePlanMarkdown(lf.replaceAll('\n', '\r\n'));
       expect(a.id, b.id);
       expect(a.dayAt(5)!.taskId, b.dayAt(5)!.taskId);
       expect(parsePlanMarkdown('$samplePlan\n<!-- x -->').id, isNot(a.id));
@@ -154,11 +155,25 @@ void main() {
       expect(after.checkPostpone().allowed, isFalse); // 今天已推迟
     });
 
-    test('累计 3 天后第 4 次被拒绝；未来日期不计入', () {
-      final p3 = prog(today: 20, pp: [5, 9, 12, 25]);
-      expect(p3.postponesUsed, 3);
-      expect(p3.checkPostpone().allowed, isFalse);
-      expect(p3.checkPostpone().reason, '推迟额度已用完');
+    test('非连续推迟不耗尽额度；连续 3 天后第 4 天拒绝，中断 1 天后恢复；未来日期不计入', () {
+      final nonConsec = prog(today: 20, pp: [5, 9, 12, 25]);
+      expect(nonConsec.postponesUsed, 3);
+      expect(nonConsec.consecutivePostpones, 0);
+      expect(nonConsec.postponesRemaining, 3);
+      expect(nonConsec.checkPostpone().allowed, isTrue);
+
+      final consec3 = prog(today: 20, pp: [17, 18, 19, 25]);
+      expect(consec3.postponesUsed, 3);
+      expect(consec3.consecutivePostpones, 3);
+      expect(consec3.postponesRemaining, 0);
+      expect(consec3.checkPostpone().allowed, isFalse);
+      expect(consec3.checkPostpone().reason, '连续推迟已达 3 天上限');
+
+      final resetNextDay = prog(today: 21, pp: [17, 18, 19]);
+      expect(resetNextDay.postponesUsed, 3);
+      expect(resetNextDay.consecutivePostpones, 0);
+      expect(resetNextDay.postponesRemaining, 3);
+      expect(resetNextDay.checkPostpone().allowed, isTrue);
     });
 
     test('撤销只在当天有效', () {

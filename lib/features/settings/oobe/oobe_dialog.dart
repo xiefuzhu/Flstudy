@@ -33,7 +33,7 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
   bool get _windows => widget.platform == TargetPlatform.windows;
 
   static const _stepTitles = [
-    '欢迎使用 flDoc',
+    '欢迎使用 Flstudy',
     '配置文档库目录',
     '配置对话模型（可选）',
     '配置嵌入模型（可选）',
@@ -146,8 +146,8 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
       children: [
         Text(
           _windows
-              ? 'flDoc 是专为写代码场景打造的 Windows 悬浮离线文档阅读器。把在线教程交给 AI Agent 抓取到本地后，随时置顶查阅、极速检索与提问。'
-              : 'flDoc 在本地管理 Markdown 文档库。打开一篇文档阅读，也可以在整个库里搜索代码和正文。',
+              ? 'Flstudy 是集今日任务、闪卡抽背、离线知识库与学习 Agent 于一体的学习工作台。支持随时置顶查阅、检索资料与管理学习路线。'
+              : 'Flstudy 在本地管理学习路线、闪卡与 Markdown 文档库，支持离线检索与学习问答。',
           style: TextStyle(fontSize: 13.5, height: 1.6, color: theme.resources.textFillColorPrimary),
         ),
         const SizedBox(height: 18),
@@ -166,7 +166,7 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Text(
-          'flDoc 会自动扫描并监听以下根目录中的文档库（默认 ${AppPaths.defaultLibraryRoot}）：',
+          'Flstudy 会自动扫描并监听以下根目录中的文档库（默认 ${AppPaths.defaultLibraryRoot}）：',
           style: TextStyle(fontSize: 13, color: theme.resources.textFillColorSecondary),
         ),
         const SizedBox(height: 12),
@@ -271,7 +271,7 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
         const SizedBox(height: 10),
         Card(
           child: Text(
-            '字号预览：flDoc 让写代码时的文档查阅更专注、更高效。',
+            '字号预览：Flstudy 让深度学习与代码查阅更专注、更高效。',
             style: TextStyle(fontSize: s.fontSize, height: 1.6),
           ),
         ),

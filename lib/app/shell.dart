@@ -25,7 +25,6 @@ import '../features/settings/oobe/oobe_dialog.dart';
 import '../features/settings/settings_controller.dart';
 import '../features/settings/ui/settings_page.dart';
 import '../features/sidebar/sidebar.dart';
-import '../features/sync/sync_controller.dart';
 import 'android_shell.dart';
 import 'learning_navigation.dart';
 import 'platform_shells.dart';
@@ -153,8 +152,6 @@ class _AppShellState extends ConsumerState<AppShell> {
       };
     }
 
-    final inKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
-
     final Widget body;
     if (android) {
       body = AndroidShell(
@@ -170,8 +167,7 @@ class _AppShellState extends ConsumerState<AppShell> {
       body = Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const RepaintBoundary(child: _DesktopNavRail()),
-          if (inKnowledge) const RepaintBoundary(child: AppSidebar()),
+          const RepaintBoundary(child: AppSidebar()),
           Expanded(
             child: RepaintBoundary(
               child: ColoredBox(
@@ -305,6 +301,18 @@ class _TitleBar extends ConsumerWidget {
       child: Row(
         children: [
           const SizedBox(width: 6),
+          if (!settings.sidebarVisible && settings.sidebarCollapsedMode != 'iconBar')
+            Tooltip(
+              message: '展开侧边栏 (Ctrl+B)',
+              child: IconButton(
+                icon: Icon(
+                  FluentIcons.global_nav_button,
+                  size: 13,
+                  color: theme.resources.textFillColorSecondary,
+                ),
+                onPressed: () => ref.read(settingsProvider.notifier).set('sidebar.visible', true),
+              ),
+            ),
           // Always-on-top pin button (FR-WIN-02)
           Tooltip(
             message: settings.alwaysOnTop ? '取消置顶' : '窗口置顶',
@@ -436,148 +444,6 @@ class _WindowCaptionBtnState extends State<_WindowCaptionBtn> {
             child: Icon(widget.icon, size: 10, color: fg),
           ),
         ),
-      ),
-    );
-  }
-}
-
-/// Windows Fluent 左侧工作台导航栏：五栏功能入口 + 底部设置入口（带同步/冲突状态角标）。
-class _DesktopNavRail extends ConsumerWidget {
-  const _DesktopNavRail();
-
-  @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final lnav = ref.watch(learningNavProvider);
-    final lnavCtl = ref.read(learningNavProvider.notifier);
-    final nav = ref.watch(navigationProvider);
-    final syncStatus = ref.watch(syncStatusProvider);
-    final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    final bg = dark ? const Color(0xFF1F2024) : const Color(0xFFF3F4F6);
-    final border = dark ? const Color(0x22FFFFFF) : const Color(0x1A000000);
-
-    return Container(
-      key: const ValueKey('desktop-nav-rail'),
-      width: 132,
-      padding: const EdgeInsets.fromLTRB(8, 12, 8, 10),
-      decoration: BoxDecoration(
-        color: bg,
-        border: Border(right: BorderSide(color: border)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          for (final t in LearningTab.values)
-            Padding(
-              padding: const EdgeInsets.only(bottom: 3),
-              child: _NavRailItem(
-                icon: t.icon,
-                label: t.label,
-                selected: !lnav.settingsOpen && lnav.tab == t,
-                accent: accent,
-                onTap: () {
-                  lnavCtl.selectTab(t);
-                  if (t == LearningTab.knowledge && nav.view == AppView.settings) {
-                    ref.read(navigationProvider.notifier).goHome(push: false);
-                  }
-                },
-              ),
-            ),
-          const Spacer(),
-          if (syncStatus.isBound)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
-              child: Row(
-                children: [
-                  Container(
-                    width: 7,
-                    height: 7,
-                    decoration: BoxDecoration(
-                      shape: BoxShape.circle,
-                      color: switch (syncStatus.connection) {
-                        SyncConnectionState.connected => const Color(0xFF16A34A),
-                        SyncConnectionState.syncing || SyncConnectionState.connecting => const Color(0xFF2563EB),
-                        SyncConnectionState.revoked || SyncConnectionState.error => const Color(0xFFDC2626),
-                        _ => const Color(0xFF9CA3AF),
-                      },
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      syncStatus.conflictCount > 0
-                          ? '冲突 ${syncStatus.conflictCount}'
-                          : (syncStatus.accountName ?? syncStatus.connection.label),
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 11.5, color: theme.resources.textFillColorSecondary),
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          _NavRailItem(
-            key: const ValueKey('desktop-rail-settings-btn'),
-            icon: FluentIcons.settings,
-            label: '设置',
-            selected: lnav.settingsOpen,
-            accent: accent,
-            onTap: () => lnavCtl.openSettings(),
-          ),
-        ],
-      ),
-    );
-  }
-}
-
-class _NavRailItem extends StatelessWidget {
-  const _NavRailItem({
-    super.key,
-    required this.icon,
-    required this.label,
-    required this.selected,
-    required this.accent,
-    required this.onTap,
-  });
-
-  final IconData icon;
-  final String label;
-  final bool selected;
-  final Color accent;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = FluentTheme.of(context);
-    return Button(
-      style: ButtonStyle(
-        padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 9)),
-        backgroundColor: WidgetStateProperty.resolveWith((states) {
-          if (selected) return accent.withValues(alpha: 0.14);
-          if (states.contains(WidgetState.hovered)) return accent.withValues(alpha: 0.07);
-          return Colors.transparent;
-        }),
-        shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(7))),
-      ),
-      onPressed: onTap,
-      child: Row(
-        children: [
-          Icon(icon, size: 15, color: selected ? accent : theme.resources.textFillColorPrimary),
-          const SizedBox(width: 9),
-          Expanded(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-                color: selected ? accent : theme.resources.textFillColorPrimary,
-              ),
-            ),
-          ),
-        ],
       ),
     );
   }

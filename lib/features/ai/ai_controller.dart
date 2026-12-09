@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,6 +15,7 @@ import '../search/rg/rg_service.dart';
 import '../search/symbols/symbol_index.dart';
 import '../settings/credential_store.dart';
 import '../settings/settings_controller.dart';
+import 'agent_tools.dart';
 import 'client/openai_client.dart';
 import 'history/chat_history.dart';
 import 'index/embed_indexer.dart';
@@ -31,6 +33,11 @@ class AiPanelState {
     this.streamingContent = '',
     this.streamingReasoning = '',
     this.streamingCitations = const [],
+    this.streamingToolEvents = const [],
+    this.messageToolEvents = const {},
+    this.pendingActions = const [],
+    this.draftInput,
+    this.draftNonce = 0,
     this.vectorNotice,
     this.error,
     this.errorKind,
@@ -46,6 +53,11 @@ class AiPanelState {
   final String streamingContent;
   final String streamingReasoning;
   final List<ChatCitation> streamingCitations;
+  final List<AgentToolEvent> streamingToolEvents;
+  final Map<String, List<AgentToolEvent>> messageToolEvents;
+  final List<PendingAgentAction> pendingActions;
+  final String? draftInput;
+  final int draftNonce;
   final String? vectorNotice;
   final String? error;
   final AiErrorKind? errorKind;
@@ -62,6 +74,11 @@ class AiPanelState {
     String? streamingContent,
     String? streamingReasoning,
     List<ChatCitation>? streamingCitations,
+    List<AgentToolEvent>? streamingToolEvents,
+    Map<String, List<AgentToolEvent>>? messageToolEvents,
+    List<PendingAgentAction>? pendingActions,
+    String? draftInput,
+    int? draftNonce,
     String? vectorNotice,
     bool clearVectorNotice = false,
     String? error,
@@ -80,6 +97,11 @@ class AiPanelState {
         streamingContent: streamingContent ?? this.streamingContent,
         streamingReasoning: streamingReasoning ?? this.streamingReasoning,
         streamingCitations: streamingCitations ?? this.streamingCitations,
+        streamingToolEvents: streamingToolEvents ?? this.streamingToolEvents,
+        messageToolEvents: messageToolEvents ?? this.messageToolEvents,
+        pendingActions: pendingActions ?? this.pendingActions,
+        draftInput: draftInput ?? this.draftInput,
+        draftNonce: draftNonce ?? this.draftNonce,
         vectorNotice: clearVectorNotice ? null : (vectorNotice ?? this.vectorNotice),
         error: clearError ? null : (error ?? this.error),
         errorKind: clearError ? null : (errorKind ?? this.errorKind),
@@ -161,6 +183,44 @@ class AiController extends Notifier<AiPanelState> {
     state = state.copyWith(visible: v);
   }
 
+  /// Opens the AI panel and pre-fills the composer input box.
+  void openWithDraft(String draft) {
+    ref.read(uiStateProvider).aiPanelVisible = true;
+    state = state.copyWith(
+      visible: true,
+      draftInput: draft,
+      draftNonce: state.draftNonce + 1,
+    );
+  }
+
+  void confirmPendingAction(String actionId) {
+    final idx = state.pendingActions.indexWhere((a) => a.id == actionId);
+    if (idx < 0) return;
+    final target = state.pendingActions[idx];
+    if (target.status != PendingActionStatus.pending) return;
+    final nextList = List<PendingAgentAction>.of(state.pendingActions);
+    try {
+      final msg = target.execute(ref);
+      nextList[idx] = target.copyWith(status: PendingActionStatus.executed, resultMessage: msg);
+      state = state.copyWith(pendingActions: nextList);
+      ref.read(noticeProvider.notifier).show(msg);
+    } catch (e) {
+      nextList[idx] = target.copyWith(status: PendingActionStatus.failed, resultMessage: '执行失败：$e');
+      state = state.copyWith(pendingActions: nextList);
+      ref.read(noticeProvider.notifier).show('执行失败：$e', isError: true);
+    }
+  }
+
+  void cancelPendingAction(String actionId) {
+    final idx = state.pendingActions.indexWhere((a) => a.id == actionId);
+    if (idx < 0) return;
+    final target = state.pendingActions[idx];
+    if (target.status != PendingActionStatus.pending) return;
+    final nextList = List<PendingAgentAction>.of(state.pendingActions);
+    nextList[idx] = target.copyWith(status: PendingActionStatus.cancelled, resultMessage: '已取消执行');
+    state = state.copyWith(pendingActions: nextList);
+  }
+
   void setScope(SearchScope scope) => state = state.copyWith(scope: scope);
 
   void newChat({DocLocation? focusPage}) {
@@ -171,6 +231,7 @@ class AiController extends Notifier<AiPanelState> {
       streamingContent: '',
       streamingReasoning: '',
       streamingCitations: const [],
+      streamingToolEvents: const [],
       clearVectorNotice: true,
       clearError: true,
       focusPage: focusPage,
@@ -190,6 +251,7 @@ class AiController extends Notifier<AiPanelState> {
       streamingContent: '',
       streamingReasoning: '',
       streamingCitations: const [],
+      streamingToolEvents: const [],
       clearVectorNotice: true,
       clearError: true,
       clearFocusPage: true,
@@ -201,12 +263,18 @@ class AiController extends Notifier<AiPanelState> {
     final sess = state.session;
     if (sess != null) {
       ref.read(chatHistoryRepoProvider).deleteSession(sess.id);
+      state = state.copyWith(
+        pendingActions: [for (final a in state.pendingActions) if (a.sessionId != sess.id) a],
+      );
     }
     newChat();
   }
 
   void deleteSessionById(String sessionId) {
     ref.read(chatHistoryRepoProvider).deleteSession(sessionId);
+    state = state.copyWith(
+      pendingActions: [for (final a in state.pendingActions) if (a.sessionId != sessionId) a],
+    );
     if (state.session?.id == sessionId) {
       newChat();
     }
@@ -228,21 +296,29 @@ class AiController extends Notifier<AiPanelState> {
     final sess = state.session;
     final content = state.streamingContent.trim();
     final reasoning = state.streamingReasoning.trim();
+    final stableId = newLibraryActivityId();
+    final events = List<AgentToolEvent>.of(state.streamingToolEvents);
     state = state.copyWith(
-      messages: sess != null && (content.isNotEmpty || reasoning.isNotEmpty)
-          ? [...state.messages, ChatMessageModel(
-              sessionId: sess.id,
-              role: 'assistant',
-              content: '$content\n\n*（已停止生成）*',
-              reasoning: reasoning,
-              citations: state.streamingCitations,
-              createdAt: DateTime.now().millisecondsSinceEpoch,
-            )]
+      messages: sess != null && (content.isNotEmpty || reasoning.isNotEmpty || events.isNotEmpty)
+          ? [
+              ...state.messages,
+              ChatMessageModel(
+                stableId: stableId,
+                sessionId: sess.id,
+                role: 'assistant',
+                content: content.isEmpty ? '*（已停止生成）*' : '$content\n\n*（已停止生成）*',
+                reasoning: reasoning,
+                citations: state.streamingCitations,
+                createdAt: DateTime.now().millisecondsSinceEpoch,
+              ),
+            ]
           : state.messages,
+      messageToolEvents: events.isEmpty ? state.messageToolEvents : {...state.messageToolEvents, stableId: events},
       streaming: false,
       streamingContent: '',
       streamingReasoning: '',
       streamingCitations: const [],
+      streamingToolEvents: const [],
     );
   }
 
@@ -290,7 +366,7 @@ class AiController extends Notifier<AiPanelState> {
     );
   }
 
-  /// Sends a RAG question in the AI panel (or from `ai.ask` / `ai.askAboutPage`).
+  /// Sends a question or instruction to the Flstudy Learning Agent (RAG + tool calling).
   Future<void> ask(String question, {DocLocation? focusPage, List<RetrievedChunk>? preRetrieved}) async {
     final q = question.trim();
     if (q.isEmpty) return;
@@ -355,6 +431,7 @@ class AiController extends Notifier<AiPanelState> {
       streamingContent: '',
       streamingReasoning: '',
       streamingCitations: const [],
+      streamingToolEvents: const [],
       clearError: true,
       clearVectorNotice: true,
       lastQuestion: q,
@@ -362,41 +439,40 @@ class AiController extends Notifier<AiPanelState> {
     );
 
     try {
-      // 1. Multi-turn standalone query rewrite (last 3 turns, temperature 0).
-      var retrievalQuery = q;
-      if (preRetrieved == null && priorMessages.isNotEmpty) {
-        final recent = priorMessages.length > 6 ? priorMessages.sublist(priorMessages.length - 6) : priorMessages;
-        try {
-          final historyText = recent.map((m) => '${m.role == 'user' ? '用户' : '助手'}：${m.content}').join('\n');
-          final rewritten = await _client.chatComplete(
-            baseUrl: s.chatBaseUrl,
-            apiKey: chatKey,
-            model: s.chatModel,
-            messages: [
-              {
-                'role': 'system',
-                'content': '根据对话历史把用户的最新追问改写为一个独立、完整的检索问题。只输出改写后的问题本身，不要解释。',
-              },
-              {'role': 'user', 'content': '历史：\n$historyText\n\n最新问题：$q'},
-            ],
-            temperature: 0.0,
-            maxTokens: 160,
-            timeout: const Duration(seconds: 15),
-          );
-          if (rewritten.trim().isNotEmpty) retrievalQuery = rewritten.trim();
-        } catch (e) {
-          Log.warn('multi-turn rewrite skipped: $e');
-        }
-      }
-
-      if (!_isActive(cancel)) return;
-
-      // 2. Hybrid retrieval (unless pre-retrieved chunks were handed over from AI search).
-      List<RetrievedChunk> retrieved;
+      // 1. Optional multi-turn standalone query rewrite & hybrid retrieval when libraries exist.
+      List<RetrievedChunk> retrieved = const [];
       String? vectorNotice;
       if (preRetrieved != null) {
         retrieved = preRetrieved;
-      } else {
+      } else if (libs.isNotEmpty) {
+        var retrievalQuery = q;
+        if (priorMessages.isNotEmpty) {
+          final recent = priorMessages.length > 6 ? priorMessages.sublist(priorMessages.length - 6) : priorMessages;
+          try {
+            final historyText = recent.map((m) => '${m.role == 'user' ? '用户' : '助手'}：${m.content}').join('\n');
+            final rewritten = await _client.chatComplete(
+              baseUrl: s.chatBaseUrl,
+              apiKey: chatKey,
+              model: s.chatModel,
+              messages: [
+                {
+                  'role': 'system',
+                  'content': '根据对话历史把用户的最新追问改写为一个独立、完整的检索问题。只输出改写后的问题本身，不要解释。',
+                },
+                {'role': 'user', 'content': '历史：\n$historyText\n\n最新问题：$q'},
+              ],
+              temperature: 0.0,
+              maxTokens: 160,
+              timeout: const Duration(seconds: 15),
+            );
+            if (rewritten.trim().isNotEmpty) retrievalQuery = rewritten.trim();
+          } catch (e) {
+            Log.warn('multi-turn rewrite skipped: $e');
+          }
+        }
+
+        if (!_isActive(cancel)) return;
+
         final retriever = HybridRetriever(
           rgService: ref.read(rgServiceProvider),
           symbolIndex: ref.read(symbolIndexProvider),
@@ -429,7 +505,7 @@ class AiController extends Notifier<AiPanelState> {
 
       if (!_isActive(cancel)) return;
 
-      // 3. Assemble numbered context [1]..[n] respecting contextWindow tier (274k / 500k).
+      // 2. Assemble numbered context [1]..[n] respecting contextWindow tier.
       final is500k = s.chatContextWindow == 500000;
       final citations = <ChatCitation>[];
       final ctxBuf = StringBuffer();
@@ -470,18 +546,32 @@ class AiController extends Notifier<AiPanelState> {
         vectorNotice: vectorNotice,
       );
 
-      // 4. Build system + bounded prior history messages + current user question.
-      final systemPrompt = '''你是 flDoc 文档助手。只依据下面提供的文档片段回答用户问题，使用简体中文。
-规则：
-1. 每个事实陈述后用 [编号] 标注出处，编号对应片段编号；可以标多个，如 [1][3]。
-2. 片段不足以回答时，明确说明「文档中未找到相关内容」，并给出可能相关的片段编号；不要编造 API 或参数。
-3. 代码示例优先使用片段中的原始代码，使用围栏代码块并标注语言。
-4. 回答简洁，先给结论再给步骤。
+      // 3. Build Learning Agent system prompt + workspace snapshot + RAG context.
+      final workspaceSnapshot = LearningAgentToolkit.buildWorkspaceSnapshot(ref);
+      final systemPrompt = '''你是 Flstudy 学习工作台内置的学习 Agent，使用简体中文。你兼具文档知识库问答与学习管理能力：
+1. 【学习工作台工具】：
+   - 可调用只读工具（`get_learning_overview`、`get_route_details`、`list_flashcards`）查看今日任务、路线详情与已有闪卡。
+   - 轻写操作（`create_deck`、`add_flashcards`、`set_todo_done`）会直接执行生效。制作闪卡时正面应是具体问题，背面是清晰要点或自查步骤。
+   - 重写操作（`import_learning_route`、`revise_active_route`、`adjust_route_schedule`）会先校验语法与规则，校验通过后在聊天区生成「待确认卡片」；若返回 `validation_error`，请立即根据 `errors` 修正后重新调用；返回 `pending_user_confirmation` 后，提醒用户点击下方卡片的「确认执行」。
+2. 【Flstudy 学习路线 Markdown 严格语法】（生成或修订路线时必须完全遵守）：
+   - 第一行必须是 `# 路线标题`
+   - 阶段标题使用 `## 阶段名称`
+   - 学习日必须从 `### Day 1 · 当天核心任务标题` 起严格连续递增（Day 1, Day 2, ...）
+   - 每个 Day 下可选写 `任务标识：B0-01`（字母数字横线点号）、`里程碑：...`、`面试：...`、`算法：...`
+   - 每个 Day 必须包含至少一行任务描述正文（注意：描述正文严禁以 `- ` 或 `* ` 开头，如需分点请用 `1. 2.`）
+   - 每个 Day 必须包含 `验收：明确的验收标准`
+   - 每个 Day 必须包含至少一条 Todo，格式严格为 `- Todo标题 | 分钟数(1-600整数) | 类别`（类别仅限：`资料`、`闪卡`、`编码`、`算法`、`验收`、`其他`）
+3. 【知识库引用规则】：
+   - 当回答本地知识库文档相关事实且下方提供了文档片段时，在事实后用 `[编号]` 标注出处（如 `[1]`），不要编造未在文档中出现的项目私有 API。
+   - 当用户询问通用学科知识、制定/导入/调整学习计划或制作闪卡时，直接结合专业知识与工具协助完成，简洁清晰，先给结论再给步骤。
 
-文档片段：
-${ctxBuf.isEmpty ? '（未检索到相关文档片段）' : ctxBuf.toString()}''';
+当前工作台实时快照：
+$workspaceSnapshot
 
-      final apiMessages = <Map<String, String>>[
+检索到的本地知识库文档片段：
+${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()}''';
+
+      final apiMessages = <Map<String, dynamic>>[
         {'role': 'system', 'content': systemPrompt},
       ];
       final maxHistoryMsgs = is500k ? 32 : 16;
@@ -499,36 +589,112 @@ ${ctxBuf.isEmpty ? '（未检索到相关文档片段）' : ctxBuf.toString()}''
       }
       apiMessages.add({'role': 'user', 'content': q});
 
-      // 5. Stream SSE completion.
-      final contentBuf = StringBuffer();
-      final reasoningBuf = StringBuffer();
-      await for (final delta in _client.streamChat(
-        baseUrl: s.chatBaseUrl,
-        apiKey: chatKey,
-        model: s.chatModel,
-        messages: apiMessages,
-        temperature: s.chatTemperature,
-        maxTokens: s.chatMaxTokens,
-        reasoningEffort: s.chatReasoningEffort,
-        cancelToken: cancel,
-      )) {
+      // 4. Multi-turn Agent tool-calling loop (up to 6 rounds).
+      final finalContentBuf = StringBuffer();
+      final totalReasoningBuf = StringBuffer();
+      final turnEvents = <AgentToolEvent>[];
+      var toolsEnabled = true;
+
+      for (var round = 0; round < 6; round++) {
+        final roundContentBuf = StringBuffer();
+        final roundToolCalls = <ToolCallSpec>[];
+
+        try {
+          await for (final delta in _client.streamChat(
+            baseUrl: s.chatBaseUrl,
+            apiKey: chatKey,
+            model: s.chatModel,
+            messages: apiMessages,
+            tools: toolsEnabled ? LearningAgentToolkit.toolDefinitions : null,
+            temperature: s.chatTemperature,
+            maxTokens: s.chatMaxTokens,
+            reasoningEffort: s.chatReasoningEffort,
+            cancelToken: cancel,
+          )) {
+            if (!_isActive(cancel)) return;
+            if (delta.content.isNotEmpty) {
+              roundContentBuf.write(delta.content);
+            }
+            if (delta.reasoning.isNotEmpty) {
+              totalReasoningBuf.write(delta.reasoning);
+            }
+            if (delta.toolCalls.isNotEmpty) {
+              roundToolCalls.addAll(delta.toolCalls);
+            }
+            state = state.copyWith(
+              streamingContent: roundContentBuf.toString(),
+              streamingReasoning: totalReasoningBuf.toString(),
+            );
+          }
+        } on AiException catch (e) {
+          // Graceful fallback if the configured model/gateway does not support `tools`.
+          if (round == 0 && toolsEnabled && e.statusCode == 400 && roundContentBuf.isEmpty && roundToolCalls.isEmpty) {
+            Log.warn('model rejected tools payload, retrying without tools: ${e.message}');
+            toolsEnabled = false;
+            round--;
+            continue;
+          }
+          rethrow;
+        }
+
         if (!_isActive(cancel)) return;
-        if (delta.content.isNotEmpty) contentBuf.write(delta.content);
-        if (delta.reasoning.isNotEmpty) reasoningBuf.write(delta.reasoning);
-        state = state.copyWith(
-          streamingContent: contentBuf.toString(),
-          streamingReasoning: reasoningBuf.toString(),
-        );
+
+        if (roundToolCalls.isEmpty) {
+          finalContentBuf.write(roundContentBuf.toString());
+          break;
+        }
+
+        // Model invoked tools: append assistant tool_calls message + execute each tool.
+        apiMessages.add({
+          'role': 'assistant',
+          'content': roundContentBuf.isEmpty ? null : roundContentBuf.toString(),
+          'tool_calls': [for (final tc in roundToolCalls) tc.toOpenAiJson()],
+        });
+
+        for (final tc in roundToolCalls) {
+          if (!_isActive(cancel)) return;
+          final res = LearningAgentToolkit.execute(
+            ref: ref,
+            sessionId: session.id,
+            call: tc,
+          );
+          if (res.event != null) {
+            turnEvents.add(res.event!);
+          }
+          if (res.pendingAction != null) {
+            state = state.copyWith(
+              pendingActions: [...state.pendingActions, res.pendingAction!],
+            );
+          }
+          state = state.copyWith(
+            streamingToolEvents: List<AgentToolEvent>.of(turnEvents),
+            streamingContent: roundContentBuf.isEmpty ? '已执行 ${tc.name}，正在整理结果…' : roundContentBuf.toString(),
+          );
+          apiMessages.add({
+            'role': 'tool',
+            'tool_call_id': tc.id,
+            'content': jsonEncode(res.payload),
+          });
+        }
+
+        // If last allowed round still called tools, synthesize summary.
+        if (round == 5) {
+          finalContentBuf.write(roundContentBuf.toString());
+        }
       }
 
       if (!_isActive(cancel)) return;
-      final content = contentBuf.toString().trim();
-      final reasoning = reasoningBuf.toString().trim();
+      var content = finalContentBuf.toString().trim();
+      final reasoning = totalReasoningBuf.toString().trim();
+      if (content.isEmpty && turnEvents.isNotEmpty) {
+        content = turnEvents.map((e) => '- ${e.summary}').join('\n');
+      }
       if (content.isEmpty && reasoning.isEmpty) {
         throw const AiException(AiErrorKind.invalidResponse, '模型未返回回答');
       }
+      final assistantStableId = newLibraryActivityId();
       final assistantMsg = ChatMessageModel(
-        stableId: newLibraryActivityId(),
+        stableId: assistantStableId,
         sessionId: session.id,
         role: 'assistant',
         content: content,
@@ -542,10 +708,14 @@ ${ctxBuf.isEmpty ? '（未检索到相关文档片段）' : ctxBuf.toString()}''
       }
       state = state.copyWith(
         messages: [...state.messages, assistantMsg],
+        messageToolEvents: turnEvents.isEmpty
+            ? state.messageToolEvents
+            : {...state.messageToolEvents, assistantStableId: List<AgentToolEvent>.of(turnEvents)},
         streaming: false,
         streamingContent: '',
         streamingReasoning: '',
         streamingCitations: const [],
+        streamingToolEvents: const [],
       );
     } on AiException catch (e) {
       if (!_isActive(cancel)) return;
@@ -555,7 +725,7 @@ ${ctxBuf.isEmpty ? '（未检索到相关文档片段）' : ctxBuf.toString()}''
         state = state.copyWith(streaming: false, error: e.message, errorKind: e.kind);
       }
     } catch (e, st) {
-      Log.error('RAG ask failed', e, st);
+      Log.error('Agent ask failed', e, st);
       if (_isActive(cancel)) {
         state = state.copyWith(
           streaming: false,
@@ -571,7 +741,6 @@ ${ctxBuf.isEmpty ? '（未检索到相关文档片段）' : ctxBuf.toString()}''
   Future<void> retryLast() async {
     final q = state.lastQuestion;
     if (q == null || q.isEmpty) return;
-    // Remove trailing user message if it has no assistant reply yet.
     if (state.messages.isNotEmpty && state.messages.last.role == 'user') {
       state = state.copyWith(messages: state.messages.sublist(0, state.messages.length - 1), clearError: true);
     }

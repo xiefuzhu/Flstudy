@@ -14,12 +14,13 @@ import '../../reader/render/block_renderer.dart';
 import '../../search/models.dart';
 import '../../settings/settings_controller.dart';
 import '../../settings/settings_model.dart';
+import '../agent_tools.dart';
 import '../ai_controller.dart';
 import '../client/openai_client.dart';
 import '../history/chat_history.dart';
 import 'ai_config_guard.dart';
 
-/// Right-hand collapsible, resizable RAG AI chat panel (FR-AI-03, FR-AI-04, doc 06 §5.3).
+/// Right-hand collapsible, resizable Learning Agent & RAG AI chat panel.
 class AiPanel extends ConsumerStatefulWidget {
   const AiPanel({super.key, required this.onOpenHistory, this.embedded = false});
 
@@ -37,12 +38,26 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   late double _width;
   bool _inputFocused = false;
   bool _refreshingModels = false;
+  int _lastHandledDraftNonce = 0;
 
   @override
   void initState() {
     super.initState();
     _width = ref.read(uiStateProvider).aiPanelWidth.clamp(280.0, 640.0);
     _inputFocus.addListener(_onFocusChange);
+    final initState = ref.read(aiControllerProvider);
+    if (initState.draftNonce > 0 && initState.draftInput != null) {
+      _lastHandledDraftNonce = initState.draftNonce;
+      _applyDraft(initState.draftInput!);
+    }
+  }
+
+  void _applyDraft(String text) {
+    _inputCtrl.text = text;
+    _inputCtrl.selection = TextSelection.collapsed(offset: text.length);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _inputFocus.requestFocus();
+    });
   }
 
   void _onFocusChange() {
@@ -111,6 +126,11 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final ai = ref.watch(aiControllerProvider);
     if (!ai.visible) return const SizedBox.shrink();
 
+    if (ai.draftNonce != _lastHandledDraftNonce && ai.draftInput != null) {
+      _lastHandledDraftNonce = ai.draftNonce;
+      _applyDraft(ai.draftInput!);
+    }
+
     final ctl = ref.read(aiControllerProvider.notifier);
     final settings = ref.watch(settingsProvider);
     final settingsCtl = ref.read(settingsProvider.notifier);
@@ -120,9 +140,10 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final bgColor = dark ? const Color(0xFF1C1C1C) : const Color(0xFFF9F9F9);
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
 
-    ref.listen(aiControllerProvider.select((s) => s.streamingContent.length + s.messages.length), (_, _) {
-      _scrollToBottom();
-    });
+    ref.listen(
+      aiControllerProvider.select((s) => s.streamingContent.length + s.messages.length + s.pendingActions.length),
+      (_, _) => _scrollToBottom(),
+    );
 
     final style = ReaderStyle(
       theme: theme,
@@ -132,162 +153,183 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       maxWidth: null,
     );
 
+    final sessionActions = [
+      for (final a in ai.pendingActions)
+        if (ai.session != null && a.sessionId == ai.session!.id) a,
+    ];
+
     final panel = Container(
-          width: widget.embedded ? double.infinity : _width,
-          decoration: BoxDecoration(
-            color: bgColor,
-            border: Border(left: BorderSide(color: borderColor)),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Header
-              Container(
-                padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
-                decoration: BoxDecoration(border: Border(bottom: BorderSide(color: borderColor))),
-                child: Row(
-                  children: [
-                    Icon(FluentIcons.chat, size: 15, color: accent),
-                    const SizedBox(width: 8),
-                    Expanded(
+      width: widget.embedded ? double.infinity : _width,
+      decoration: BoxDecoration(
+        color: bgColor,
+        border: Border(left: BorderSide(color: borderColor)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // Header
+          Container(
+            padding: const EdgeInsets.fromLTRB(12, 8, 6, 8),
+            decoration: BoxDecoration(border: Border(bottom: BorderSide(color: borderColor))),
+            child: Row(
+              children: [
+                Icon(FluentIcons.chat, size: 15, color: accent),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    ai.session?.title ?? '聊天',
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                // Scope toggle chip
+                Tooltip(
+                  message: '切换检索范围',
+                  child: GestureDetector(
+                    onTap: () => ctl.setScope(
+                      ai.scope == SearchScope.currentLibrary ? SearchScope.allLibraries : SearchScope.currentLibrary,
+                    ),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: accent.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
                       child: Text(
-                        ai.session?.title ?? '聊天',
-                        style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                        overflow: TextOverflow.ellipsis,
+                        ai.scope == SearchScope.currentLibrary ? '当前库' : '全部库',
+                        style: TextStyle(fontSize: 11, color: accent, fontWeight: FontWeight.w600),
                       ),
                     ),
-                    // Scope toggle chip
-                    Tooltip(
-                      message: '切换检索范围',
-                      child: GestureDetector(
-                        onTap: () => ctl.setScope(
-                          ai.scope == SearchScope.currentLibrary ? SearchScope.allLibraries : SearchScope.currentLibrary,
+                  ),
+                ),
+                Tooltip(
+                  message: '新建对话',
+                  child: IconButton(
+                    icon: const Icon(FluentIcons.add, size: 13),
+                    onPressed: () => ctl.newChat(),
+                  ),
+                ),
+                Tooltip(
+                  message: '历史对话',
+                  child: IconButton(
+                    icon: const Icon(FluentIcons.history, size: 13),
+                    onPressed: widget.onOpenHistory,
+                  ),
+                ),
+                Tooltip(
+                  message: '收起聊天',
+                  child: IconButton(
+                    icon: const Icon(FluentIcons.chrome_close, size: 11),
+                    onPressed: () => ctl.setVisible(false),
+                  ),
+                ),
+              ],
+            ),
+          ),
+
+          if (ai.vectorNotice != null)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+              color: Colors.orange.withValues(alpha: 0.12),
+              child: Row(
+                children: [
+                  Icon(FluentIcons.info, size: 13, color: Colors.orange),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(ai.vectorNotice!, style: const TextStyle(fontSize: 11.5)),
+                  ),
+                  HyperlinkButton(
+                    onPressed: _openAiSettings,
+                    child: const Text('配置嵌入模型', style: TextStyle(fontSize: 11.5)),
+                  ),
+                ],
+              ),
+            ),
+
+          // Message list + Pending confirmation cards
+          Expanded(
+            child: ai.messages.isEmpty && !ai.streaming && sessionActions.isEmpty
+                ? _EmptyChat(
+                    focusPage: ai.focusPage,
+                    onQuickDraft: _applyDraft,
+                  )
+                : ListView(
+                    controller: _scrollCtrl,
+                    padding: const EdgeInsets.all(12),
+                    children: [
+                      for (final m in ai.messages)
+                        _MessageBubble(
+                          message: m,
+                          toolEvents: m.stableId == null
+                              ? const []
+                              : (ai.messageToolEvents[m.stableId!] ?? const []),
+                          style: style,
+                          onCitationTap: _jumpCitation,
                         ),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(4),
+                      if (ai.streaming)
+                        _MessageBubble(
+                          message: ChatMessageModel(
+                            sessionId: ai.session?.id ?? '',
+                            role: 'assistant',
+                            content: ai.streamingContent.isEmpty ? '正在思考并处理…' : ai.streamingContent,
+                            reasoning: ai.streamingReasoning,
+                            citations: ai.streamingCitations,
+                            createdAt: 0,
                           ),
-                          child: Text(
-                            ai.scope == SearchScope.currentLibrary ? '当前库' : '全部库',
-                            style: TextStyle(fontSize: 11, color: accent, fontWeight: FontWeight.w600),
-                          ),
+                          toolEvents: ai.streamingToolEvents,
+                          style: style,
+                          streaming: true,
+                          onCitationTap: _jumpCitation,
                         ),
+                      for (final act in sessionActions)
+                        _PendingActionCard(
+                          action: act,
+                          accent: accent,
+                          dark: dark,
+                          borderColor: borderColor,
+                          onConfirm: () => ctl.confirmPendingAction(act.id),
+                          onCancel: () => ctl.cancelPendingAction(act.id),
+                        ),
+                    ],
+                  ),
+          ),
+
+          // Error banner
+          if (ai.error != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+              child: InfoBar(
+                title: const Text('请求失败'),
+                content: Text(ai.error!),
+                severity: InfoBarSeverity.error,
+                action: Wrap(
+                  spacing: 6,
+                  children: [
+                    Button(onPressed: ctl.retryLast, child: const Text('重试')),
+                    if (ai.errorKind == AiErrorKind.unauthorized)
+                      FilledButton(
+                        onPressed: _openAiSettings,
+                        child: const Text('打开对话模型配置'),
                       ),
-                    ),
-                    Tooltip(
-                      message: '新建对话',
-                      child: IconButton(
-                        icon: const Icon(FluentIcons.add, size: 13),
-                        onPressed: () => ctl.newChat(),
-                      ),
-                    ),
-                    Tooltip(
-                      message: '历史对话',
-                      child: IconButton(
-                        icon: const Icon(FluentIcons.history, size: 13),
-                        onPressed: widget.onOpenHistory,
-                      ),
-                    ),
-                    Tooltip(
-                      message: '收起聊天',
-                      child: IconButton(
-                        icon: const Icon(FluentIcons.chrome_close, size: 11),
-                        onPressed: () => ctl.setVisible(false),
-                      ),
-                    ),
                   ],
                 ),
               ),
+            ),
 
-              if (ai.vectorNotice != null)
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                  color: Colors.orange.withValues(alpha: 0.12),
-                  child: Row(
-                    children: [
-                      Icon(FluentIcons.info, size: 13, color: Colors.orange),
-                      const SizedBox(width: 6),
-                      Expanded(
-                        child: Text(ai.vectorNotice!, style: const TextStyle(fontSize: 11.5)),
-                      ),
-                      HyperlinkButton(
-                        onPressed: _openAiSettings,
-                        child: const Text('配置嵌入模型', style: TextStyle(fontSize: 11.5)),
-                      ),
-                    ],
-                  ),
-                ),
-
-              // Message list
-              Expanded(
-                child: ai.messages.isEmpty && !ai.streaming
-                    ? _EmptyChat(focusPage: ai.focusPage)
-                    : ListView(
-                        controller: _scrollCtrl,
-                        padding: const EdgeInsets.all(12),
-                        children: [
-                          for (final m in ai.messages)
-                            _MessageBubble(
-                              message: m,
-                              style: style,
-                              onCitationTap: _jumpCitation,
-                            ),
-                          if (ai.streaming)
-                            _MessageBubble(
-                              message: ChatMessageModel(
-                                sessionId: ai.session?.id ?? '',
-                                role: 'assistant',
-                                content: ai.streamingContent.isEmpty ? '正在检索并思考…' : ai.streamingContent,
-                                reasoning: ai.streamingReasoning,
-                                citations: ai.streamingCitations,
-                                createdAt: 0,
-                              ),
-                              style: style,
-                              streaming: true,
-                              onCitationTap: _jumpCitation,
-                            ),
-                        ],
-                      ),
-              ),
-
-              // Error banner
-              if (ai.error != null)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                  child: InfoBar(
-                    title: const Text('请求失败'),
-                    content: Text(ai.error!),
-                    severity: InfoBarSeverity.error,
-                    action: Wrap(
-                      spacing: 6,
-                      children: [
-                        Button(onPressed: ctl.retryLast, child: const Text('重试')),
-                        if (ai.errorKind == AiErrorKind.unauthorized)
-                          FilledButton(
-                            onPressed: _openAiSettings,
-                            child: const Text('打开对话模型配置'),
-                          ),
-                      ],
-                    ),
-                  ),
-                ),
-
-              // Copilot-style composer card (input + model / reasoning / context controls)
-              _buildComposerCard(
-                context: context,
-                ai: ai,
-                ctl: ctl,
-                settings: settings,
-                settingsCtl: settingsCtl,
-                theme: theme,
-                dark: dark,
-                accent: accent,
-                borderColor: borderColor,
-              ),
-            ],
+          // Copilot-style composer card (input + model / reasoning / context controls)
+          _buildComposerCard(
+            context: context,
+            ai: ai,
+            ctl: ctl,
+            settings: settings,
+            settingsCtl: settingsCtl,
+            theme: theme,
+            dark: dark,
+            accent: accent,
+            borderColor: borderColor,
           ),
+        ],
+      ),
     );
     if (widget.embedded) return panel;
     return Row(
@@ -368,7 +410,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
               child: TextBox(
                 controller: _inputCtrl,
                 focusNode: _inputFocus,
-                placeholder: '向文档提问… (Enter 发送，Shift+Enter 换行)',
+                placeholder: '提问、制闪卡或调整学习路线… (Enter 发送，Shift+Enter 换行)',
                 maxLines: 6,
                 minLines: 2,
                 padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
@@ -502,6 +544,104 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   }
 }
 
+class _PendingActionCard extends StatelessWidget {
+  const _PendingActionCard({
+    required this.action,
+    required this.accent,
+    required this.dark,
+    required this.borderColor,
+    required this.onConfirm,
+    required this.onCancel,
+  });
+
+  final PendingAgentAction action;
+  final Color accent;
+  final bool dark;
+  final Color borderColor;
+  final VoidCallback onConfirm;
+  final VoidCallback onCancel;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+    final isPending = action.status == PendingActionStatus.pending;
+    final statusColor = switch (action.status) {
+      PendingActionStatus.pending => accent,
+      PendingActionStatus.executed => const Color(0xFF16A34A),
+      PendingActionStatus.cancelled => theme.resources.textFillColorSecondary,
+      PendingActionStatus.failed => const Color(0xFFDC2626),
+    };
+    final statusIcon = switch (action.status) {
+      PendingActionStatus.pending => FluentIcons.shield_alert,
+      PendingActionStatus.executed => FluentIcons.completed_solid,
+      PendingActionStatus.cancelled => FluentIcons.cancel,
+      PendingActionStatus.failed => FluentIcons.error_badge,
+    };
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 14),
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: dark ? const Color(0xFF23262E) : const Color(0xFFF3F7FF),
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: isPending ? accent.withValues(alpha: 0.6) : borderColor),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Icon(statusIcon, size: 15, color: statusColor),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  action.title,
+                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            action.description,
+            style: TextStyle(fontSize: 12, height: 1.45, color: theme.resources.textFillColorSecondary),
+          ),
+          if (action.previewMarkdown != null && action.previewMarkdown!.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Expander(
+              header: const Text('预览路线 Markdown', style: TextStyle(fontSize: 12)),
+              content: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 200),
+                child: SingleChildScrollView(
+                  child: SelectableText(
+                    action.previewMarkdown!,
+                    style: const TextStyle(fontSize: 11.5, fontFamily: 'Consolas', height: 1.4),
+                  ),
+                ),
+              ),
+            ),
+          ],
+          const SizedBox(height: 10),
+          if (isPending)
+            Row(
+              mainAxisAlignment: MainAxisAlignment.end,
+              children: [
+                Button(onPressed: onCancel, child: const Text('取消', style: TextStyle(fontSize: 12))),
+                const SizedBox(width: 8),
+                FilledButton(onPressed: onConfirm, child: const Text('确认执行', style: TextStyle(fontSize: 12))),
+              ],
+            )
+          else
+            Text(
+              action.resultMessage ?? '',
+              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: statusColor),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 class _ComposerPill extends StatefulWidget {
   const _ComposerPill({
     required this.tooltip,
@@ -580,10 +720,12 @@ class _MessageBubble extends StatelessWidget {
     required this.message,
     required this.style,
     required this.onCitationTap,
+    this.toolEvents = const [],
     this.streaming = false,
   });
 
   final ChatMessageModel message;
+  final List<AgentToolEvent> toolEvents;
   final ReaderStyle style;
   final void Function(ChatCitation) onCitationTap;
   final bool streaming;
@@ -677,6 +819,58 @@ class _MessageBubble extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
+          if (toolEvents.isNotEmpty) ...[
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: [
+                for (final ev in toolEvents)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: ev.isError
+                          ? const Color(0xFFDC2626).withValues(alpha: 0.12)
+                          : (ev.isWrite
+                              ? const Color(0xFF16A34A).withValues(alpha: 0.14)
+                              : s.inlineCodeBg),
+                      borderRadius: BorderRadius.circular(5),
+                      border: Border.all(
+                        color: ev.isError
+                            ? const Color(0xFFDC2626).withValues(alpha: 0.4)
+                            : (ev.isWrite ? const Color(0xFF16A34A).withValues(alpha: 0.4) : s.border),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          ev.isError
+                              ? FluentIcons.warning
+                              : (ev.isWrite ? FluentIcons.check_mark : FluentIcons.processing),
+                          size: 11,
+                          color: ev.isError
+                              ? const Color(0xFFDC2626)
+                              : (ev.isWrite ? const Color(0xFF16A34A) : s.muted),
+                        ),
+                        const SizedBox(width: 5),
+                        Flexible(
+                          child: Text(
+                            ev.summary,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: ev.isError
+                                  ? const Color(0xFFDC2626)
+                                  : (ev.isWrite ? (s.dark ? const Color(0xFF86EFAC) : const Color(0xFF166534)) : s.muted),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 8),
+          ],
           if (message.reasoning.isNotEmpty) ...[
             Expander(
               header: Row(
@@ -753,8 +947,9 @@ class _MessageBubble extends StatelessWidget {
 }
 
 class _EmptyChat extends StatelessWidget {
-  const _EmptyChat({this.focusPage});
+  const _EmptyChat({this.focusPage, this.onQuickDraft});
   final DocLocation? focusPage;
+  final void Function(String)? onQuickDraft;
 
   @override
   Widget build(BuildContext context) {
@@ -775,12 +970,40 @@ class _EmptyChat extends StatelessWidget {
                 color: theme.resources.textFillColorPrimary.withValues(alpha: 0.85),
               ),
             ),
+            const SizedBox(height: 8),
+            Text(
+              '支持知识库问答、自动制闪卡、生成或调整学习路线',
+              textAlign: TextAlign.center,
+              style: TextStyle(fontSize: 12, color: theme.resources.textFillColorSecondary),
+            ),
             if (focusPage != null) ...[
-              const SizedBox(height: 8),
+              const SizedBox(height: 6),
               Text(
                 '当前页：${focusPage!.page}',
                 textAlign: TextAlign.center,
                 style: TextStyle(fontSize: 12, color: theme.resources.textFillColorSecondary),
+              ),
+            ],
+            if (onQuickDraft != null) ...[
+              const SizedBox(height: 14),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                alignment: WrapAlignment.center,
+                children: [
+                  for (final item in const [
+                    ('生成学习路线', '请帮我生成并导入一条学习路线：'),
+                    ('按今日内容制闪卡', '请根据我今天的学习任务帮我制作 3 张自测闪卡并加入卡组'),
+                    ('查看进度与建议', '请查看我当前的学习进度、推迟状态与今日待办，并给出下一步建议'),
+                  ])
+                    Button(
+                      style: const ButtonStyle(
+                        padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 9, vertical: 5)),
+                      ),
+                      onPressed: () => onQuickDraft!(item.$2),
+                      child: Text(item.$1, style: const TextStyle(fontSize: 11.5)),
+                    ),
+                ],
               ),
             ],
           ],
