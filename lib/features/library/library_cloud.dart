@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
+import '../settings/settings_controller.dart';
 import '../sync/account_scope.dart';
 import '../sync/sync_client.dart';
 import 'library_activity_sync.dart';
@@ -99,6 +100,28 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
           lastSuccess: previous.lastSuccess,
           hasShareInvites: previous.hasShareInvites,
         );
+        // 同步前自动按文档库 ID 绑定用户指定的本机根目录下的所有文档库
+        final userRoots = ref.read(settingsProvider).libraryRoots;
+        if (userRoots.isNotEmpty && current()) {
+          final scanned = await LibraryScanner.scanAsync(
+            userRoots,
+            excludedDirs: store.hiddenRoots.toSet(),
+            eagerPageMetas: false,
+          );
+          for (final lib in scanned.libraries) {
+            if (!current()) return;
+            try {
+              await store.bindLibraryById(
+                libraryId: lib.id,
+                libraryDir: lib.dir,
+                name: lib.name,
+                isCurrent: current,
+              );
+            } catch (_) {
+              // 单个目录路径不合法时跳过，不阻塞其余文档库同步
+            }
+          }
+        }
         var lastProgress = 0;
         await store.sync(
           serverUrl: url,
@@ -246,7 +269,8 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
     final scan = await LibraryScanner.scanAsync([root], eagerPageMetas: false);
     for (final lib in scan.libraries) {
       if (!current()) return;
-      await store.manage(
+      await store.bindLibraryById(
+        libraryId: lib.id,
         libraryDir: lib.dir,
         name: lib.name,
         isCurrent: current,

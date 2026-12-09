@@ -599,4 +599,69 @@ void main() {
     await sync(device);
     expect(read(device, 'a.md'), 'text');
   });
+
+  test('按文档库 ID 绑定外部文件夹：双端同 ID 双向同步、不重复挂载且双端同改触发冲突保护', () async {
+    expect(LibrarySyncStore.canonicalSyncId('android-roadmap-v4'), 'android-roadmap-v4');
+    final zhId1 = LibrarySyncStore.canonicalSyncId('Android 配套教程');
+    final zhId2 = LibrarySyncStore.canonicalSyncId('Android 配套教程');
+    expect(zhId1, zhId2);
+    expect(zhId1, startsWith('lib-'));
+
+    // 注意：两个设备的账号空间都在 temp/spaces/<dev> 下，外部目录在 temp/external_<dev> 下
+    final dirA = Directory(p.join(temp.path, 'spaces', 'devA'))..createSync(recursive: true);
+    final dirB = Directory(p.join(temp.path, 'spaces', 'devB'))..createSync(recursive: true);
+    final spaceA = LibrarySyncStore(directory: dirA.path);
+    final spaceB = LibrarySyncStore(directory: dirB.path);
+    final extA = p.join(temp.path, 'external_A', 'android-roadmap-v4');
+    final extB = p.join(temp.path, 'external_B', 'android-roadmap-v4');
+
+    write(extA, '00.md', '# 总纲 v1');
+    write(extA, '.git/config', 'ignored git metadata');
+    write(extB, '00.md', '# 总纲 v1');
+
+    // 1. 设备 A 绑定外部目录并推送到云端（v1）
+    final idA = await spaceA.bindLibraryById(
+      libraryId: 'android-roadmap-v4',
+      libraryDir: extA,
+      name: 'Android 路线',
+    );
+    expect(idA, 'android-roadmap-v4');
+    await sync(spaceA);
+    expect(cloud.manifests['android-roadmap-v4']?['version'], 1);
+
+    // 2. 设备 B 绑定同 ID 外部目录（初始内容相同），首次同步应自动对齐到 v1，无冲突且不额外挂载重复库
+    final idB = await spaceB.bindLibraryById(
+      libraryId: 'android-roadmap-v4',
+      libraryDir: extB,
+      name: 'Android 路线',
+    );
+    expect(idB, 'android-roadmap-v4');
+    await sync(spaceB);
+    expect(spaceB.conflicts, isEmpty);
+    expect(spaceB.roots, isEmpty);
+    expect(spaceB.items.single.version, 1);
+
+    // 3. 设备 A 在外部文件夹新增教程并修改 00.md，推送到云端（v2）
+    write(extA, '00.md', '# 总纲 v2');
+    write(extA, 'tutorials/w01.md', '# W01 教程');
+    await sync(spaceA);
+    expect(cloud.manifests['android-roadmap-v4']?['version'], 2);
+
+    // 4. 设备 B 同步后，外部文件夹 extB 自动落盘收到新版 00.md 和 tutorials/w01.md
+    await sync(spaceB);
+    expect(spaceB.conflicts, isEmpty);
+    expect(File(p.join(extB, '00.md')).readAsStringSync(), '# 总纲 v2');
+    expect(File(p.join(extB, 'tutorials', 'w01.md')).readAsStringSync(), '# W01 教程');
+
+    // 5. 双端同时修改 00.md：A 先推送到 v3，B 同步应检测到冲突并保留本地修改不静默覆盖
+    write(extA, '00.md', '# A 端新版');
+    write(extB, '00.md', '# B 端本地改动');
+    await sync(spaceA);
+    expect(cloud.manifests['android-roadmap-v4']?['version'], 3);
+
+    await sync(spaceB);
+    expect(spaceB.conflicts, hasLength(1));
+    expect(spaceB.conflicts.single.libraryId, 'android-roadmap-v4');
+    expect(File(p.join(extB, '00.md')).readAsStringSync(), '# B 端本地改动');
+  });
 }

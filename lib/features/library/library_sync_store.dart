@@ -29,9 +29,29 @@ class LibrarySyncStore {
   final String _directory;
   final String? accountId;
   static const _private = 'library_sync';
+  static const _ignoredExternalNames = {
+    '.git',
+    '.hg',
+    '.svn',
+    '.ds_store',
+    'thumbs.db',
+    'desktop.ini',
+  };
   static final _tails = <String, Future<void>>{};
   static final _random = Random.secure();
   static final _id = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$');
+
+  /// 将文档库自身 ID（如 manifest.json 的 `id` 或目录名）映射为服务端合法且跨端一致的同步 ID。
+  static String canonicalSyncId(String rawId) {
+    final trimmed = rawId.trim();
+    if (trimmed.isNotEmpty &&
+        !_invalidText.hasMatch(trimmed) &&
+        _id.hasMatch(trimmed)) {
+      return trimmed;
+    }
+    final digest = sha256.convert(utf8.encode(trimmed.isEmpty ? 'library' : trimmed)).toString();
+    return 'lib-${digest.substring(0, 16)}';
+  }
   static final _sha = RegExp(r'^[0-9a-f]{64}$');
   static final _invalidText = RegExp(
     r'[\x00-\x1f\x7f-\x9f\uD800-\uDFFF]',
@@ -43,18 +63,19 @@ class LibrarySyncStore {
     caseSensitive: false,
   );
 
-  /// 云端下载且已完整发布的扫描根；冲突旁本不自动加入索引。
+  /// 云端下载且已完整发布的扫描根；已绑定本机外部文件夹的库直接由外部文件夹展示，不重复挂载。
   List<String> get roots => [
     for (final row in _rows(_load()))
-      if (row['published'] case final String relative)
-        if (_dir(_target(relative))) p.dirname(_display(relative)),
+      if (row['external'] == null)
+        if (row['published'] case final String relative)
+          if (_dir(_target(relative))) p.dirname(_display(relative)),
   ];
 
   /// 被下载版本替换或已在云端回收的原纳管目录。扫描时应排除；文件仍保留。
   List<String> get hiddenRoots => [
     for (final row in _rows(_load()))
       if (row['managed'] case final String relative)
-        if (row['published'] != null || row['deleted'] == true)
+        if (row['published'] != null || row['deleted'] == true || row['external'] != null)
           _display(relative),
   ];
 
@@ -66,7 +87,7 @@ class LibrarySyncStore {
   List<({String libraryId, String libraryName, String fileId, String path})> documents({String? directory}) => [
     for (final row in _rows(_load()))
       if (row['deleted'] != true && row['conflict'] == null && _number(row['version']) > 0 &&
-          (directory == null || (_root(row) != null && p.equals(p.normalize(directory), _display(_root(row)!)))))
+          (directory == null || (_resolvedDir(row) != null && p.equals(p.normalize(directory), _resolvedDir(row)!))))
         for (final file in _files(row))
           if (const {'.md', '.markdown', '.mdown', '.mdx'}.contains(p.extension(file.path).toLowerCase()))
             (libraryId: row['id'] as String, libraryName: row['name'] as String, fileId: file.id, path: file.path),
@@ -75,9 +96,9 @@ class LibrarySyncStore {
   ({String libraryId, String fileId})? documentAt(String absolutePath) {
     final normalized = p.normalize(absolutePath);
     for (final row in _rows(_load())) {
-      final root = _root(row);
-      if (root == null || !p.isWithin(_display(root), normalized)) continue;
-      final relative = p.split(p.relative(normalized, from: _display(root))).join('/');
+      final rootDir = _resolvedDir(row);
+      if (rootDir == null || !p.isWithin(rootDir, normalized)) continue;
+      final relative = p.split(p.relative(normalized, from: rootDir)).join('/');
       for (final file in _files(row)) {
         if (file.path == relative) return (libraryId: row['id'] as String, fileId: file.id);
       }
@@ -88,24 +109,27 @@ class LibrarySyncStore {
   String? documentPath(String libraryId, String fileId) {
     final row = _libraries(_load())[libraryId] as _Json?;
     if (row == null) return null;
-    final root = _root(row);
-    if (root == null) return null;
+    final rootDir = _resolvedDir(row);
+    if (rootDir == null) return null;
     for (final file in _files(row)) {
-      if (file.id == fileId && _file(_target('$root/${file.path}'))) return _display('$root/${file.path}');
+      final full = p.joinAll([rootDir, ...file.path.split('/')]);
+      if (file.id == fileId && FileSystemEntity.typeSync(full, followLinks: false) == FileSystemEntityType.file) {
+        return full;
+      }
     }
     return null;
   }
 
   LibrarySyncItem _item(_Json row) {
     final cloud = _cloudState(row);
-    final root = _root(row);
+    final localDir = _resolvedDir(row);
     return (
       libraryId: row['id'] as String,
       name: cloud['name'] as String,
       version: _number(cloud['version']),
       deleted: cloud['deleted'] == true,
       expiresAt: _expiresAt(cloud),
-      localRoot: root != null && _dir(_target(root)) ? _display(root) : null,
+      localRoot: localDir != null && Directory(localDir).existsSync() ? localDir : null,
       hasConflict: row['conflict'] != null,
     );
   }
@@ -125,7 +149,7 @@ class LibrarySyncStore {
         (
           libraryId: row['id'] as String,
           name: row['name'] as String,
-          localRoot: _root(row) == null ? null : _display(_root(row)!),
+          localRoot: _resolvedDir(row),
           cloudRoot: conflict['root'] == null
               ? null
               : _display(conflict['root'] as String),
@@ -170,6 +194,92 @@ class LibrarySyncStore {
     _save(state, isCurrent);
   });
 
+  /// 按确定性文档库 ID 绑定同步目录（支持账号内目录或用户指定的任意本机外部文件夹）。
+  /// 只要两端文档库 ID 一致，即自动关联到同一云端知识库进行双向同步。
+  Future<String> bindLibraryById({
+    required String libraryId,
+    required String libraryDir,
+    required String name,
+    bool Function()? isCurrent,
+  }) async {
+    var resolvedId = canonicalSyncId(libraryId);
+    await _serial(() async {
+      _check(isCurrent);
+      final id = resolvedId;
+      _validateName(name);
+      final root = p.normalize(p.absolute(libraryDir));
+      if (FileSystemEntity.typeSync(root, followLinks: false) !=
+          FileSystemEntityType.directory) {
+        throw ArgumentError('文档库目录不存在或不是普通目录：$root');
+      }
+
+      final insideOwn = p.isWithin(_directory, root);
+      final accountsParent = p.normalize(p.dirname(_directory));
+      // 严禁跨账号绑定其他账号私有空间目录
+      if (!insideOwn &&
+          (p.equals(root, accountsParent) ||
+              p.equals(root, _directory) ||
+              p.isWithin(accountsParent, root) ||
+              p.isWithin(root, accountsParent))) {
+        throw ArgumentError('禁止绑定其他账号空间目录');
+      }
+
+      String? relativeInside;
+      if (insideOwn) {
+        relativeInside = p.split(p.relative(root, from: _directory)).join('/');
+        _validatePath(relativeInside);
+        if (relativeInside.split('/').first.toLowerCase() == _private) {
+          // 跳过云端发布缓存目录自身，避免把缓存目录重复当成独立来源绑定
+          return;
+        }
+      }
+
+      final state = _load();
+      // 若该路径已被旧的随机 ID 纳管，保持原映射不重复新建
+      for (final other in _rows(state)) {
+        final otherId = other['id'] as String;
+        if (otherId == id) continue;
+        final otherDir = _resolvedDir(other);
+        if (otherDir != null && p.equals(otherDir, root)) {
+          resolvedId = otherId;
+          return;
+        }
+      }
+
+      final existing = _libraries(state)[id] as _Json?;
+      if (existing != null) {
+        var changed = false;
+        if (insideOwn) {
+          if (existing['managed'] != relativeInside) {
+            existing['managed'] = relativeInside;
+            changed = true;
+          }
+        } else {
+          if (existing['external'] != root) {
+            existing['external'] = root;
+            changed = true;
+          }
+        }
+        if (existing['name'] != name && _number(existing['version']) == 0) {
+          existing['name'] = name;
+          changed = true;
+        }
+        if (changed) _save(state, isCurrent);
+        return;
+      }
+
+      _libraries(state)[id] = <String, dynamic>{
+        'id': id,
+        'name': name,
+        if (insideOwn) 'managed': relativeInside else 'external': root,
+        'version': 0,
+        'files': <dynamic>[],
+      };
+      _save(state, isCurrent);
+    });
+    return resolvedId;
+  }
+
   Future<void> sync({
     required String serverUrl,
     required String token,
@@ -197,7 +307,7 @@ class LibrarySyncStore {
             row['conflict'] != null) {
           continue;
         }
-        final scanned = await _scan(_root(row), isCurrent);
+        final scanned = await _scanRow(row, isCurrent);
         final files = _files(row);
         if (scanned != null &&
             (files.every((f) => scanned.containsKey(f.path)) ||
@@ -211,9 +321,12 @@ class LibrarySyncStore {
           libraryId: row['id'] as String,
           name: row['name'] as String,
         );
-        final latest = await _scan(_root(row), isCurrent);
+        final latest = await _scanRow(row, isCurrent);
         if (latest != null && _upserts(files, latest).isNotEmpty) continue;
         row['published'] = repaired;
+        if (row['external'] case final String extDir) {
+          await _applyPublishedToExternal(repaired, extDir, files, isCurrent);
+        }
         _save(state, isCurrent);
       }
     } catch (_) {
@@ -424,6 +537,11 @@ class LibrarySyncStore {
         if (fork != null) await checkRemoteVersion();
         _check(isCurrent);
         _adoptCloud(row, cloud, cloudRoot);
+        if (cloudRoot != null) {
+          if (row['external'] case final String extDir) {
+            await _applyPublishedToExternal(cloudRoot, extDir, _files(cloud), isCurrent);
+          }
+        }
         if (fork != null) _libraries(state)[fork['id'] as String] = fork;
         // 发布旁本和登记新库一起落盘；旧本机目录留在磁盘，不再加入索引。
         _save(state, isCurrent);
@@ -439,18 +557,18 @@ class LibrarySyncStore {
     String? localCopyName,
     bool Function() current,
   ) async {
-    final local = await _scan(_root(row), current);
+    final local = await _scanRow(row, current);
     if (local == null) throw StateError('本机冲突副本已不存在');
     final id = _newId();
     final name = localCopyName?.trim() ?? '本机副本 ${id.substring(0, 8)}';
     _validateName(name);
     final folder = _folderName(name, id);
     if (_rows(state).any((other) {
-      final existing = _root(other);
+      final existing = _resolvedDir(other);
       return _cloudState(other)['name'].toString().toLowerCase() ==
               name.toLowerCase() ||
           (existing != null &&
-              p.basename(_display(existing)).toLowerCase() ==
+              p.basename(existing).toLowerCase() ==
                   folder.toLowerCase());
     })) {
       throw StateError('本机副本需要使用不同的知识库名称');
@@ -490,13 +608,17 @@ class LibrarySyncStore {
     while (row['conflict'] == null && row['deleted'] != true) {
       var request = row['outbox'] as _Json?;
       if (request == null) {
-        final scanned = await _scan(_root(row), remote.current);
+        final scanned = await _scanRow(row, remote.current);
         if (scanned == null) return;
         final diff = _upserts(_files(row), scanned);
+        final base = _number(row['version']);
+        // 外部空文件夹尚未产生任何文件时不发起空提交
+        if (diff.isEmpty && base == 0 && row['external'] != null && scanned.isEmpty) {
+          return;
+        }
         if (diff.length > 2000) {
           throw StateError('本次资料变更超过服务器单次发布上限，待同步文件仍保存在本机');
         }
-        final base = _number(row['version']);
         if (diff.isEmpty && base != 0) return;
         for (final f in diff) {
           if (!await _cache(f, scanned[f.path]!, remote.current)) {
@@ -656,10 +778,31 @@ class LibrarySyncStore {
           'version': 0,
           'files': <dynamic>[],
         };
-    final scanned = await _scan(_root(row), remote.current);
+    final scanned = await _scanRow(row, remote.current);
     final baseline = _files(row);
-    bool dirty(Map<String, _LocalFile>? local) =>
-        local != null && _upserts(baseline, local).isNotEmpty;
+    // 同 ID 首次建立同步连接且本地文件与云端内容完全一致时，直接对齐基线版本，不误报冲突
+    bool matchesCloud(Map<String, _LocalFile>? local) {
+      if (local == null || deleted) return false;
+      if (local.length != files.length) return false;
+      for (final f in files) {
+        final lf = local[f.path];
+        if (lf == null || lf.hash != f.hash || lf.size != f.size) return false;
+      }
+      return true;
+    }
+
+    bool dirty(Map<String, _LocalFile>? local) {
+      if (local == null) return false;
+      if (_number(row['version']) == 0 && matchesCloud(local)) return false;
+      return _upserts(baseline, local).isNotEmpty;
+    }
+
+    // 若之前因首次推送同 ID 冲突标记为 conflict，但拉回云端清单后发现两边内容完全一致，自动解除冲突
+    if (row['conflict'] != null && _number(row['version']) == 0 && matchesCloud(scanned)) {
+      row.remove('conflict');
+      row.remove('outbox');
+    }
+
     // 先记录冲突：旁本传输失败时，本机仍有可查询的冲突提示。
     if (row['conflict'] == null && dirty(scanned)) {
       row['conflict'] = <String, dynamic>{
@@ -672,7 +815,7 @@ class LibrarySyncStore {
         ? null
         : await _materialize(files, scanned, remote, libraryId: id, name: name);
     if (row['conflict'] == null &&
-        dirty(await _scan(_root(row), remote.current))) {
+        dirty(await _scanRow(row, remote.current))) {
       row['conflict'] = <String, dynamic>{
         'code': deleted ? 'cloud_deleted' : 'version_conflict',
       };
@@ -686,6 +829,11 @@ class LibrarySyncStore {
       conflict['manifest'] = manifest;
     } else {
       _adoptCloud(row, manifest, published);
+      if (published != null) {
+        if (row['external'] case final String extDir) {
+          await _applyPublishedToExternal(published, extDir, files, remote.current);
+        }
+      }
     }
     _libraries(state)[id] = row;
     _save(state, remote.current);
@@ -731,6 +879,122 @@ class LibrarySyncStore {
       }
     }
     return relative;
+  }
+
+  String? _resolvedDir(_Json row) {
+    if (row['deleted'] == true) return null;
+    if (row['external'] case final String extDir) {
+      return p.normalize(extDir);
+    }
+    final rel = _root(row);
+    return rel == null ? null : _display(rel);
+  }
+
+  Future<Map<String, _LocalFile>?> _scanRow(
+    _Json row,
+    bool Function()? current,
+  ) async {
+    if (row['deleted'] == true) return null;
+    if (row['external'] case final String extDir) {
+      return _scanExternal(extDir, current);
+    }
+    return _scan(_root(row), current);
+  }
+
+  Future<Map<String, _LocalFile>?> _scanExternal(
+    String externalDir,
+    bool Function()? current,
+  ) async {
+    _check(current);
+    final root = p.normalize(p.absolute(externalDir));
+    if (FileSystemEntity.typeSync(root, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      return null;
+    }
+    final result = <String, _LocalFile>{};
+    Future<void> walk(String from) async {
+      _check(current);
+      final children = Directory(from).listSync(followLinks: false)
+        ..sort((a, b) => a.path.compareTo(b.path));
+      for (final child in children) {
+        final baseName = p.basename(child.path);
+        if (_ignoredExternalNames.contains(baseName.toLowerCase())) continue;
+        final type = FileSystemEntity.typeSync(child.path, followLinks: false);
+        if (type == FileSystemEntityType.link) continue;
+        final relPath = p.split(p.relative(child.path, from: root)).join('/');
+        _validatePath(relPath);
+        if (type == FileSystemEntityType.directory) {
+          await walk(child.path);
+        } else if (type == FileSystemEntityType.file) {
+          final file = File(child.path);
+          final fp = await LibraryBlobClient.fingerprint(
+            file,
+            isCurrent: () {
+              _check(current);
+              return FileSystemEntity.typeSync(file.path, followLinks: false) ==
+                  FileSystemEntityType.file;
+            },
+          );
+          result[relPath] = _LocalFile(file.path, fp.hash, fp.size);
+        }
+      }
+    }
+
+    await walk(root);
+    _validatePaths(result.keys);
+    return result;
+  }
+
+  /// 将已校验落盘的云端版本增量同步写入用户指定的本机外部文件夹。
+  Future<void> _applyPublishedToExternal(
+    String publishedRelative,
+    String externalDir,
+    List<_Entry> cloudFiles,
+    bool Function()? current,
+  ) async {
+    _check(current);
+    final srcRoot = _target(publishedRelative);
+    final dstRoot = p.normalize(p.absolute(externalDir));
+    Directory(dstRoot).createSync(recursive: true);
+
+    final cloudPaths = <String>{};
+    for (final f in cloudFiles) {
+      _check(current);
+      cloudPaths.add(f.path);
+      final srcFile = File(p.joinAll([srcRoot, ...f.path.split('/')]));
+      final dstFile = File(p.joinAll([dstRoot, ...f.path.split('/')]));
+      if (!srcFile.existsSync()) continue;
+      if (dstFile.existsSync()) {
+        final fp = await LibraryBlobClient.fingerprint(
+          dstFile,
+          isCurrent: () {
+            _check(current);
+            return dstFile.existsSync();
+          },
+        );
+        if (fp.hash == f.hash && fp.size == f.size) continue;
+      }
+      dstFile.parent.createSync(recursive: true);
+      final tempFile = File('${dstFile.path}.${_newId()}.tmp');
+      try {
+        await srcFile.copy(tempFile.path);
+        if (dstFile.existsSync()) dstFile.deleteSync();
+        tempFile.renameSync(dstFile.path);
+      } finally {
+        if (tempFile.existsSync()) tempFile.deleteSync();
+      }
+    }
+
+    // 清理云端已删除的文件（跳过 .git 等系统元数据）
+    final existing = await _scanExternal(dstRoot, current);
+    if (existing != null) {
+      for (final entry in existing.entries) {
+        if (!cloudPaths.contains(entry.key)) {
+          final f = File(entry.value.absolute);
+          if (f.existsSync()) f.deleteSync();
+        }
+      }
+    }
   }
 
   Future<Map<String, _LocalFile>?> _scan(
@@ -837,7 +1101,11 @@ class LibrarySyncStore {
     bool Function() current,
   ) async {
     _check(current);
-    if (!_file(from)) return false;
+    // 源文件可能位于用户显式绑定的外部文档库目录，仅校验其为真实普通文件（非软链）
+    if (FileSystemEntity.typeSync(from, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return false;
+    }
     if (_file(to)) throw StateError('暂存目标已存在');
     final destination = File(to)..createSync(exclusive: true);
     final output = destination.openSync(mode: FileMode.write);
