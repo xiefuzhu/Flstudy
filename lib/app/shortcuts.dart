@@ -9,6 +9,7 @@ import '../features/reader/ui/reader_view.dart';
 import '../features/settings/settings_controller.dart';
 import 'learning_navigation.dart';
 import 'platform_shells.dart';
+import 'providers.dart';
 
 /// Base fixed keyboard shortcuts (doc 05 §3) + learning workspace navigation.
 /// Respects text input focus for `Ctrl+B` and `Alt+←/→`.
@@ -53,7 +54,17 @@ bool handleAppShortcut(KeyEvent event, WidgetRef ref, {required TargetPlatform p
     return true;
   }
 
-  // Esc: close Command Palette -> FindBar
+  // F11: 桌面端切换全屏
+  if (!ctrl && !shift && !alt && key == LogicalKeyboardKey.f11) {
+    final ws = ref.read(windowServiceProvider);
+    if (ws != null) {
+      ws.toggleFullScreen();
+      return true;
+    }
+    return false;
+  }
+
+  // Esc: close Command Palette -> FindBar -> Exit Fullscreen
   if (!ctrl && !shift && !alt && key == LogicalKeyboardKey.escape) {
     if (ref.read(paletteProvider).open) {
       ref.read(paletteProvider.notifier).close();
@@ -61,6 +72,11 @@ bool handleAppShortcut(KeyEvent event, WidgetRef ref, {required TargetPlatform p
     }
     if (ref.read(findProvider).open || ref.read(findProvider).active) {
       ref.read(findProvider.notifier).close();
+      return true;
+    }
+    final ws = ref.read(windowServiceProvider);
+    if (ws != null && ws.isFullScreen) {
+      ws.exitFullScreen();
       return true;
     }
     return false;

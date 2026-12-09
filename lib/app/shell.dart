@@ -325,7 +325,7 @@ class _TitleBar extends ConsumerWidget {
         : '';
 
     return Container(
-      height: 36,
+      constraints: const BoxConstraints(minHeight: 36),
       decoration: BoxDecoration(
         border: Border(bottom: BorderSide(color: borderColor)),
       ),
@@ -411,12 +411,37 @@ class _TitleBar extends ConsumerWidget {
               onPressed: () => ref.read(aiControllerProvider.notifier).togglePanel(),
             ),
           ),
+          // Fullscreen toggle (F11)
+          ValueListenableBuilder<bool>(
+            valueListenable: ws?.fullScreenNotifier ?? const AlwaysStoppedAnimation<bool>(false),
+            builder: (context, isFullScreen, _) => Tooltip(
+              message: isFullScreen ? '退出全屏 (F11)' : '全屏 (F11)',
+              child: IconButton(
+                key: const ValueKey('window-fullscreen-btn'),
+                icon: Icon(
+                  isFullScreen ? FluentIcons.back_to_window : FluentIcons.full_screen,
+                  size: 12.5,
+                  color: isFullScreen ? accent : theme.resources.textFillColorSecondary,
+                ),
+                onPressed: () => ws?.toggleFullScreen(),
+              ),
+            ),
+          ),
           const SizedBox(width: 4),
-          // Minimize & Close (FR-WIN-01, FR-WIN-05)
+          // Minimize, Maximize/Restore & Close (FR-WIN-01, FR-WIN-05)
           _WindowCaptionBtn(
             icon: FluentIcons.chrome_minimize,
             tooltip: '最小化',
             onPressed: () => ws?.minimize(),
+          ),
+          ValueListenableBuilder<bool>(
+            valueListenable: ws?.maximizedNotifier ?? const AlwaysStoppedAnimation<bool>(false),
+            builder: (context, isMaximized, _) => _WindowCaptionBtn(
+              key: const ValueKey('window-maximize-btn'),
+              icon: isMaximized ? FluentIcons.chrome_restore : FluentIcons.checkbox,
+              tooltip: isMaximized ? '向下还原' : '最大化',
+              onPressed: () => ws?.toggleMaximize(),
+            ),
           ),
           _WindowCaptionBtn(
             icon: FluentIcons.chrome_close,
@@ -432,6 +457,7 @@ class _TitleBar extends ConsumerWidget {
 
 class _WindowCaptionBtn extends StatelessWidget {
   const _WindowCaptionBtn({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.onPressed,

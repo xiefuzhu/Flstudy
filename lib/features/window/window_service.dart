@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show Rect, Size;
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:launch_at_startup/launch_at_startup.dart';
 import 'package:nativeapi/nativeapi.dart' as na;
 import 'package:tray_manager/tray_manager.dart' as tray;
@@ -22,6 +23,13 @@ class WindowService {
   bool closeToTray = true;
   bool _quitting = false;
 
+  /// 当前窗口是否处于全屏 / 最大化状态，供顶栏按钮实时切换图标。
+  final ValueNotifier<bool> fullScreenNotifier = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> maximizedNotifier = ValueNotifier<bool>(false);
+
+  bool get isFullScreen => fullScreenNotifier.value;
+  bool get isMaximized => maximizedNotifier.value;
+
   void Function()? onToggleTopmostFromTray;
   void Function()? onQuit;
 
@@ -38,6 +46,8 @@ class WindowService {
     w.titleBarStyle = TitleBarStyle.hidden;
     w.minimumSize = const Size(360, 400).toNative();
     _restoreBounds(w);
+    maximizedNotifier.value = w.isMaximized;
+    fullScreenNotifier.value = w.isFullScreen;
     w.addListener(_onEvent);
   }
 
@@ -101,8 +111,15 @@ class WindowService {
           uiState.saveSync();
         }
       case WindowMovedEvent() || WindowResizedEvent() || WindowMaximizedEvent() || WindowRestoredEvent():
+        maximizedNotifier.value = _window?.isMaximized ?? false;
+        fullScreenNotifier.value = _window?.isFullScreen ?? false;
         _saveTimer?.cancel();
         _saveTimer = Timer(const Duration(milliseconds: 500), _saveBounds);
+      case WindowEnteredFullScreenEvent():
+        fullScreenNotifier.value = true;
+      case WindowExitedFullScreenEvent():
+        fullScreenNotifier.value = false;
+        maximizedNotifier.value = _window?.isMaximized ?? false;
       default:
         break;
     }
@@ -110,7 +127,7 @@ class WindowService {
 
   void _saveBounds() {
     final w = _window;
-    if (w == null || w.isMinimized) return;
+    if (w == null || w.isMinimized || w.isFullScreen) return;
     final maximized = w.isMaximized;
     final prev = uiState.windowBounds;
     if (maximized && prev != null) {
@@ -128,7 +145,33 @@ class WindowService {
   void toggleMaximize() {
     final w = _window;
     if (w == null) return;
-    w.isMaximized ? w.unmaximize() : w.maximize();
+    if (w.isFullScreen) {
+      w.isFullScreen = false;
+      fullScreenNotifier.value = false;
+      return;
+    }
+    if (w.isMaximized) {
+      w.unmaximize();
+      maximizedNotifier.value = false;
+    } else {
+      w.maximize();
+      maximizedNotifier.value = true;
+    }
+  }
+
+  void toggleFullScreen() {
+    final w = _window;
+    if (w == null) return;
+    final next = !w.isFullScreen;
+    w.isFullScreen = next;
+    fullScreenNotifier.value = next;
+  }
+
+  void exitFullScreen() {
+    final w = _window;
+    if (w == null || !w.isFullScreen) return;
+    w.isFullScreen = false;
+    fullScreenNotifier.value = false;
   }
 
   void close() => _window?.close();
