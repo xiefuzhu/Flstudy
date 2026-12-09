@@ -1,7 +1,7 @@
 name: flstudy
 description: "Flstudy - 学习工作台（今日任务、闪卡抽背、知识库阅读与跨端实时同步）。"
 publish_to: 'none'
-version: 0.1.3+1
+version: 0.1.4+2
 
 environment:
   sdk: ^3.14.0

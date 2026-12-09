@@ -1,7 +1,7 @@
 /// 应用元信息与版本常量（须与 pubspec.yaml 的 version 保持一致，CI 会自动校验）。
 abstract final class AppInfo {
   static const String name = 'Flstudy';
-  static const String version = '0.1.3';
+  static const String version = '0.1.4';
   static const String githubOwner = 'xiefuzhu';
   static const String githubRepo = 'Flstudy';
 
