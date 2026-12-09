@@ -1,0 +1,463 @@
+name: CI and Multi-Platform Release
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*.[0-9]*.[0-9]*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      release_mode:
+        description: 'Release 发布模式（auto：新版本号发正式版/同版本号更新 latest-main 预发布）'
+        type: choice
+        default: auto
+        options:
+          - auto
+          - release
+          - prerelease
+          - none
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  verify:
+    name: Version, Lint & Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Check version
+        id: version
+        shell: bash
+        run: |
+          VERSION=$(grep -E '^version:[[:space:]]*[0-9]+\.[0-9]+\.[0-9]+\+[0-9]+[[:space:]]*$' pubspec.yaml | sed -E 's/^version:[[:space:]]*([0-9]+\.[0-9]+\.[0-9]+)\+.*/\1/')
+          if [ -z "$VERSION" ]; then
+            echo "Expected version: X.Y.Z+BUILD in pubspec.yaml" >&2
+            exit 1
+          fi
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$VERSION" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match pubspec version v$VERSION" >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure ripgrep is available for search tests
+        shell: bash
+        run: |
+          if ! command -v rg >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y ripgrep
+          fi
+
+      - name: Setup Node.js for sync server and E2E tests
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: server/package-lock.json
+
+      - name: Install and test sync server
+        working-directory: server
+        run: |
+          npm ci
+          npm test
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Analyze Dart code
+        run: flutter analyze --no-pub
+
+      - name: Run Flutter tests
+        run: flutter test --no-pub
+
+  build-windows-x64:
+    name: Build Windows x64 (x86_64)
+    needs: verify
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build Windows x64 release (obfuscated & icon-shaken)
+        run: >
+          flutter build windows --release --no-pub
+          --split-debug-info=build/symbols/windows
+          --obfuscate
+          --tree-shake-icons
+
+      - name: Strip redundant build files & package installer
+        shell: pwsh
+        env:
+          APP_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          $bundleDir = 'build/windows/x64/runner/Release'
+          # 删除调试符号、导入库与临时日志等运行无关文件
+          Get-ChildItem -Path $bundleDir -Recurse -File -Include '*.pdb','*.lib','*.exp','*.ilk','*.map','*.log' |
+            Remove-Item -Force -ErrorAction SilentlyContinue
+
+          $required = @(
+            'flstudy.exe', 'flutter_windows.dll', 'sqlite3.dll', 'rg.exe',
+            'msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll',
+            'data/app.so', 'data/flutter_assets/AssetManifest.bin'
+          )
+          foreach ($file in $required) {
+            if (-not (Test-Path (Join-Path $bundleDir $file) -PathType Leaf)) {
+              throw "Missing Windows build output: $file"
+            }
+          }
+
+          $iscc = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          & $iscc "/DAppVersion=$env:APP_VERSION" installer/Flstudy.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $installerName = "Flstudy-$env:APP_VERSION-windows-x64-setup.exe"
+          $installer = Get-Item (Join-Path 'build/installer' $installerName)
+          $hash = (Get-FileHash -LiteralPath $installer.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          [IO.File]::WriteAllText((Join-Path $installer.DirectoryName "$installerName.sha256"), "$hash  $installerName`n")
+          $sizeMB = [Math]::Round($installer.Length / 1MB, 2)
+          Write-Host "Windows x64 安装包体积：$sizeMB MB ($installerName)"
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Flstudy-windows-x64
+          path: |
+            build/installer/Flstudy-${{ needs.verify.outputs.version }}-windows-x64-setup.exe
+            build/installer/Flstudy-${{ needs.verify.outputs.version }}-windows-x64-setup.exe.sha256
+          if-no-files-found: error
+          overwrite: true
+
+  build-macos-arm64:
+    name: Build macOS arm64
+    needs: verify
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build macOS arm64 release (obfuscated & icon-shaken)
+        run: >
+          flutter build macos --release --no-pub
+          --split-debug-info=build/symbols/macos
+          --obfuscate
+          --tree-shake-icons
+
+      - name: Thin to pure arm64, prune redundant files & create DMG
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/Flstudy.app"
+          if [ ! -d "$APP" ]; then
+            echo "Missing macOS app bundle: $APP" >&2
+            exit 1
+          fi
+
+          # 1. 移除开发头文件、dSYM 与仅 Windows 使用的 3.6MB Mermaid/托盘资源
+          find "$APP" \( \
+            -name '*.dSYM' -o -name 'Headers' -o -name 'PrivateHeaders' \
+            -o -name 'Modules' -o -name '*.swiftmodule' -o -name '*.swiftdoc' \
+            -o -name '*.abi.json' -o -name '*.h' -o -name '*.modulemap' \
+          \) -exec rm -rf {} +
+          rm -rf "$APP/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/mermaid"
+          rm -f  "$APP/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/icons/tray.png"
+
+          # 2. 剥离 .app 内所有 Mach-O 胖二进制中的 x86_64 切片，仅保留纯净 arm64
+          while IFS= read -r -d '' bin; do
+            if file -b "$bin" | grep -q "Mach-O universal binary"; then
+              if lipo -archs "$bin" | grep -qw "arm64"; then
+                lipo -thin arm64 "$bin" -output "${bin}.arm64"
+                if [ -x "$bin" ]; then
+                  chmod +x "${bin}.arm64"
+                fi
+                mv -f "${bin}.arm64" "$bin"
+              fi
+            fi
+          done < <(find "$APP" -type f -print0)
+
+          # 校验主程序仅为 arm64
+          MAIN_BIN="$APP/Contents/MacOS/Flstudy"
+          ARCHS=$(lipo -archs "$MAIN_BIN")
+          echo "macOS 主程序架构：$ARCHS"
+          if [ "$ARCHS" != "arm64" ]; then
+            echo "Expected pure arm64 binary, got: $ARCHS" >&2
+            exit 1
+          fi
+
+          # 3. 剥离架构与清理资源后重新进行 ad-hoc 深度签名，保证 Apple Silicon 正常启动
+          codesign --force --deep --sign - "$APP"
+          codesign --verify --deep --strict "$APP"
+
+          # 4. 打包最高压缩率 UDZO DMG
+          mkdir -p build/release build/dmg_stage
+          rm -rf build/dmg_stage/*
+          cp -R "$APP" build/dmg_stage/Flstudy.app
+          ln -s /Applications build/dmg_stage/Applications
+
+          DMG_NAME="Flstudy-${APP_VERSION}-macos-arm64.dmg"
+          DMG_PATH="build/release/${DMG_NAME}"
+          hdiutil create -volname "Flstudy ${APP_VERSION}" \
+            -srcfolder build/dmg_stage \
+            -ov -format UDZO -imagekey zlib-level=9 \
+            "$DMG_PATH"
+
+          (cd build/release && shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256")
+          du -sh "$APP" "$DMG_PATH"
+
+      - name: Upload macOS arm64 artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Flstudy-macos-arm64
+          path: |
+            build/release/Flstudy-${{ needs.verify.outputs.version }}-macos-arm64.dmg
+            build/release/Flstudy-${{ needs.verify.outputs.version }}-macos-arm64.dmg.sha256
+          if-no-files-found: error
+          overwrite: true
+
+  build-android-arm64:
+    name: Build Android arm64-v8a
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: stable
+          flutter-version: '3.50.1'
+          cache: true
+
+      - name: Resolve locked dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Restore fixed Android release keystore
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "错误：未配置固定 Android Release 签名 Secrets，为保证后续可直接覆盖安装，拒绝使用临时 debug 签名。" >&2
+            echo "请在仓库 Settings -> Secrets and variables -> Actions 中配置：" >&2
+            echo "  ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD" >&2
+            echo "可在本地运行 tool/setup_android_signing.ps1 一键生成。" >&2
+            exit 1
+          fi
+          KEYSTORE_FILE="${RUNNER_TEMP}/flstudy-release.jks"
+          printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_FILE"
+          chmod 600 "$KEYSTORE_FILE"
+          echo "ANDROID_KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
+
+      - name: Build Android arm64-v8a release APK (R8 + resource shrink)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: >
+          flutter build apk --release --no-pub
+          --target-platform android-arm64
+          --split-debug-info=build/symbols/android
+          --obfuscate
+          --tree-shake-icons
+
+      - name: Verify arm64-v8a purity, fixed signature & checksum
+        shell: bash
+        env:
+          APP_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          SRC_APK="build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$SRC_APK" ]; then
+            echo "Missing Android APK output: $SRC_APK" >&2
+            exit 1
+          fi
+
+          # 1. 校验仅包含 arm64-v8a，且不含多余架构和仅 Windows 使用的 Mermaid 脚本
+          APK_LIST=$(unzip -l "$SRC_APK")
+          echo "$APK_LIST" | grep -q 'lib/arm64-v8a/libapp.so' || { echo "Missing arm64-v8a libapp.so" >&2; exit 1; }
+          if echo "$APK_LIST" | grep -Eq 'lib/(armeabi-v7a|x86|x86_64)/'; then
+            echo "Unexpected non-arm64-v8a native libraries found in APK!" >&2
+            exit 1
+          fi
+          if echo "$APK_LIST" | grep -q 'mermaid.min.js'; then
+            echo "Unexpected Windows-only mermaid.min.js found in APK!" >&2
+            exit 1
+          fi
+
+          # 2. 使用 apksigner 校验 V2/V3 固定签名并打印证书 SHA-256 指纹
+          APKSIGNER=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner | sort -V | tail -n 1)
+          if [ -n "$APKSIGNER" ]; then
+            "$APKSIGNER" verify --verbose --print-certs "$SRC_APK"
+          fi
+
+          mkdir -p build/release
+          APK_NAME="Flstudy-${APP_VERSION}-android-arm64-v8a.apk"
+          cp "$SRC_APK" "build/release/${APK_NAME}"
+          (cd build/release && sha256sum "$APK_NAME" > "${APK_NAME}.sha256")
+          du -sh "build/release/${APK_NAME}"
+
+      - name: Cleanup keystore from runner
+        if: always()
+        shell: bash
+        run: rm -f "${RUNNER_TEMP}/flstudy-release.jks"
+
+      - name: Upload Android arm64-v8a artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Flstudy-android-arm64-v8a
+          path: |
+            build/release/Flstudy-${{ needs.verify.outputs.version }}-android-arm64-v8a.apk
+            build/release/Flstudy-${{ needs.verify.outputs.version }}-android-arm64-v8a.apk.sha256
+          if-no-files-found: error
+          overwrite: true
+
+  publish:
+    name: Publish Multi-Platform GitHub Release
+    if: >-
+      (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')) ||
+      (github.event_name == 'workflow_dispatch' && inputs.release_mode != 'none')
+    needs: [verify, build-windows-x64, build-macos-arm64, build-android-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Aggregate checksums and auto-publish GitHub Release
+        shell: bash
+        working-directory: release
+        env:
+          APP_VERSION: ${{ needs.verify.outputs.version }}
+          RELEASE_MODE: ${{ github.event_name == 'workflow_dispatch' && inputs.release_mode || 'auto' }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          cat *.sha256 | sort > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+
+          ASSETS=(
+            "Flstudy-${APP_VERSION}-windows-x64-setup.exe"
+            "Flstudy-${APP_VERSION}-macos-arm64.dmg"
+            "Flstudy-${APP_VERSION}-android-arm64-v8a.apk"
+            "SHA256SUMS.txt"
+          )
+
+          VERSION_TAG="v${APP_VERSION}"
+          TARGET_TAG=""
+          TITLE=""
+
+          if [ "$GITHUB_REF_TYPE" = "tag" ] || [ "$RELEASE_MODE" = "release" ]; then
+            TARGET_TAG="$VERSION_TAG"
+            TITLE="Flstudy ${VERSION_TAG}"
+          elif [ "$RELEASE_MODE" = "prerelease" ]; then
+            TARGET_TAG="latest-main"
+            TITLE="Flstudy Latest (${VERSION_TAG})"
+          else
+            # auto 模式（推送到 main）：若当前 pubspec 版本尚未发过正式版，直接发正式 Release；
+            # 若已存在正式版，则自动刷新 latest-main 滚动预发布，保证每次推送都能直接下载最新三端成品。
+            if gh release view "$VERSION_TAG" >/dev/null 2>&1; then
+              TARGET_TAG="latest-main"
+              TITLE="Flstudy Latest (${VERSION_TAG})"
+            else
+              TARGET_TAG="$VERSION_TAG"
+              TITLE="Flstudy ${VERSION_TAG}"
+            fi
+          fi
+
+          if [ "$TARGET_TAG" = "latest-main" ]; then
+            # 滚动预发布：更新 latest-main 标签指向最新提交，覆盖上传新产物并清理旧版本残留资产
+            if gh release view "$TARGET_TAG" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/${TARGET_TAG}" \
+                -f sha="$GITHUB_SHA" -F force=true >/dev/null 2>&1 || true
+              gh release edit "$TARGET_TAG" \
+                --title "$TITLE" \
+                --notes "自动构建自 main 分支最新提交 \`${GITHUB_SHA::7}\`（版本 ${VERSION_TAG}），包含 Windows x64、macOS arm64 与 Android arm64-v8a 精简安装包。" \
+                --prerelease
+              gh release upload "$TARGET_TAG" "${ASSETS[@]}" --clobber
+              while IFS= read -r old_asset; do
+                [ -z "$old_asset" ] && continue
+                keep="false"
+                for a in "${ASSETS[@]}"; do
+                  if [ "$old_asset" = "$a" ]; then
+                    keep="true"
+                    break
+                  fi
+                done
+                if [ "$keep" = "false" ]; then
+                  gh release delete-asset "$TARGET_TAG" "$old_asset" --yes || true
+                fi
+              done < <(gh release view "$TARGET_TAG" --json assets --jq '.assets[].name')
+            else
+              gh release create "$TARGET_TAG" "${ASSETS[@]}" \
+                --target "$GITHUB_SHA" \
+                --title "$TITLE" \
+                --notes "自动构建自 main 分支最新提交 \`${GITHUB_SHA::7}\`（版本 ${VERSION_TAG}），包含 Windows x64、macOS arm64 与 Android arm64-v8a 精简安装包。" \
+                --prerelease
+            fi
+          else
+            if gh release view "$TARGET_TAG" >/dev/null 2>&1; then
+              gh release upload "$TARGET_TAG" "${ASSETS[@]}" --clobber
+            else
+              gh release create "$TARGET_TAG" "${ASSETS[@]}" \
+                --target "$GITHUB_SHA" \
+                --title "$TITLE" \
+                --generate-notes
+            fi
+          fi
