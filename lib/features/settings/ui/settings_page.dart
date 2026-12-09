@@ -21,6 +21,7 @@ import '../settings_controller.dart';
 import '../settings_model.dart';
 import 'ai_model_form.dart';
 import 'learning_sync_section.dart';
+import 'smooth_slider.dart';
 
 /// Settings page with sections bound directly to [settingsProvider] and learning sync.
 class SettingsPage extends ConsumerStatefulWidget {
@@ -176,7 +177,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            height: 46,
+            key: const ValueKey('settings-top-bar'),
+            constraints: const BoxConstraints(minHeight: 46),
+            padding: const EdgeInsets.symmetric(vertical: 4),
             decoration: BoxDecoration(
               border: Border(bottom: BorderSide(color: borderColor)),
             ),
@@ -336,32 +339,33 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
         _SettingTile(
           title: '基础字号（${s.fontSize.round()} px）',
-          subtitle: '范围 11–28',
+          subtitle: '范围 11–28（实时缩放全局界面与阅读正文）',
           trailing: SizedBox(
             width: 200,
-            child: Slider(
+            child: SmoothSlider(
+              key: const ValueKey('settings-font-size-slider'),
               min: 11,
               max: 28,
-              divisions: 17,
               value: s.fontSize.clamp(11, 28),
-              onChanged: (v) => ctl.set('appearance.fontSize', v.round()),
+              snap: (v) => v.roundToDouble(),
+              labelBuilder: (v) => '${v.round()} px',
+              onChanged: (v) => ctl.set('appearance.fontSize', v.round(), deferSave: true),
             ),
           ),
         ),
         _SettingTile(
           title: '正文最大行宽（${s.contentMaxWidth <= 0 ? '不限' : '${s.contentMaxWidth} px'}）',
-          subtitle: '设 0 表示不限制宽度',
+          subtitle: '拖到最左侧（<480）表示不限制宽度',
           trailing: SizedBox(
             width: 200,
-            child: Slider(
+            child: SmoothSlider(
+              key: const ValueKey('settings-max-width-slider'),
               min: 0,
               max: 1600,
-              divisions: 32,
               value: s.contentMaxWidth.toDouble().clamp(0, 1600),
-              onChanged: (v) {
-                final snapped = v < 480 ? 0 : (v / 50).round() * 50;
-                ctl.set('appearance.contentMaxWidth', snapped);
-              },
+              snap: (v) => v < 480 ? 0.0 : ((v / 50).round() * 50).toDouble(),
+              labelBuilder: (v) => v <= 0 ? '不限' : '${v.round()} px',
+              onChanged: (v) => ctl.set('appearance.contentMaxWidth', v.round(), deferSave: true),
             ),
           ),
         ),
@@ -390,18 +394,20 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         ),
         _SettingTile(
           title: '字号缩放（${(s.fontScale * 100).round()}%）',
-          subtitle: '快捷键 Ctrl+= / Ctrl+- / Ctrl+0',
+          subtitle: '快捷键 Ctrl+= / Ctrl+- / Ctrl+0（全局生效）',
           trailing: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               SizedBox(
                 width: 150,
-                child: Slider(
+                child: SmoothSlider(
+                  key: const ValueKey('settings-font-scale-slider'),
                   min: 0.6,
                   max: 2.0,
-                  divisions: 14,
                   value: s.fontScale.clamp(0.6, 2.0),
-                  onChanged: (v) => ctl.set('reading.fontScale', double.parse(v.toStringAsFixed(2))),
+                  snap: (v) => double.parse(v.toStringAsFixed(2)),
+                  labelBuilder: (v) => '${(v * 100).round()}%',
+                  onChanged: (v) => ctl.set('reading.fontScale', v, deferSave: true),
                 ),
               ),
               const SizedBox(width: 8),
@@ -414,7 +420,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '每页按标题锚点与相对偏移自动恢复滚动位置',
           trailing: ToggleSwitch(
             checked: s.rememberPosition,
-            onChanged: (v) => ctl.set('reading.rememberPosition', v),
+            onChanged: (v) => ctl.set('reading.rememberPosition', v, deferSave: true),
           ),
         ),
       ],
@@ -457,12 +463,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           title: '最大结果数（${s.maxResults}）',
           trailing: SizedBox(
             width: 180,
-            child: Slider(
+            child: SmoothSlider(
+              key: const ValueKey('settings-max-results-slider'),
               min: 50,
               max: 1000,
-              divisions: 19,
               value: s.maxResults.toDouble().clamp(50, 1000),
-              onChanged: (v) => ctl.set('search.maxResults', (v / 50).round() * 50),
+              snap: (v) => ((v / 50).round() * 50).toDouble(),
+              labelBuilder: (v) => '${v.round()}',
+              onChanged: (v) => ctl.set('search.maxResults', v.round(), deferSave: true),
             ),
           ),
         ),
@@ -493,7 +501,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '搜索前用对话模型将查询改写为中英同义词与符号名',
           trailing: ToggleSwitch(
             checked: s.rewriteQuery,
-            onChanged: (v) => ctl.set('ai.chat.rewriteQuery', v),
+            onChanged: (v) => ctl.set('ai.chat.rewriteQuery', v, deferSave: true),
           ),
         ),
         const SizedBox(height: 18),
@@ -503,7 +511,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '主模型需要搜集闪卡素材或查阅最新网络资料时，自动委托给此联网接口完成',
           trailing: ToggleSwitch(
             checked: s.webSearchEnabled,
-            onChanged: (v) => ctl.set('ai.webSearch.enabled', v),
+            onChanged: (v) => ctl.set('ai.webSearch.enabled', v, deferSave: true),
           ),
         ),
         const SizedBox(height: 8),
@@ -519,7 +527,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '若所用 DeepSeek 接口本身默认联网请保持关闭；如使用百炼/中转网关需显式传参开启联网时打开',
           trailing: ToggleSwitch(
             checked: s.webSearchEnableParam,
-            onChanged: (v) => ctl.set('ai.webSearch.enableSearchParam', v),
+            onChanged: (v) => ctl.set('ai.webSearch.enableSearchParam', v, deferSave: true),
           ),
         ),
         const SizedBox(height: 18),
@@ -531,7 +539,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '文档库加载或变更后在后台按内容 hash 增量嵌入',
           trailing: ToggleSwitch(
             checked: s.autoIndex,
-            onChanged: (v) => ctl.set('ai.embedding.autoIndex', v),
+            onChanged: (v) => ctl.set('ai.embedding.autoIndex', v, deferSave: true),
           ),
         ),
         _SettingTile(
@@ -552,12 +560,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           title: '召回片段数 TopK（${s.ragTopK}）',
           trailing: SizedBox(
             width: 180,
-            child: Slider(
+            child: SmoothSlider(
+              key: const ValueKey('settings-rag-topk-slider'),
               min: 3,
               max: 16,
-              divisions: 13,
               value: s.ragTopK.toDouble().clamp(3, 16),
-              onChanged: (v) => ctl.set('ai.rag.topK', v.round()),
+              snap: (v) => v.roundToDouble(),
+              labelBuilder: (v) => '${v.round()}',
+              onChanged: (v) => ctl.set('ai.rag.topK', v.round(), deferSave: true),
             ),
           ),
         ),
@@ -566,14 +576,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '关闭后会话仅保存在内存中',
           trailing: ToggleSwitch(
             checked: s.saveHistory,
-            onChanged: (v) => ctl.set('ai.rag.saveHistory', v),
+            onChanged: (v) => ctl.set('ai.rag.saveHistory', v, deferSave: true),
           ),
         ),
         _SettingTile(
           title: '全局搜索无结果时提示 AI 智能搜索',
           trailing: ToggleSwitch(
             checked: s.suggestOnNoResult,
-            onChanged: (v) => ctl.set('ai.suggestOnNoResult', v),
+            onChanged: (v) => ctl.set('ai.suggestOnNoResult', v, deferSave: true),
           ),
         ),
       ],
@@ -590,7 +600,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '也可点击标题栏图钉按钮切换',
           trailing: ToggleSwitch(
             checked: s.alwaysOnTop,
-            onChanged: (v) => ctl.set('window.alwaysOnTop', v),
+            onChanged: (v) => ctl.set('window.alwaysOnTop', v, deferSave: true),
           ),
         ),
         _SettingTile(
@@ -598,12 +608,14 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '范围 30%–100%',
           trailing: SizedBox(
             width: 200,
-            child: Slider(
+            child: SmoothSlider(
+              key: const ValueKey('settings-opacity-slider'),
               min: 30,
               max: 100,
-              divisions: 14,
               value: (s.opacity * 100).clamp(30, 100),
-              onChanged: (v) => ctl.set('window.opacity', double.parse((v / 100).toStringAsFixed(2))),
+              snap: (v) => v.roundToDouble(),
+              labelBuilder: (v) => '${v.round()}%',
+              onChanged: (v) => ctl.set('window.opacity', double.parse((v / 100).toStringAsFixed(2)), deferSave: true),
             ),
           ),
         ),
@@ -612,7 +624,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '托盘右键菜单可真正退出 Flstudy',
           trailing: ToggleSwitch(
             checked: s.closeToTray,
-            onChanged: (v) => ctl.set('window.closeToTray', v),
+            onChanged: (v) => ctl.set('window.closeToTray', v, deferSave: true),
           ),
         ),
         _SettingTile(
@@ -620,7 +632,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           subtitle: '写入当前用户启动项',
           trailing: ToggleSwitch(
             checked: s.launchAtStartup,
-            onChanged: (v) => ctl.set('window.launchAtStartup', v),
+            onChanged: (v) => ctl.set('window.launchAtStartup', v, deferSave: true),
           ),
         ),
         _SettingTile(

@@ -9,6 +9,7 @@ import '../../../core/paths.dart';
 import '../../library/android_library_import.dart';
 import '../settings_controller.dart';
 import '../ui/ai_model_form.dart';
+import '../ui/smooth_slider.dart';
 
 /// 6-step First-Run OOBE Wizard (doc 06 §9).
 class OobeDialog extends ConsumerStatefulWidget {
@@ -279,18 +280,20 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
         ),
         const SizedBox(height: 14),
         Text('基础字号：${s.fontSize.round()} px', style: const TextStyle(fontSize: 13)),
-        Slider(
+        SmoothSlider(
+          key: const ValueKey('oobe-font-size-slider'),
           min: 11,
           max: 24,
-          divisions: 13,
           value: s.fontSize.clamp(11, 24),
-          onChanged: (v) => ctl.set('appearance.fontSize', v.round()),
+          snap: (v) => v.roundToDouble(),
+          labelBuilder: (v) => '${v.round()} px',
+          onChanged: (v) => ctl.set('appearance.fontSize', v.round(), deferSave: true),
         ),
         const SizedBox(height: 10),
-        Card(
+        const Card(
           child: Text(
             '字号预览：Flstudy 让深度学习与代码查阅更专注、更高效。',
-            style: TextStyle(fontSize: s.fontSize, height: 1.6),
+            style: TextStyle(fontSize: 15, height: 1.6),
           ),
         ),
       ],

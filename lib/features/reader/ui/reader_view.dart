@@ -215,7 +215,8 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
       });
     }
 
-    final effectiveFontSize = (settings.fontSize * settings.fontScale).clamp(10.0, 42.0);
+    // 基础字号与缩放已由 FlDocApp 全局 MediaQuery.textScaler 统一应用，此处传基准 15px 避免双重缩放
+    const effectiveFontSize = 15.0;
     final maxW = settings.contentMaxWidth <= 0 ? null : settings.contentMaxWidth.toDouble();
     final style = ReaderStyle(
       theme: theme,
