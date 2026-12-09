@@ -126,7 +126,13 @@ void main() {
             '{"format":"$format","folder":"notes"}',
           );
 
-      await reject([ArchiveFile.string('library/README.md', '# 普通 ZIP')]);
+      // 没有任何有效文档的普通 ZIP 仍应被拒绝
+      await reject([ArchiveFile.string('random/notes.txt', 'plain text only')]);
+      // 含非法结构/外部路径的 Flstudy 资料包应被拒绝
+      await reject([
+        metadata(),
+        ArchiveFile.string('outside/README.md', '# 非法外层目录'),
+      ]);
       await reject([
         metadata('fldoc.package/2'),
         ArchiveFile.string('library/README.md', '# 正文'),
@@ -152,6 +158,43 @@ void main() {
           {"id":"default","dir":"../../../","toc":[{"title":"Hello","page":"README.md"}]}
         ]}'''),
       ]);
+    },
+  );
+
+  test(
+    'imports standard zip archives with single root folder or flat markdown files',
+    () async {
+      // 1. 单顶层目录 + manifest.json 的普通 .zip（如 android-roadmap-v4.zip）
+      final singleFolderArchive = Archive()
+        ..add(ArchiveFile.directory('android-roadmap-v4/'))
+        ..add(
+          ArchiveFile.string(
+            'android-roadmap-v4/manifest.json',
+            '{"schema":"fldoc.library/1","id":"android-roadmap-v4","name":"Android 路线","defaultVersion":"v1","versions":[{"id":"v1","label":"v1","dir":".","toc":[{"title":"总纲","page":"00.md"}]}]}',
+          ),
+        )
+        ..add(ArchiveFile.string('android-roadmap-v4/00.md', '# 总纲\n内容'))
+        ..add(ArchiveFile.string('__MACOSX/android-roadmap-v4/._00.md', 'meta'));
+      final zip1 = File(p.join(temp.path, 'android-roadmap-v4.zip'))
+        ..writeAsBytesSync(ZipEncoder().encodeBytes(singleFolderArchive));
+
+      final res1 = await LibraryPackage.importFile(zip1.path, storage);
+      final lib1 = LibraryScanner.scan([res1.root]).libraries.single;
+      expect(lib1.id, 'android-roadmap-v4');
+      expect(lib1.name, 'Android 路线');
+      expect(lib1.defaultVersion.orderedPages, ['00.md']);
+
+      // 2. 根目录平铺 Markdown 的普通 .zip（以压缩包名作为文档库目录名）
+      final flatArchive = Archive()
+        ..add(ArchiveFile.string('01-intro.md', '# 入门'))
+        ..add(ArchiveFile.string('02-practice.md', '# 实战'));
+      final zip2 = File(p.join(temp.path, 'Kotlin教程.zip'))
+        ..writeAsBytesSync(ZipEncoder().encodeBytes(flatArchive));
+
+      final res2 = await LibraryPackage.importFile(zip2.path, storage);
+      final lib2 = LibraryScanner.scan([res2.root]).libraries.single;
+      expect(lib2.name, 'Kotlin教程');
+      expect(lib2.defaultVersion.orderedPages, ['01-intro.md', '02-practice.md']);
     },
   );
 }

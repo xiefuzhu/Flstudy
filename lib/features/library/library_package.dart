@@ -148,14 +148,19 @@ class LibraryPackage {
             mode == 0x4000 ||
             (header.versionMadeBy >> 8 == 0 &&
                 header.externalFileAttributes & 0x10 != 0);
-        final name = entry.filename.endsWith('/')
-            ? entry.filename.substring(0, entry.filename.length - 1)
-            : entry.filename;
+        final rawName = entry.filename.replaceAll('\\', '/');
+        final name = rawName.endsWith('/')
+            ? rawName.substring(0, rawName.length - 1)
+            : rawName;
+        if (name.isEmpty) continue;
+        // 忽略 macOS / Windows 压缩时附带的系统元数据目录或文件
+        final segments = name.split('/');
+        if (segments.first == '__MACOSX' ||
+            _ignored.contains(segments.last.toLowerCase())) {
+          continue;
+        }
         _recordPath(paths, name, isFile: !isDirectory);
-        if (files.containsKey(name) ||
-            (name != _descriptor &&
-                !name.startsWith('$_payload/') &&
-                !(name == _payload && isDirectory))) {
+        if (files.containsKey(name)) {
           throw FormatException('资料包内有重名文件或无效目录：$name');
         }
         files[name] = isDirectory ? null : entry;
@@ -167,19 +172,58 @@ class LibraryPackage {
         }
         total += size;
       }
+
+      if (files.isEmpty) {
+        throw FormatException('资料包内没有文档库');
+      }
+
+      final String folder;
+      final String stripPrefix;
       final descriptor = files.remove(_descriptor);
-      if (descriptor == null || descriptor.uncompressedSize > 16 * 1024) {
-        throw FormatException('请选择 Flstudy 导出的资料包');
+      if (descriptor != null) {
+        // 标准 Flstudy 资料包（.fldoc.zip）
+        if (descriptor.uncompressedSize > 16 * 1024) {
+          throw FormatException('请选择 Flstudy 导出的资料包');
+        }
+        for (final entry in files.entries) {
+          final name = entry.key;
+          final isDir = entry.value == null;
+          if (!name.startsWith('$_payload/') && !(name == _payload && isDir)) {
+            throw FormatException('资料包内有重名文件或无效目录：$name');
+          }
+        }
+        final metadata = jsonDecode(
+          utf8.decode(descriptor.getStream().toUint8List()),
+        );
+        if (metadata is! Map || metadata['format'] != _format) {
+          throw FormatException('不支持此资料包版本');
+        }
+        final rawFolder = metadata['folder'];
+        if (rawFolder is! String) throw FormatException('资料包缺少文档库目录名');
+        _checkSegment(rawFolder, libraryFolder: true);
+        folder = rawFolder;
+        stripPrefix = '$_payload/';
+        files.remove(_payload);
+      } else {
+        // 兼容普通 .zip 文档库压缩包（单顶层目录或根目录平铺 Markdown / manifest.json）
+        final topSegments = <String>{};
+        var hasNestedUnderSingleTop = false;
+        for (final name in files.keys) {
+          final parts = name.split('/');
+          topSegments.add(parts.first);
+          if (parts.length > 1) hasNestedUnderSingleTop = true;
+        }
+        if (topSegments.length == 1 && hasNestedUnderSingleTop) {
+          final singleTop = topSegments.first;
+          _checkSegment(singleTop, libraryFolder: true);
+          folder = singleTop;
+          stripPrefix = '$singleTop/';
+          files.remove(singleTop);
+        } else {
+          folder = _deriveFolderFromZipName(source);
+          stripPrefix = '';
+        }
       }
-      final metadata = jsonDecode(
-        utf8.decode(descriptor.getStream().toUint8List()),
-      );
-      if (metadata is! Map || metadata['format'] != _format) {
-        throw FormatException('不支持此资料包版本');
-      }
-      final folder = metadata['folder'];
-      if (folder is! String) throw FormatException('资料包缺少文档库目录名');
-      _checkSegment(folder, libraryFolder: true);
 
       final existing = Directory(p.join(destination, folder));
       if (existing.existsSync()) {
@@ -195,9 +239,15 @@ class LibraryPackage {
       try {
         final libraryDir = Directory(p.join(staging.path, folder))
           ..createSync();
-        files.remove(_payload);
+        final relativeFiles = <String, ZipFile?>{};
         for (final MapEntry(key: name, value: entry) in files.entries) {
-          final relative = name.substring(_payload.length + 1);
+          final relative = stripPrefix.isEmpty
+              ? name
+              : (name.startsWith(stripPrefix)
+                  ? name.substring(stripPrefix.length)
+                  : name);
+          if (relative.isEmpty) continue;
+          relativeFiles[relative] = entry;
           final target = p.joinAll([libraryDir.path, ...relative.split('/')]);
           if (entry == null) {
             Directory(target).createSync(recursive: true);
@@ -216,8 +266,8 @@ class LibraryPackage {
           staging.path,
           eagerPageMetas: false,
         );
-        if (library == null) throw FormatException('资料包内没有文档库');
-        _checkLibrary(library, (path) => files['$_payload/$path'] != null);
+        if (library == null) throw FormatException('资料包内未找到有效的 Markdown 文档或 manifest.json');
+        _checkLibrary(library, (path) => relativeFiles[path] != null);
         try {
           staging.renameSync(destination);
         } on FileSystemException {
@@ -297,5 +347,21 @@ class LibraryPackage {
         (libraryFolder && name.startsWith('.'))) {
       throw FormatException('资料包包含不兼容的路径：$name');
     }
+  }
+
+  static String _deriveFolderFromZipName(String sourcePath) {
+    var base = p.basename(sourcePath).trim();
+    if (base.toLowerCase().endsWith(suffix)) {
+      base = base.substring(0, base.length - suffix.length);
+    } else if (base.toLowerCase().endsWith('.zip')) {
+      base = base.substring(0, base.length - 4);
+    }
+    base = base
+        .replaceAll(_forbidden, '-')
+        .replaceAll(RegExp(r'^[\s.]+|[\s.]+$'), '');
+    if (base.isEmpty || _reserved.hasMatch(base.split('.').first.trimRight())) {
+      return 'imported-library';
+    }
+    return base;
   }
 }
