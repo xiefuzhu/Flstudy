@@ -198,11 +198,18 @@ class OpenAiClient {
       _checkStatus(resp.statusCode, responseBody);
       final decoded = jsonDecode(responseBody);
       final choices = decoded is Map ? decoded['choices'] : null;
-      if (choices is List && choices.isNotEmpty) {
-        final msg = choices.first is Map ? choices.first['message'] : null;
-        if (msg is Map && msg['content'] is String) {
-          return msg['content'] as String;
+      if (choices is List && choices.isNotEmpty && choices.first is Map) {
+        final first = choices.first as Map;
+        final msg = first['message'];
+        if (msg is Map) {
+          final extracted = _extractMessageText(msg['content']);
+          if (extracted.isNotEmpty) return extracted;
+          // 某些思考/联网中转模型在非流式模式下仅填充 reasoning_content 或 reasoning
+          final fallbackReasoning = _extractMessageText(msg['reasoning_content'] ?? msg['reasoning']);
+          if (fallbackReasoning.isNotEmpty) return fallbackReasoning;
         }
+        final legacyText = _extractMessageText(first['text']);
+        if (legacyText.isNotEmpty) return legacyText;
       }
       return '';
     } on AiException {
@@ -227,6 +234,24 @@ class OpenAiClient {
     } finally {
       closeClient();
     }
+  }
+
+  /// 兼容 OpenAI 字符串 `content` 与多段 `[{"type":"text","text":"..."}]` 数组响应。
+  static String _extractMessageText(Object? raw) {
+    if (raw is String) return raw;
+    if (raw is List) {
+      final buf = StringBuffer();
+      for (final part in raw) {
+        if (part is String) {
+          buf.write(part);
+        } else if (part is Map) {
+          final text = part['text'] ?? part['content'];
+          if (text is String) buf.write(text);
+        }
+      }
+      return buf.toString();
+    }
+    return '';
   }
 
   /// Tests chat model connection with a 1-token ping and returns latency in ms.

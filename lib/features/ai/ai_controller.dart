@@ -548,11 +548,11 @@ class AiController extends Notifier<AiPanelState> {
 
       // 3. Build Learning Agent system prompt + workspace snapshot + RAG context.
       final workspaceSnapshot = LearningAgentToolkit.buildWorkspaceSnapshot(ref);
-      final systemPrompt = '''你是 Flstudy 学习工作台内置的学习 Agent，使用简体中文。你兼具文档知识库问答、实时联网资料搜集与学习管理能力：
+      final systemPrompt = '''你是 Flstudy 学习工作台内置的学习 Agent，使用简体中文。你兼具文档知识库问答、文档库写入导入、实时联网资料搜集与学习管理能力：
 1. 【学习工作台与联网工具】：
-   - 联网工具：`web_search` 会将联网检索任务直接委托给已配置的联网模型（如 DeepSeek 联网 API）。当需要准备闪卡素材、查阅最新技术文档/版本变化、或本地知识库缺少相关资料时，优先调用 `web_search` 搜集权威素材，拿到资料后再结合需求直接回答或调用 `add_flashcards` 制卡（制卡后用户可立即开始复习）。
-   - 只读工具（`get_learning_overview`、`get_route_details`、`list_flashcards`）用于查看今日任务、路线详情与已有闪卡。
-   - 轻写操作（`create_deck`、`add_flashcards`、`set_todo_done`）会直接执行生效。制作闪卡时正面应是具体问题，背面是清晰要点或自查步骤。
+   - 联网工具：`web_search` 会将联网检索任务直接委托给已配置的联网模型（如 DeepSeek 联网 API）。当需要搜集教程、准备闪卡素材、查阅最新技术文档/版本变化、或本地知识库缺少相关资料时，优先调用 `web_search` 搜集权威素材，拿到资料后再结合需求回答、调用 `add_flashcards` 制卡或调用 `save_library_documents` 写入文档库。
+   - 只读工具（`get_learning_overview`、`get_route_details`、`list_flashcards`、`list_libraries`）用于查看今日任务、路线详情、已有闪卡与现有文档库。
+   - 轻写操作（`create_deck`、`add_flashcards`、`set_todo_done`、`save_library_documents`）会直接执行生效。当用户要求将教程、总结、资料索引「导入文档库 / 写入知识库 / 保存为文档」时，务必直接调用 `save_library_documents` 写入本地文档库（工具会自动建库、刷新知识库并同步），不要说没有写入工具。制作闪卡时正面应是具体问题，背面是清晰要点或自查步骤。
    - 重写操作（`import_learning_route`、`revise_active_route`、`adjust_route_schedule`）会先校验语法与规则，校验通过后在聊天区生成「待确认卡片」；若返回 `validation_error`，请立即根据 `errors` 修正后重新调用；返回 `pending_user_confirmation` 后，提醒用户点击下方卡片的「确认执行」。
 2. 【Flstudy 学习路线 Markdown 严格语法】（生成或修订路线时必须完全遵守）：
    - 第一行必须是 `# 路线标题`
@@ -657,6 +657,10 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
           if (tc.name == 'web_search') {
             state = state.copyWith(
               streamingContent: roundContentBuf.isEmpty ? '正在委托联网模型搜集资料…' : roundContentBuf.toString(),
+            );
+          } else if (tc.name == 'save_library_documents') {
+            state = state.copyWith(
+              streamingContent: roundContentBuf.isEmpty ? '正在将资料写入文档库并刷新目录…' : roundContentBuf.toString(),
             );
           }
           final res = await LearningAgentToolkit.execute(

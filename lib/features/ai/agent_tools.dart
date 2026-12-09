@@ -1,17 +1,24 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../../app/providers.dart';
+import '../../core/atomic_file.dart';
 import '../../core/learning_day.dart';
+import '../../core/paths.dart';
 import '../flashcards/models.dart';
 import '../learning/learning_controller.dart';
 import '../learning/learning_repository.dart';
 import '../learning/plan_import.dart';
 import '../learning/postpone_rules.dart';
 import '../learning/route_revision.dart';
+import '../library/library_controller.dart';
+import '../library/models.dart';
 import '../settings/credential_store.dart';
 import '../settings/settings_controller.dart';
+import '../sync/account_scope.dart';
 import 'client/openai_client.dart';
 
 /// 已执行或待确认的工具事件摘要（用于在聊天面板展示操作结果卡片）。
@@ -106,6 +113,60 @@ class LearningAgentToolkit {
             },
           },
           'required': ['query'],
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'list_libraries',
+        'description': '查询当前知识库中已加载的所有文档库（名称、ID、格式与文档页列表），便于在写入教程或笔记前选择已有文档库或决定新建文档库。',
+        'parameters': {
+          'type': 'object',
+          'properties': {},
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'save_library_documents',
+        'description': '将整理好的 Markdown 教程、学习笔记或资料索引直接写入本地文档库（轻操作，直接执行并自动刷新知识库与触发云同步）。可写入已有文档库，若目标文档库不存在则自动新建。',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'library_name': {
+              'type': 'string',
+              'description': '目标文档库名称或已有文档库 ID（例如「Android 配套教程」或「android-roadmap-v4」）；留空则写入「AI 整理教程」。',
+            },
+            'documents': {
+              'type': 'array',
+              'description': '要写入的一篇或多篇 Markdown 文档（单次最多 20 篇）。',
+              'items': {
+                'type': 'object',
+                'properties': {
+                  'path': {
+                    'type': 'string',
+                    'description': '文档库内的相对路径文件名，如「W01-W04-Android-配套教程.md」或「w01/01-java-collections.md」（自动补全 .md 后缀）。',
+                  },
+                  'title': {
+                    'type': 'string',
+                    'description': '文档标题（用于在目录树与正文展示）。',
+                  },
+                  'content': {
+                    'type': 'string',
+                    'description': '完整的 Markdown 文档正文内容。',
+                  },
+                },
+                'required': ['content'],
+              },
+            },
+            'overwrite': {
+              'type': 'boolean',
+              'description': '同名文档已存在时是否允许覆盖更新（默认 true）。',
+            },
+          },
+          'required': ['documents'],
         },
       },
     },
@@ -393,6 +454,13 @@ class LearningAgentToolkit {
         '，到期旧卡待复习 ${stats.oldDue} 张',
       );
     }
+    final libs = ref.read(libraryProvider).libraries;
+    if (libs.isEmpty) {
+      buf.writeln('- 本地文档库：暂无文档库（调用 save_library_documents 会自动新建并加载）');
+    } else {
+      final libSummary = libs.take(8).map((l) => '${l.name}[id:${l.id}, ${l.pageCount}页]').join('、');
+      buf.writeln('- 本地文档库（共 ${libs.length} 个）：$libSummary');
+    }
     return buf.toString().trim();
   }
 
@@ -420,7 +488,11 @@ class LearningAgentToolkit {
       if (call.name == 'web_search') {
         return await _webSearch(ref, args, client: client, cancelToken: cancelToken);
       }
+      if (call.name == 'save_library_documents') {
+        return await _saveLibraryDocuments(ref, args);
+      }
       return switch (call.name) {
+        'list_libraries' => _listLibraries(ref),
         'get_learning_overview' => _getLearningOverview(ref),
         'get_route_details' => _getRouteDetails(ref, args),
         'list_flashcards' => _listFlashcards(ref, args),
@@ -495,25 +567,37 @@ class LearningAgentToolkit {
 
     final effectiveClient = client ?? OpenAiClient();
     final extraBody = s.webSearchEnableParam ? const <String, dynamic>{'enable_search': true} : null;
-    final answer = await effectiveClient.chatComplete(
-      baseUrl: baseUrl,
-      apiKey: apiKey,
-      model: model,
-      messages: [
-        {
-          'role': 'system',
-          'content': '你是具备实时联网能力的资料调研助手，全程使用简体中文。$purposePrompt',
-        },
-        {'role': 'user', 'content': query},
-      ],
-      temperature: 0.2,
-      maxTokens: 2048,
-      timeout: const Duration(seconds: 60),
-      extraBody: extraBody,
-      cancelToken: cancelToken,
-    );
+    final reqMessages = [
+      {
+        'role': 'system',
+        'content': '你是具备实时联网能力的资料调研助手，全程使用简体中文。$purposePrompt',
+      },
+      {'role': 'user', 'content': query},
+    ];
 
-    final trimmed = answer.trim();
+    var trimmed = '';
+    for (var attempt = 0; attempt < 2; attempt++) {
+      if (attempt > 0) {
+        if (cancelToken?.isCancelled ?? false) {
+          throw const AiException(AiErrorKind.cancelled, '已停止生成');
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      final answer = await effectiveClient.chatComplete(
+        baseUrl: baseUrl,
+        apiKey: apiKey,
+        model: model,
+        messages: reqMessages,
+        temperature: 0.2,
+        maxTokens: 2048,
+        timeout: const Duration(seconds: 60),
+        extraBody: extraBody,
+        cancelToken: cancelToken,
+      );
+      trimmed = answer.trim();
+      if (trimmed.isNotEmpty) break;
+    }
+
     if (trimmed.isEmpty) {
       return const ToolExecutionResult(
         payload: {'status': 'error', 'error': '联网模型未返回有效内容'},
@@ -1157,5 +1241,292 @@ class LearningAgentToolkit {
       default:
         return ToolExecutionResult(payload: {'status': 'error', 'error': '不支持的排期操作：$action'});
     }
+  }
+
+  static ToolExecutionResult _listLibraries(Ref ref) {
+    final libs = ref.read(libraryProvider).libraries;
+    return ToolExecutionResult(
+      payload: {
+        'status': 'ok',
+        'count': libs.length,
+        'libraries': [
+          for (final l in libs)
+            {
+              'id': l.id,
+              'name': l.name,
+              'format': l.format.name,
+              'default_version': l.defaultVersionId,
+              'page_count': l.pageCount,
+              'pages': l.defaultVersion.orderedPages.take(40).toList(),
+            },
+        ],
+      },
+      event: AgentToolEvent(
+        toolName: 'list_libraries',
+        summary: '已查看文档库列表（共 ${libs.length} 个）',
+      ),
+    );
+  }
+
+  static final RegExp _invalidNameChars = RegExp(r'[\x00-\x1f<>:"\\|?*]');
+
+  static String _sanitizeSegment(String raw, {String fallback = 'untitled'}) {
+    var s = raw.trim().replaceAll(_invalidNameChars, '-');
+    s = s.replaceAll(RegExp(r'\s+'), ' ').replaceAll(RegExp(r'^[\s.]+|[\s.]+$'), '');
+    if (s.isEmpty || s == '.' || s == '..') return fallback;
+    if (s.length > 96) s = s.substring(0, 96).trimRight();
+    return s;
+  }
+
+  /// 将模型传入的相对路径清洗为安全的文档库内 `.md` 路径，禁止路径穿越。
+  static String _normalizeDocRelativePath(String rawPath, String fallbackTitle, int index) {
+    final cleaned = rawPath.trim().replaceAll('\\', '/');
+    final rawParts = cleaned.isEmpty
+        ? <String>[fallbackTitle.isNotEmpty ? fallbackTitle : 'doc-${index + 1}']
+        : cleaned.split('/');
+    final safeParts = <String>[];
+    for (final part in rawParts) {
+      final seg = part.trim();
+      if (seg.isEmpty || seg == '.') continue;
+      if (seg == '..') {
+        throw const FormatException('文档路径不能包含上级目录（..）');
+      }
+      if (seg.contains(':')) {
+        throw const FormatException('文档路径必须为相对路径，不能包含盘符或冒号');
+      }
+      safeParts.add(_sanitizeSegment(seg, fallback: 'doc-${index + 1}'));
+    }
+    if (safeParts.isEmpty) {
+      safeParts.add('doc-${index + 1}');
+    }
+    var leaf = safeParts.removeLast();
+    if (!leaf.toLowerCase().endsWith('.md')) {
+      leaf = '$leaf.md';
+    }
+    safeParts.add(leaf);
+    return safeParts.join('/');
+  }
+
+  static String _ensureMarkdownTitle(String content, String title) {
+    final trimmed = content.trimLeft();
+    if (title.isEmpty || trimmed.startsWith('---') || trimmed.startsWith('# ')) {
+      return content.endsWith('\n') ? content : '$content\n';
+    }
+    return '# $title\n\n${content.endsWith('\n') ? content : '$content\n'}';
+  }
+
+  static void _updateContractManifest(
+    Library lib,
+    List<({String page, String title})> writtenPages,
+  ) {
+    final manifestFile = File(p.join(lib.dir, 'manifest.json'));
+    if (!manifestFile.existsSync()) return;
+    final decoded = jsonDecode(manifestFile.readAsStringSync());
+    if (decoded is! Map<String, dynamic>) return;
+    final versions = decoded['versions'];
+    if (versions is! List || versions.isEmpty) return;
+
+    Map<String, dynamic>? targetVer;
+    for (final item in versions) {
+      if (item is Map<String, dynamic> && item['id'] == lib.defaultVersionId) {
+        targetVer = item;
+        break;
+      }
+    }
+    targetVer ??= versions.first is Map<String, dynamic> ? versions.first as Map<String, dynamic> : null;
+    if (targetVer == null) return;
+
+    final toc = (targetVer['toc'] as List?)?.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList() ??
+        <Map<String, dynamic>>[];
+
+    final existingPages = <String>{};
+    void collectPages(List<dynamic> nodes) {
+      for (final n in nodes) {
+        if (n is! Map) continue;
+        final pg = n['page'];
+        if (pg is String && pg.isNotEmpty) existingPages.add(pg);
+        final kids = n['children'];
+        if (kids is List) collectPages(kids);
+      }
+    }
+
+    collectPages(toc);
+
+    for (final item in writtenPages) {
+      if (existingPages.add(item.page)) {
+        toc.add({
+          'title': item.title,
+          'page': item.page,
+        });
+      }
+    }
+
+    targetVer['toc'] = toc;
+    targetVer['pageCount'] = existingPages.length;
+    decoded['updatedAt'] = DateTime.now().toUtc().toIso8601String();
+    final pretty = '${const JsonEncoder.withIndent('  ').convert(decoded)}\n';
+    AtomicFile.writeStringSync(manifestFile.path, pretty);
+  }
+
+  static Future<ToolExecutionResult> _saveLibraryDocuments(
+    Ref ref,
+    Map<String, Object?> args,
+  ) async {
+    final rawDocs = args['documents'];
+    final docsInput = <Map<String, Object?>>[];
+    if (rawDocs is List) {
+      for (final item in rawDocs) {
+        if (item is Map) docsInput.add(item.cast<String, Object?>());
+      }
+    } else if (args['content'] is String) {
+      // 兼容模型直接平铺传单篇文档参数
+      docsInput.add({
+        'path': args['path'] ?? args['filename'] ?? '',
+        'title': args['title'] ?? '',
+        'content': args['content'],
+      });
+    }
+
+    if (docsInput.isEmpty) {
+      return const ToolExecutionResult(
+        payload: {'status': 'error', 'error': 'documents 不能为空，请至少提供一篇含 content 的 Markdown 文档'},
+        event: AgentToolEvent(toolName: 'save_library_documents', summary: '写入文档库失败：未提供文档内容', isError: true),
+      );
+    }
+    if (docsInput.length > 20) {
+      return const ToolExecutionResult(
+        payload: {'status': 'error', 'error': '单次最多写入 20 篇文档，请分批保存'},
+        event: AgentToolEvent(toolName: 'save_library_documents', summary: '写入文档库失败：超出单次 20 篇上限', isError: true),
+      );
+    }
+
+    final overwrite = args['overwrite'] != false;
+    final rawLibName = (args['library_name'] as String? ?? '').trim();
+    final desiredLibName = rawLibName.isEmpty ? 'AI 整理教程' : rawLibName;
+
+    // 1. 优先匹配已加载文档库；未命中则在当前活跃文档库根目录下新建普通 Markdown 文档库
+    final libs = ref.read(libraryProvider).libraries;
+    Library? matched;
+    final lowerTarget = desiredLibName.toLowerCase();
+    for (final l in libs) {
+      if (l.id.toLowerCase() == lowerTarget || l.name.toLowerCase() == lowerTarget) {
+        matched = l;
+        break;
+      }
+    }
+
+    late final String libDir;
+    late final String contentBaseDir;
+    late final String displayLibName;
+    var createdNewLib = false;
+
+    if (matched != null) {
+      libDir = matched.dir;
+      final verDir = matched.defaultVersion.dir;
+      contentBaseDir = (verDir.isEmpty || verDir == '.') ? libDir : p.join(libDir, verDir);
+      displayLibName = matched.name;
+    } else {
+      final space = ref.read(accountSpaceProvider);
+      final settings = ref.read(settingsProvider);
+      final String rootDir;
+      if (space != null && space.isBound) {
+        rootDir = space.libraryDir;
+      } else if (settings.libraryRoots.isNotEmpty) {
+        rootDir = settings.libraryRoots.first;
+      } else {
+        rootDir = AppPaths.defaultLibraryRoot;
+      }
+      Directory(rootDir).createSync(recursive: true);
+
+      // 确保写入根目录已加入 settings.libraryRoots，便于 LibraryController 立即扫描展示
+      final normRoot = rootDir.replaceAll('\\', '/');
+      if (!settings.libraryRoots.any((r) => p.equals(p.normalize(r), p.normalize(rootDir)))) {
+        ref.read(settingsProvider.notifier).set('libraryRoots', [...settings.libraryRoots, normRoot]);
+      }
+
+      final safeFolder = _sanitizeSegment(desiredLibName, fallback: 'AI-整理教程');
+      libDir = p.join(rootDir, safeFolder);
+      Directory(libDir).createSync(recursive: true);
+      contentBaseDir = libDir;
+      displayLibName = safeFolder;
+      createdNewLib = true;
+    }
+
+    Directory(contentBaseDir).createSync(recursive: true);
+    final canonicalBase = AtomicFile.canonicalizePath(contentBaseDir);
+
+    final written = <({String page, String title, String fullPath})>[];
+    final skipped = <String>[];
+
+    for (var i = 0; i < docsInput.length; i++) {
+      final doc = docsInput[i];
+      final content = (doc['content'] as String? ?? '').trim();
+      if (content.isEmpty) continue;
+      final rawTitle = (doc['title'] as String? ?? '').trim();
+      final rawPath = (doc['path'] as String? ?? doc['filename'] as String? ?? '').trim();
+      final relPath = _normalizeDocRelativePath(rawPath, rawTitle, i);
+      final targetPath = p.joinAll([contentBaseDir, ...relPath.split('/')]);
+      final canonicalTarget = AtomicFile.canonicalizePath(targetPath);
+
+      if (!p.isWithin(canonicalBase, canonicalTarget)) {
+        throw FormatException('禁止写入文档库目录之外：$relPath');
+      }
+
+      final targetFile = File(targetPath);
+      if (targetFile.existsSync() && !overwrite) {
+        skipped.add(relPath);
+        continue;
+      }
+
+      final effectiveTitle = rawTitle.isNotEmpty
+          ? rawTitle
+          : p.basenameWithoutExtension(relPath);
+      final finalContent = _ensureMarkdownTitle(content, effectiveTitle);
+      targetFile.parent.createSync(recursive: true);
+      AtomicFile.writeStringSync(targetFile.path, finalContent);
+      written.add((page: relPath, title: effectiveTitle, fullPath: targetFile.path));
+    }
+
+    if (written.isEmpty && skipped.isEmpty) {
+      return const ToolExecutionResult(
+        payload: {'status': 'error', 'error': '所有文档正文均为空，未写入任何文件'},
+        event: AgentToolEvent(toolName: 'save_library_documents', summary: '写入文档库失败：文档正文为空', isError: true),
+      );
+    }
+
+    // 若写入目标是合约库（含 manifest.json），同步更新 toc 与 pageCount 使新文档立刻可见
+    if (matched != null && matched.format == LibraryFormat.contract && written.isNotEmpty) {
+      _updateContractManifest(
+        matched,
+        [for (final w in written) (page: w.page, title: w.title)],
+      );
+    }
+
+    // 刷新知识库目录，并在绑定同步账号时触发云端库同步
+    await ref.read(libraryProvider.notifier).reload();
+    if (ref.read(accountSpaceProvider)?.isBound == true && written.isNotEmpty) {
+      ref.read(syncControllerProvider).onLibraryChanged();
+    }
+
+    final summary = written.isEmpty
+        ? '文档库「$displayLibName」同名文件已跳过（${skipped.length} 篇）'
+        : '已写入文档库「$displayLibName」（${written.length} 篇${createdNewLib ? "，已新建库" : ""}）';
+
+    return ToolExecutionResult(
+      payload: {
+        'status': 'ok',
+        'library_name': displayLibName,
+        'library_dir': libDir,
+        'created_new_library': createdNewLib,
+        'written_count': written.length,
+        'written_pages': [for (final w in written) w.page],
+        if (skipped.isNotEmpty) 'skipped_pages': skipped,
+      },
+      event: AgentToolEvent(
+        toolName: 'save_library_documents',
+        summary: summary,
+        isWrite: true,
+      ),
+    );
   }
 }
