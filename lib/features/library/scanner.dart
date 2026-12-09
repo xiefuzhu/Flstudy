@@ -52,6 +52,52 @@ class LibraryScanner {
     for (final root in roots) {
       final rootDir = Directory(root);
       if (!rootDir.existsSync()) continue;
+      final normRoot = p.normalize(rootDir.path);
+      if (excludedDirs.contains(normRoot)) continue;
+
+      // 若用户直接指定了单个文档库文件夹（本身包含 manifest.json 或直接放了 .md 文件），直接加载该目录
+      final hasRootManifest = File(p.join(normRoot, 'manifest.json')).existsSync();
+      var hasDirectMarkdown = false;
+      if (!hasRootManifest) {
+        try {
+          hasDirectMarkdown = rootDir
+              .listSync(followLinks: false)
+              .whereType<File>()
+              .any((f) => f.path.toLowerCase().endsWith('.md'));
+        } catch (e) {
+          errors[root] = '无法读取库根目录：$e';
+          continue;
+        }
+      }
+      if (hasRootManifest || hasDirectMarkdown) {
+        Library? selfLib;
+        if (onlyDirs != null && !onlyDirs.contains(normRoot) && previous.containsKey(normRoot)) {
+          selfLib = previous[normRoot];
+        } else {
+          try {
+            selfLib = loadLibrary(normRoot, p.dirname(normRoot), eagerPageMetas: eagerPageMetas);
+          } catch (e) {
+            final prev = previous[normRoot];
+            errors[normRoot] = e.toString();
+            if (prev != null) {
+              prev.loadWarning = 'manifest 加载失败，显示上次成功的状态：$e';
+              selfLib = prev;
+            }
+          }
+        }
+        if (selfLib != null) {
+          final firstRoot = seenIds[selfLib.id];
+          if (firstRoot != null) {
+            selfLib.duplicateOfRoot = root;
+          } else {
+            selfLib.duplicateOfRoot = null;
+            seenIds[selfLib.id] = root;
+          }
+          libs.add(selfLib);
+        }
+        continue;
+      }
+
       List<Directory> dirs;
       try {
         dirs = rootDir.listSync(followLinks: false).whereType<Directory>().toList()

@@ -4,13 +4,18 @@ import 'dart:io';
 import 'package:flstudy/app/providers.dart';
 import 'package:flstudy/core/database.dart';
 import 'package:flstudy/core/learning_database.dart';
+import 'package:flstudy/core/paths.dart';
 import 'package:flstudy/features/ai/agent_tools.dart';
 import 'package:flstudy/features/ai/client/openai_client.dart';
 import 'package:flstudy/features/library/library_controller.dart';
+import 'package:flstudy/features/library/scanner.dart';
 import 'package:flstudy/features/settings/credential_store.dart';
 import 'package:flstudy/features/settings/settings_controller.dart';
 import 'package:flstudy/features/settings/settings_model.dart';
 import 'package:flstudy/features/settings/settings_store.dart';
+import 'package:flstudy/features/sync/account_scope.dart';
+import 'package:flstudy/features/sync/account_spaces.dart';
+import 'package:flstudy/features/sync/sync_client.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -354,5 +359,114 @@ void main() {
     );
     expect(badRes.payload['status'], 'error');
     expect(badRes.event?.isError, isTrue);
+  });
+
+  test('绑定账号后可直接指定空文件夹或单个文档库文件夹，且 AI 写入优先落入该文件夹', () async {
+    final tmp = Directory.systemTemp.createTempSync('flstudy_custom_empty_root_');
+    addTearDown(() => tmp.deleteSync(recursive: true));
+
+    final supportDir = Directory(p.join(tmp.path, 'support'))..createSync(recursive: true);
+    final defaultLibDir = Directory(p.join(tmp.path, 'default_lib'))..createSync(recursive: true);
+    final customEmptyDir = Directory(p.join(tmp.path, 'my_empty_docs'))..createSync(recursive: true);
+    final singleDocLibDir = Directory(p.join(tmp.path, 'single_note_folder'))..createSync(recursive: true);
+    File(p.join(singleDocLibDir.path, 'notes.md')).writeAsStringSync('# 独立笔记\n内容');
+
+    final paths = await AppPaths.init(
+      overrideSupportDir: supportDir.path,
+      overrideDefaultLibraryRoot: defaultLibDir.path,
+    );
+    final creds = MemoryCredentialStore();
+    await creds.warmUp();
+    final spaces = AccountSpaces.open(paths, creds);
+    addTearDown(spaces.dispose);
+
+    // 绑定两个账号：验证当前账号可挂载普通外部空文件夹，但仍禁止挂载另一个账号的内部目录
+    spaces.addOrUpdateBinding(
+      'https://sync.example.invalid',
+      const PairResult(token: 'tok-b', deviceId: 'dev-b', accountId: 'acc-b', accountName: '账号B'),
+      deviceName: 'PC',
+    );
+    final otherAccountDir = spaces.active.libraryDir;
+    spaces.addOrUpdateBinding(
+      'https://sync.example.invalid',
+      const PairResult(token: 'tok-a', deviceId: 'dev-a', accountId: 'acc-a', accountName: '账号A'),
+      deviceName: 'PC',
+    );
+    final activeSpace = spaces.active;
+    expect(activeSpace.isBound, isTrue);
+
+    final docDb = AppDatabase.inMemory();
+    final learnDb = LearningDatabase.inMemory();
+    final settingsStore = SettingsStore(p.join(supportDir.path, 'settings.json'));
+    settingsStore.save(AppSettings.defaultSettings());
+    addTearDown(() {
+      docDb.close();
+      learnDb.close();
+    });
+
+    final container = ProviderContainer(
+      overrides: [
+        databaseProvider.overrideWithValue(docDb),
+        learningDatabaseProvider.overrideWithValue(learnDb),
+        settingsStoreProvider.overrideWithValue(settingsStore),
+        accountSpaceProvider.overrideWithValue(activeSpace),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    late Ref testRef;
+    final refProbe = Provider<void>((ref) => testRef = ref);
+    container.read(refProbe);
+
+    // 1. 尝试加入空文件夹、单个文档库目录与其他账号内部目录：前两个保留，跨账号目录被拦截
+    final customNorm = customEmptyDir.path.replaceAll('\\', '/');
+    final singleNorm = singleDocLibDir.path.replaceAll('\\', '/');
+    final otherNorm = otherAccountDir.replaceAll('\\', '/');
+    container.read(settingsProvider.notifier).set('libraryRoots', [
+      ...container.read(settingsProvider).libraryRoots,
+      singleNorm,
+      customNorm,
+      otherNorm,
+    ]);
+
+    final savedRoots = container.read(settingsProvider).libraryRoots;
+    expect(savedRoots, contains(customNorm));
+    expect(savedRoots, contains(singleNorm));
+    expect(savedRoots, isNot(contains(otherNorm)));
+
+    // 2. 扫描空文件夹不报错，且单文档库目录本身能直接被识别加载
+    final scanned = LibraryScanner.scan([customEmptyDir.path, singleDocLibDir.path]);
+    expect(scanned.errors, isEmpty);
+    expect(scanned.libraries.map((l) => l.name), contains('single_note_folder'));
+
+    // 3. AI 写入新文档库时，优先落入用户最近指定的空文件夹 customEmptyDir
+    await container.read(libraryProvider.notifier).reload();
+    final writeRes = await LearningAgentToolkit.execute(
+      ref: testRef,
+      sessionId: 's4',
+      call: ToolCallSpec(
+        id: 'w-custom',
+        name: 'save_library_documents',
+        arguments: jsonEncode({
+          'library_name': 'W01-W04 配套教程',
+          'documents': [
+            {
+              'path': '01-java-collections.md',
+              'title': 'Java 集合教程',
+              'content': '内容要点',
+            },
+          ],
+        }),
+      ),
+    );
+    expect(writeRes.payload['status'], 'ok');
+    expect(
+      p.isWithin(customEmptyDir.path, writeRes.payload['library_dir'] as String),
+      isTrue,
+    );
+    expect(
+      File(p.join(customEmptyDir.path, 'W01-W04 配套教程', '01-java-collections.md')).existsSync(),
+      isTrue,
+    );
   });
 }

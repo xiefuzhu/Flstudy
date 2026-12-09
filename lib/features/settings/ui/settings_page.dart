@@ -657,10 +657,18 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
   Widget _buildLibraries(AppSettings s, SettingsController ctl) {
     final roots = s.libraryRoots;
+    final isBound = ref.read(accountSpaceProvider)?.isBound == true;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const _SectionTitle('文档库根目录'),
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Text(
+            '可直接指定任意本机文件夹（支持空文件夹或单个文档库目录），放入 Markdown 或由 AI 写入教程后会自动加载。',
+            style: TextStyle(fontSize: 12.5, color: FluentTheme.of(context).resources.textFillColorSecondary),
+          ),
+        ),
         for (final r in roots)
           _SettingTile(
             title: r,
@@ -687,25 +695,41 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           runSpacing: 8,
           children: [
             FilledButton(
+              key: const ValueKey('settings-add-library-root-btn'),
               onPressed: () async {
                 if (_mobile) {
                   await importAndroidLibrary(ref, context);
                   return;
                 }
-                if (ref.read(accountSpaceProvider)?.isBound == true) {
-                  await ref.read(libraryTransferProvider).adoptFolders(context);
-                  return;
-                }
-                final dir = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库根目录');
+                final dir = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库文件夹（支持空文件夹）');
                 if (!mounted || dir == null || dir.trim().isEmpty) return;
                 final norm = dir.replaceAll('\\', '/');
-                if (!roots.contains(norm)) {
-                  ctl.set('libraryRoots', [...roots, norm]);
+                if (roots.any((r) => r.toLowerCase() == norm.toLowerCase())) {
+                  ref.read(noticeProvider.notifier).show('该文档库文件夹已在列表中：$norm');
+                  return;
+                }
+                ctl.set('libraryRoots', [...roots, norm]);
+                final updated = ref.read(settingsProvider).libraryRoots;
+                if (updated.any((r) => r.toLowerCase() == norm.toLowerCase())) {
+                  ref.read(noticeProvider.notifier).show('已指定文档库文件夹：$norm');
+                  if (isBound) {
+                    ref.read(syncControllerProvider).onLibraryChanged();
+                  }
+                } else {
+                  ref.read(noticeProvider.notifier).show(
+                    '不能选择软件内部账号数据目录，请选择其他本机文件夹',
+                    isError: true,
+                  );
                 }
               },
-              child: Text(_mobile || ref.read(accountSpaceProvider)?.isBound == true ? '导入文件夹' : '添加根目录'),
+              child: Text(_mobile ? '导入文件夹' : '指定文档库文件夹'),
             ),
-            if (ref.read(accountSpaceProvider)?.isBound == true && ctl.localImportRoots.isNotEmpty)
+            if (!_mobile && isBound)
+              Button(
+                onPressed: () => ref.read(libraryTransferProvider).adoptFolders(context),
+                child: const Text('导入成型资料到云空间'),
+              ),
+            if (isBound && ctl.localImportRoots.isNotEmpty)
               Button(
                 onPressed: () => ref.read(libraryTransferProvider).adoptFolders(context, sources: ctl.localImportRoots),
                 child: const Text('从本机离线库选取资料'),

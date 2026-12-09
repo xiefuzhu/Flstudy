@@ -1428,8 +1428,21 @@ class LearningAgentToolkit {
     } else {
       final space = ref.read(accountSpaceProvider);
       final settings = ref.read(settingsProvider);
+      // 若用户显式指定了自定义本机文档库文件夹（不在内部账号空间下），优先写入最近指定的自定义目录
+      String? customUserRoot;
+      final spaceDir = space == null ? null : AtomicFile.canonicalizePath(space.directory);
+      for (final candidate in settings.libraryRoots.reversed) {
+        final norm = AtomicFile.canonicalizePath(candidate);
+        if (spaceDir != null && (p.equals(norm, spaceDir) || p.isWithin(spaceDir, norm))) {
+          continue;
+        }
+        customUserRoot = candidate;
+        break;
+      }
       final String rootDir;
-      if (space != null && space.isBound) {
+      if (customUserRoot != null) {
+        rootDir = customUserRoot;
+      } else if (space != null && space.isBound) {
         rootDir = space.libraryDir;
       } else if (settings.libraryRoots.isNotEmpty) {
         rootDir = settings.libraryRoots.first;

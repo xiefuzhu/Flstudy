@@ -105,8 +105,12 @@ class SettingsController extends Notifier<AppSettings> {
       if (!p.isAbsolute(root)) return false;
       final target = AtomicFile.canonicalizePath(root);
       if (p.isWithin(own, target)) return true;
-      return !space.isBound && !p.equals(target, all) && !p.equals(target, own) &&
-          !p.isWithin(all, target) && !p.isWithin(target, all);
+      // 保留多账号空间隔离（禁止挂载 account_spaces 及其他账号目录），
+      // 同时允许当前账号显式指定任意本机文档库文件夹（含空文件夹）。
+      return !p.equals(target, all) &&
+          !p.equals(target, own) &&
+          !p.isWithin(all, target) &&
+          !p.isWithin(target, all);
     }).toList();
   }
 
