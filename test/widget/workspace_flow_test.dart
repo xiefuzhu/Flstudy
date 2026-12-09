@@ -216,14 +216,23 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
-    // 默认打开今日 + 底部五栏导航
-    expect(find.byKey(const ValueKey('android-bottom-nav')), findsOneWidget);
-    for (final label in ['今日', '闪卡', '知识库', '路线', '成长']) {
-      expect(find.text(label), findsWidgets);
-    }
+    // 默认打开今日：无底部大方块遮挡，保留左侧滑动把手并可右滑唤出电脑风格导航抽屉
+    expect(find.byKey(const ValueKey('android-bottom-nav')), findsNothing);
+    expect(find.byKey(const ValueKey('android-drawer-edge-handle')), findsOneWidget);
     expect(find.text('MY LEARNING SPACE'), findsNothing);
     expect(find.text('今日学习'), findsOneWidget);
     expect(find.text('测试样例'), findsOneWidget);
+
+    await tester.flingFrom(const Offset(24, 300), const Offset(220, 0), 900);
+    await tester.pumpAndSettle();
+    final drawer = find.byKey(const ValueKey('android-nav-drawer'));
+    expect(drawer, findsOneWidget);
+    for (final label in ['今日', '闪卡', '知识库', '路线', '成长', '设置']) {
+      expect(find.descendant(of: drawer, matching: find.text(label)), findsOneWidget);
+    }
+    await tester.tapAt(const Offset(330, 390));
+    await tester.pumpAndSettle();
+    expect(drawer, findsNothing);
 
     // 计划 Day 18、实际 Day 16 -> 显示落后 2 天、推迟按钮（余 3）
     expect(find.text('Day 16 / 168'), findsOneWidget);
@@ -268,9 +277,12 @@ void main() {
     expect(find.text('Day 17 / 168'), findsOneWidget);
     expect(find.text('落后 1 天'), findsOneWidget);
 
-    // 切到「成长」页 -> 右上角有设置入口，点击可进入学习同步设置
-    await tester.tap(find.text('成长').last);
+    // 右滑唤出抽屉切到「成长」页 -> 右上角有设置入口，点击可进入学习同步设置
+    await tester.flingFrom(const Offset(24, 300), const Offset(220, 0), 900);
     await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: drawer, matching: find.text('成长')));
+    await tester.pumpAndSettle();
+    expect(drawer, findsNothing);
     expect(find.byKey(const ValueKey('mobile-growth-settings-btn')), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('mobile-growth-settings-btn')));
     await tester.pumpAndSettle();

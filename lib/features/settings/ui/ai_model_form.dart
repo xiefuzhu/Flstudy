@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../../core/log.dart';
 import '../../ai/client/openai_client.dart';
@@ -33,6 +34,7 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
   List<String> _fetchedModels = const [];
   bool _fetchingModels = false;
   bool _testing = false;
+  bool _revealApiKey = false;
   String? _statusMsg;
   bool _statusError = false;
   String _maskedCurrent = '未配置';
@@ -293,6 +295,7 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
         const SizedBox(height: 4),
         TextBox(
           controller: _baseUrlCtrl,
+          contextMenuBuilder: platformTextContextMenuBuilder,
           placeholder: widget.isEmbedding ? 'https://api.siliconflow.cn/v1' : 'https://api.openai.com/v1',
         ),
         const SizedBox(height: 10),
@@ -316,12 +319,17 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
           ],
         ),
         const SizedBox(height: 4),
-        PasswordBox(
+        TextBox(
           controller: _apiKeyCtrl,
+          obscureText: !_revealApiKey,
+          contextMenuBuilder: platformTextContextMenuBuilder,
           placeholder: _maskedCurrent == '未配置'
               ? '输入 API Key（存入${_credentialStorageLabel()}）'
               : '留空保持已保存的密钥，或输入新密钥覆盖',
-          revealMode: PasswordRevealMode.peek,
+          suffix: IconButton(
+            icon: Icon(_revealApiKey ? FluentIcons.hide3 : FluentIcons.red_eye, size: 14),
+            onPressed: () => setState(() => _revealApiKey = !_revealApiKey),
+          ),
         ),
         const SizedBox(height: 10),
         const Text('模型名称', style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500)),
@@ -331,6 +339,7 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
             Expanded(
               child: TextBox(
                 controller: _modelCtrl,
+                contextMenuBuilder: platformTextContextMenuBuilder,
                 placeholder: widget.isEmbedding ? 'BAAI/bge-m3' : 'gpt-4o-mini / deepseek-chat / ...',
               ),
             ),

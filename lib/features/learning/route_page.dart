@@ -5,6 +5,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../../core/learning_day.dart';
 import '../ai/ai_controller.dart';
@@ -198,7 +199,11 @@ class _RoutePageState extends ConsumerState<RoutePage> {
               children: [
                 const Text('输入格式：YYYY-MM-DD（每天 04:00 换日）', style: TextStyle(fontSize: 13)),
                 const SizedBox(height: 8),
-                TextBox(controller: ctrl, placeholder: '2026-12-01'),
+                TextBox(
+                  controller: ctrl,
+                  contextMenuBuilder: platformTextContextMenuBuilder,
+                  placeholder: '2026-12-01',
+                ),
                 if (err != null) ...[
                   const SizedBox(height: 6),
                   Text(err!, style: TextStyle(fontSize: 12, color: Colors.red)),

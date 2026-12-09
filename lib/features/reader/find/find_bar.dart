@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/platform_text_menu.dart';
 import 'find_controller.dart';
 
 /// Floating in-page find bar (Ctrl+F) at the top-right of the reader (FR-FIND-01..06).
@@ -97,6 +98,7 @@ class _FindBarState extends ConsumerState<FindBar> {
               child: TextBox(
                 controller: _ctrl,
                 focusNode: _focus,
+                contextMenuBuilder: platformTextContextMenuBuilder,
                 autofocus: true,
                 textInputAction: TextInputAction.none,
                 onEditingComplete: () {},

@@ -4,6 +4,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../../app/theme.dart';
 import '../../library/models.dart';
@@ -409,6 +410,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
               child: TextBox(
                 controller: _inputCtrl,
                 focusNode: _inputFocus,
+                contextMenuBuilder: platformTextContextMenuBuilder,
                 placeholder: '提问、制闪卡或调整学习路线… (Enter 发送，Shift+Enter 换行)',
                 maxLines: 6,
                 minLines: 2,

@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../../core/learning_day.dart';
 import 'learning_controller.dart';
@@ -33,15 +34,29 @@ class GrowthPage extends ConsumerWidget {
               const SizedBox(height: 10),
               const Text('面试结果', style: TextStyle(fontSize: 13)),
               const SizedBox(height: 4),
-              TextBox(controller: resultCtrl, placeholder: '如：通过 / 需复盘'),
+              TextBox(
+                controller: resultCtrl,
+                contextMenuBuilder: platformTextContextMenuBuilder,
+                placeholder: '如：通过 / 需复盘',
+              ),
               const SizedBox(height: 8),
               const Text('评分（可选）', style: TextStyle(fontSize: 13)),
               const SizedBox(height: 4),
-              TextBox(controller: scoreCtrl, placeholder: '0 - 100'),
+              TextBox(
+                controller: scoreCtrl,
+                contextMenuBuilder: platformTextContextMenuBuilder,
+                placeholder: '0 - 100',
+              ),
               const SizedBox(height: 8),
               const Text('复盘备注', style: TextStyle(fontSize: 13)),
               const SizedBox(height: 4),
-              TextBox(controller: noteCtrl, minLines: 2, maxLines: 4, placeholder: '记录薄弱点与改进方向…'),
+              TextBox(
+                controller: noteCtrl,
+                contextMenuBuilder: platformTextContextMenuBuilder,
+                minLines: 2,
+                maxLines: 4,
+                placeholder: '记录薄弱点与改进方向…',
+              ),
             ],
           ),
         ),

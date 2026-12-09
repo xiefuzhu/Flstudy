@@ -4,6 +4,7 @@ import 'dart:math';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../sync/account_scope.dart';
 import '../sync/sync_controller.dart';
@@ -154,6 +155,7 @@ class _ShareComposerState extends State<_ShareComposer> {
               const SizedBox(height: 4),
               TextBox(
                 controller: _recipient,
+                contextMenuBuilder: platformTextContextMenuBuilder,
                 enabled: !_busy,
                 onChanged: (_) => setState(_changed),
               ),

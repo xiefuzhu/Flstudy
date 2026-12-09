@@ -1,5 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
 
+import '../../../app/platform_text_menu.dart';
 import '../learning_ai_client.dart';
 import '../plan_import.dart';
 import '../postpone_rules.dart';
@@ -112,6 +113,7 @@ class _LearningAssistantCardState extends State<LearningAssistantCard> {
               Expanded(
                 child: TextBox(
                   controller: _inputCtrl,
+                  contextMenuBuilder: platformTextContextMenuBuilder,
                   placeholder: '输入问题（如：如何拆解今天的任务？）…',
                   onSubmitted: (_) => widget.busy ? null : widget.onAsk(_kind, _inputCtrl.text),
                 ),

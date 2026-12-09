@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/fluent_nav_indicator.dart';
 import '../../app/learning_navigation.dart';
 import '../../app/providers.dart';
 import '../library/library_controller.dart';
@@ -22,6 +23,8 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
   final Set<String> _expanded = {};
   late double _width;
   String? _lastAutoExpandedPage;
+  bool _knowledgeDrawerExpanded = true;
+  bool _wasInKnowledge = false;
 
   @override
   void initState() {
@@ -61,10 +64,24 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
   }
 
   void _selectTab(LearningTab tab, NavState nav) {
+    final lnav = ref.read(learningNavProvider);
+    final alreadyInKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
+    if (tab == LearningTab.knowledge && !alreadyInKnowledge) {
+      setState(() => _knowledgeDrawerExpanded = true);
+    }
     ref.read(learningNavProvider.notifier).selectTab(tab);
     if (tab == LearningTab.knowledge && nav.view == AppView.settings) {
       ref.read(navigationProvider.notifier).goHome(push: false);
     }
+  }
+
+  void _toggleKnowledgeDrawer(NavState nav, bool inKnowledge) {
+    if (!inKnowledge) {
+      setState(() => _knowledgeDrawerExpanded = true);
+      _selectTab(LearningTab.knowledge, nav);
+      return;
+    }
+    setState(() => _knowledgeDrawerExpanded = !_knowledgeDrawerExpanded);
   }
 
   @override
@@ -80,10 +97,17 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     final bgColor = res.solidBackgroundFillColorBase;
 
     final inKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
+    if (inKnowledge && !_wasInKnowledge) {
+      // 通过快捷键、命令面板或外部链接切入知识库时自动展开目录面板
+      _knowledgeDrawerExpanded = true;
+    }
+    _wasInKnowledge = inKnowledge;
+
+    final activeNavKey = lnav.settingsOpen ? 'settings' : 'tab:${lnav.tab.name}';
 
     if (!settings.sidebarVisible) {
       if (settings.sidebarCollapsedMode == 'iconBar') {
-        return _buildIconRail(theme, borderColor, bgColor, nav, lnav);
+        return _buildIconRail(theme, borderColor, bgColor, nav, lnav, activeNavKey);
       }
       return const SizedBox.shrink(key: ValueKey('desktop-nav-rail'));
     }
@@ -104,8 +128,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
       }
     }
 
-    const upperTabs = [LearningTab.today, LearningTab.flashcards, LearningTab.knowledge];
-    const lowerTabs = [LearningTab.route, LearningTab.growth];
+    final showKnowledgeDrawer = inKnowledge && _knowledgeDrawerExpanded;
 
     return Row(
       mainAxisSize: MainAxisSize.min,
@@ -117,216 +140,224 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
             color: bgColor,
             border: Border(right: BorderSide(color: borderColor)),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              // Top bar: hamburger + unified app label
-              Padding(
-                padding: const EdgeInsets.fromLTRB(8, 8, 10, 6),
-                child: Row(
-                  children: [
-                    Tooltip(
-                      message: '收起侧边栏 (Ctrl+B)',
-                      child: IconButton(
-                        icon: const Icon(FluentIcons.global_nav_button, size: 15),
-                        onPressed: () => ref.read(settingsProvider.notifier).toggle('sidebar.visible'),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    const Expanded(
-                      child: Text(
-                        'Flstudy',
-                        style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-
-              // Upper primary navigation items: 今日 / 闪卡 / 知识库（父级）
-              for (final tab in upperTabs)
+          child: FluentNavTrack<String>(
+            selectedKey: activeNavKey,
+            axis: Axis.vertical,
+            indicatorLength: 16,
+            edgeInset: 0,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Top bar: hamburger + unified app label
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  child: _NavRow(
-                    icon: tab.icon,
-                    label: tab.label,
-                    selected: !lnav.settingsOpen && lnav.tab == tab,
-                    trailingIcon: tab == LearningTab.knowledge
-                        ? (inKnowledge ? FluentIcons.chevron_down : FluentIcons.chevron_right)
-                        : null,
-                    onTap: () => _selectTab(tab, nav),
-                  ),
-                ),
-
-              // Sub-tree under「知识库」: auto-expands only when Knowledge tab is active
-              if (inKnowledge)
-                Expanded(
-                  child: Container(
-                    margin: const EdgeInsets.fromLTRB(18, 4, 6, 4),
-                    padding: const EdgeInsets.only(left: 8),
-                    decoration: BoxDecoration(
-                      border: Border(left: BorderSide(color: borderColor, width: 1.5)),
-                    ),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // Library + version selector (downshifted one level under 知识库)
-                        Padding(
-                          padding: const EdgeInsets.fromLTRB(2, 2, 2, 4),
-                          child: Row(
-                            children: [
-                              Expanded(
-                                child: libState.libraries.isEmpty
-                                    ? Padding(
-                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                                        child: Text(
-                                          '无文档库',
-                                          style: TextStyle(fontSize: 12.5, color: theme.resources.textFillColorSecondary),
-                                        ),
-                                      )
-                                    : ComboBox<String>(
-                                        isExpanded: true,
-                                        value: activeLib?.key,
-                                        items: [
-                                          for (final l in libState.libraries)
-                                            ComboBoxItem<String>(
-                                              value: l.key,
-                                              child: Text(l.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
-                                            ),
-                                        ],
-                                        onChanged: (key) {
-                                          if (key == null) return;
-                                          final lib = libState.byKey(key);
-                                          if (lib != null) ref.read(navigationProvider.notifier).openLibrary(lib);
-                                        },
-                                      ),
-                              ),
-                              if (activeLib != null && activeLib.versions.length > 1 && activeVer != null) ...[
-                                const SizedBox(width: 4),
-                                SizedBox(
-                                  width: 74,
-                                  child: ComboBox<String>(
-                                    isExpanded: true,
-                                    value: activeVer.id,
-                                    items: [
-                                      for (final v in activeLib.versions)
-                                        ComboBoxItem<String>(
-                                          value: v.id,
-                                          child: Text(v.label, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
-                                        ),
-                                    ],
-                                    onChanged: (vid) {
-                                      if (vid == null) return;
-                                      if (nav.location != null && nav.location!.libKey == activeLib.key) {
-                                        ref.read(navigationProvider.notifier).switchVersion(vid);
-                                      } else {
-                                        ref.read(navigationProvider.notifier).openLibrary(activeLib, versionId: vid);
-                                      }
-                                    },
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                        ),
-                        _NavRow(
-                          icon: FluentIcons.library,
-                          label: '资料库总览',
-                          compact: true,
-                          selected: nav.view == AppView.home,
-                          onTap: () => ref.read(navigationProvider.notifier).goHome(),
-                        ),
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                          child: Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
-                        ),
-                        Expanded(
-                          child: activeLib == null || activeVer == null
-                              ? Center(
-                                  child: Text(
-                                    '暂无目录',
-                                    style: TextStyle(fontSize: 12, color: theme.resources.textFillColorSecondary),
-                                  ),
-                                )
-                              : ListView(
-                                  padding: const EdgeInsets.fromLTRB(0, 0, 2, 8),
-                                  children: _buildTocNodes(
-                                    activeVer.toc,
-                                    activeLib,
-                                    activeVer,
-                                    activePage,
-                                    '${activeLib.key}|${activeVer.id}',
-                                    0,
-                                  ),
-                                ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-
-              // Lower primary navigation items: 路线 / 成长（与知识库同级）
-              for (final tab in lowerTabs)
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                  child: _NavRow(
-                    icon: tab.icon,
-                    label: tab.label,
-                    selected: !lnav.settingsOpen && lnav.tab == tab,
-                    onTap: () => _selectTab(tab, nav),
-                  ),
-                ),
-
-              if (!inKnowledge) const Spacer() else const SizedBox(height: 4),
-
-              const Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
-
-              if (syncStatus.isBound)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(14, 6, 12, 0),
+                  padding: const EdgeInsets.fromLTRB(8, 8, 10, 6),
                   child: Row(
                     children: [
-                      Container(
-                        width: 7,
-                        height: 7,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: switch (syncStatus.connection) {
-                            SyncConnectionState.connected => const Color(0xFF16A34A),
-                            SyncConnectionState.syncing || SyncConnectionState.connecting => const Color(0xFF2563EB),
-                            SyncConnectionState.revoked || SyncConnectionState.error => const Color(0xFFDC2626),
-                            _ => const Color(0xFF9CA3AF),
-                          },
+                      Tooltip(
+                        message: '收起侧边栏 (Ctrl+B)',
+                        child: IconButton(
+                          icon: const Icon(FluentIcons.global_nav_button, size: 15),
+                          onPressed: () => ref.read(settingsProvider.notifier).toggle('sidebar.visible'),
                         ),
                       ),
                       const SizedBox(width: 6),
-                      Expanded(
+                      const Expanded(
                         child: Text(
-                          syncStatus.conflictCount > 0
-                              ? '冲突 ${syncStatus.conflictCount}'
-                              : (syncStatus.accountName ?? syncStatus.connection.label),
-                          maxLines: 1,
+                          'Flstudy',
+                          style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 11.5, color: theme.resources.textFillColorSecondary),
                         ),
                       ),
                     ],
                   ),
                 ),
 
-              // Fixed bottom Settings item (single unified entry)
-              Padding(
-                padding: const EdgeInsets.all(6),
-                child: _NavRow(
-                  key: const ValueKey('desktop-rail-settings-btn'),
-                  icon: FluentIcons.settings,
-                  label: '设置',
-                  selected: lnav.settingsOpen,
-                  onTap: () => ref.read(learningNavProvider.notifier).openSettings(),
+                // 固定且连续的五栏一级导航（永不被目录区遮挡或挤压跳动）
+                for (final tab in LearningTab.values)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                    child: _NavRow(
+                      navKey: 'tab:${tab.name}',
+                      icon: tab.icon,
+                      label: tab.label,
+                      selected: !lnav.settingsOpen && lnav.tab == tab,
+                      trailing: tab == LearningTab.knowledge
+                          ? Tooltip(
+                              message: showKnowledgeDrawer ? '收起文档目录' : '展开文档目录',
+                              child: IconButton(
+                                style: const ButtonStyle(
+                                  padding: WidgetStatePropertyAll(EdgeInsets.all(4)),
+                                ),
+                                icon: Icon(
+                                  showKnowledgeDrawer ? FluentIcons.chevron_down : FluentIcons.chevron_right,
+                                  size: 10,
+                                  color: theme.resources.textFillColorSecondary,
+                                ),
+                                onPressed: () => _toggleKnowledgeDrawer(nav, inKnowledge),
+                              ),
+                            )
+                          : null,
+                      onTap: () => _selectTab(tab, nav),
+                    ),
+                  ),
+
+                // 独立可折叠的知识库目录区：位于全部一级导航下方，展开时独占剩余高度、内部滚动
+                if (showKnowledgeDrawer) ...[
+                  const Padding(
+                    padding: EdgeInsets.fromLTRB(10, 6, 10, 4),
+                    child: Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(8, 0, 6, 4),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // 文档库与版本选择器
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(2, 2, 2, 4),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: libState.libraries.isEmpty
+                                      ? Padding(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                                          child: Text(
+                                            '无文档库',
+                                            style: TextStyle(fontSize: 12.5, color: theme.resources.textFillColorSecondary),
+                                          ),
+                                        )
+                                      : ComboBox<String>(
+                                          isExpanded: true,
+                                          value: activeLib?.key,
+                                          items: [
+                                            for (final l in libState.libraries)
+                                              ComboBoxItem<String>(
+                                                value: l.key,
+                                                child: Text(l.name, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 12.5)),
+                                              ),
+                                          ],
+                                          onChanged: (key) {
+                                            if (key == null) return;
+                                            final lib = libState.byKey(key);
+                                            if (lib != null) ref.read(navigationProvider.notifier).openLibrary(lib);
+                                          },
+                                        ),
+                                ),
+                                if (activeLib != null && activeLib.versions.length > 1 && activeVer != null) ...[
+                                  const SizedBox(width: 4),
+                                  SizedBox(
+                                    width: 74,
+                                    child: ComboBox<String>(
+                                      isExpanded: true,
+                                      value: activeVer.id,
+                                      items: [
+                                        for (final v in activeLib.versions)
+                                          ComboBoxItem<String>(
+                                            value: v.id,
+                                            child: Text(v.label, overflow: TextOverflow.ellipsis, style: const TextStyle(fontSize: 11.5)),
+                                          ),
+                                      ],
+                                      onChanged: (vid) {
+                                        if (vid == null) return;
+                                        if (nav.location != null && nav.location!.libKey == activeLib.key) {
+                                          ref.read(navigationProvider.notifier).switchVersion(vid);
+                                        } else {
+                                          ref.read(navigationProvider.notifier).openLibrary(activeLib, versionId: vid);
+                                        }
+                                      },
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          _SubNavRow(
+                            icon: FluentIcons.library,
+                            label: '资料库总览',
+                            selected: nav.view == AppView.home,
+                            onTap: () => ref.read(navigationProvider.notifier).goHome(),
+                          ),
+                          const Padding(
+                            padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                            child: Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
+                          ),
+                          Expanded(
+                            child: activeLib == null || activeVer == null
+                                ? Center(
+                                    child: Text(
+                                      '暂无目录',
+                                      style: TextStyle(fontSize: 12, color: theme.resources.textFillColorSecondary),
+                                    ),
+                                  )
+                                : ListView(
+                                    padding: const EdgeInsets.fromLTRB(0, 0, 2, 8),
+                                    children: _buildTocNodes(
+                                      activeVer.toc,
+                                      activeLib,
+                                      activeVer,
+                                      activePage,
+                                      '${activeLib.key}|${activeVer.id}',
+                                      0,
+                                    ),
+                                  ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ] else
+                  const Spacer(),
+
+                const Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
+
+                if (syncStatus.isBound)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(14, 6, 12, 0),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 7,
+                          height: 7,
+                          decoration: BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: switch (syncStatus.connection) {
+                              SyncConnectionState.connected => const Color(0xFF16A34A),
+                              SyncConnectionState.syncing || SyncConnectionState.connecting => const Color(0xFF2563EB),
+                              SyncConnectionState.revoked || SyncConnectionState.error => const Color(0xFFDC2626),
+                              _ => const Color(0xFF9CA3AF),
+                            },
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        Expanded(
+                          child: Text(
+                            syncStatus.conflictCount > 0
+                                ? '冲突 ${syncStatus.conflictCount}'
+                                : (syncStatus.accountName ?? syncStatus.connection.label),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 11.5, color: theme.resources.textFillColorSecondary),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+
+                // Fixed bottom Settings item (single unified entry)
+                Padding(
+                  padding: const EdgeInsets.all(6),
+                  child: _NavRow(
+                    key: const ValueKey('desktop-rail-settings-btn'),
+                    navKey: 'settings',
+                    icon: FluentIcons.settings,
+                    label: '设置',
+                    selected: lnav.settingsOpen,
+                    onTap: () => ref.read(learningNavProvider.notifier).openSettings(),
+                  ),
                 ),
-              ),
-            ],
+              ],
+            ),
           ),
         ),
         // Draggable splitter (FR-SB-07)
@@ -351,6 +382,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     Color bgColor,
     NavState nav,
     LearningNavState lnav,
+    String activeNavKey,
   ) {
     return Container(
       key: const ValueKey('desktop-nav-rail'),
@@ -359,40 +391,48 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
         color: bgColor,
         border: Border(right: BorderSide(color: borderColor)),
       ),
-      child: Column(
-        children: [
-          const SizedBox(height: 8),
-          Tooltip(
-            message: '展开侧边栏 (Ctrl+B)',
-            child: IconButton(
-              icon: const Icon(FluentIcons.global_nav_button, size: 16),
-              onPressed: () => ref.read(settingsProvider.notifier).set('sidebar.visible', true),
+      child: FluentNavTrack<String>(
+        selectedKey: activeNavKey,
+        axis: Axis.vertical,
+        indicatorLength: 16,
+        edgeInset: 0,
+        child: Column(
+          children: [
+            const SizedBox(height: 8),
+            Tooltip(
+              message: '展开侧边栏 (Ctrl+B)',
+              child: IconButton(
+                icon: const Icon(FluentIcons.global_nav_button, size: 16),
+                onPressed: () => ref.read(settingsProvider.notifier).set('sidebar.visible', true),
+              ),
             ),
-          ),
-          const SizedBox(height: 6),
-          for (final tab in LearningTab.values)
+            const SizedBox(height: 6),
+            for (final tab in LearningTab.values)
+              _RailIcon(
+                navKey: 'tab:${tab.name}',
+                icon: tab.icon,
+                tooltip: tab.label,
+                selected: !lnav.settingsOpen && lnav.tab == tab,
+                onTap: () {
+                  if (tab == LearningTab.knowledge && !lnav.settingsOpen && lnav.tab == LearningTab.knowledge) {
+                    ref.read(settingsProvider.notifier).set('sidebar.visible', true);
+                  } else {
+                    _selectTab(tab, nav);
+                  }
+                },
+              ),
+            const Spacer(),
             _RailIcon(
-              icon: tab.icon,
-              tooltip: tab.label,
-              selected: !lnav.settingsOpen && lnav.tab == tab,
-              onTap: () {
-                if (tab == LearningTab.knowledge && !lnav.settingsOpen && lnav.tab == LearningTab.knowledge) {
-                  ref.read(settingsProvider.notifier).set('sidebar.visible', true);
-                } else {
-                  _selectTab(tab, nav);
-                }
-              },
+              key: const ValueKey('desktop-rail-settings-btn'),
+              navKey: 'settings',
+              icon: FluentIcons.settings,
+              tooltip: '设置',
+              selected: lnav.settingsOpen,
+              onTap: () => ref.read(learningNavProvider.notifier).openSettings(),
             ),
-          const Spacer(),
-          _RailIcon(
-            key: const ValueKey('desktop-rail-settings-btn'),
-            icon: FluentIcons.settings,
-            tooltip: '设置',
-            selected: lnav.settingsOpen,
-            onTap: () => ref.read(learningNavProvider.notifier).openSettings(),
-          ),
-          const SizedBox(height: 8),
-        ],
+            const SizedBox(height: 8),
+          ],
+        ),
       ),
     );
   }
@@ -450,49 +490,136 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
 class _NavRow extends StatelessWidget {
   const _NavRow({
     super.key,
+    required this.navKey,
     required this.icon,
     required this.label,
     required this.selected,
     required this.onTap,
-    this.trailingIcon,
-    this.compact = false,
+    this.trailing,
+  });
+
+  final String navKey;
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+  final Widget? trailing;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+    final res = theme.resources;
+    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
+    return FluentNavItemSurface<String>(
+      navKey: navKey,
+      selected: selected,
+      onTap: onTap,
+      builder: (context, states, _) {
+        return ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 34),
+          child: Padding(
+            padding: const EdgeInsets.only(left: 11, right: 6, top: 6, bottom: 6),
+            child: Row(
+              children: [
+                Icon(
+                  icon,
+                  size: 15,
+                  color: selected ? accent : res.textFillColorPrimary,
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                      color: res.textFillColorPrimary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                if (trailing != null) ...[
+                  const SizedBox(width: 4),
+                  trailing!,
+                ],
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+}
+
+/// 知识库二级目录内的轻量导航项（例如「资料库总览」），与一级滑动蓝条区分层级。
+class _SubNavRow extends StatelessWidget {
+  const _SubNavRow({
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
   });
 
   final IconData icon;
   final String label;
   final bool selected;
   final VoidCallback onTap;
-  final IconData? trailingIcon;
-  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
+    final res = theme.resources;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    return ListTile.selectable(
-      selected: selected,
+    return HoverButton(
       onPressed: onTap,
-      margin: EdgeInsets.zero,
-      contentPadding: EdgeInsets.symmetric(
-        horizontal: compact ? 8 : 10,
-        vertical: compact ? 5 : 7,
-      ),
-      leading: Icon(
-        icon,
-        size: compact ? 14 : 15,
-        color: selected ? accent : null,
-      ),
-      title: Text(
-        label,
-        style: TextStyle(
-          fontSize: compact ? 12.5 : 13.5,
-          fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
-        ),
-        overflow: TextOverflow.ellipsis,
-      ),
-      trailing: trailingIcon != null
-          ? Icon(trailingIcon, size: 10, color: theme.resources.textFillColorSecondary)
-          : null,
+      cursor: SystemMouseCursors.click,
+      builder: (context, states) {
+        final bg = states.isPressed
+            ? res.subtleFillColorTertiary
+            : (selected || states.isHovered)
+                ? res.subtleFillColorSecondary
+                : Colors.transparent;
+        return FocusBorder(
+          focused: states.isFocused,
+          renderOutside: false,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 100),
+            height: 32,
+            padding: const EdgeInsets.symmetric(horizontal: 6),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(4),
+            ),
+            child: Row(
+              children: [
+                AnimatedContainer(
+                  duration: const Duration(milliseconds: 150),
+                  width: 3,
+                  height: selected ? 14 : 0,
+                  decoration: BoxDecoration(
+                    color: selected ? accent : Colors.transparent,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(width: 7),
+                Icon(icon, size: 14, color: selected ? accent : res.textFillColorSecondary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                      color: selected ? accent : res.textFillColorPrimary,
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 }
@@ -591,8 +718,16 @@ class _TocRow extends StatelessWidget {
 }
 
 class _RailIcon extends StatelessWidget {
-  const _RailIcon({super.key, required this.icon, required this.tooltip, required this.selected, required this.onTap});
+  const _RailIcon({
+    super.key,
+    required this.navKey,
+    required this.icon,
+    required this.tooltip,
+    required this.selected,
+    required this.onTap,
+  });
 
+  final String navKey;
   final IconData icon;
   final String tooltip;
   final bool selected;
@@ -601,14 +736,25 @@ class _RailIcon extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
+    final res = theme.resources;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 2),
-      child: Tooltip(
-        message: tooltip,
-        child: IconButton(
-          icon: Icon(icon, size: 17, color: selected ? accent : null),
-          onPressed: onTap,
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+      child: FluentNavItemSurface<String>(
+        navKey: navKey,
+        selected: selected,
+        tooltip: tooltip,
+        onTap: onTap,
+        builder: (context, states, _) => SizedBox(
+          width: 38,
+          height: 36,
+          child: Center(
+            child: Icon(
+              icon,
+              size: 16,
+              color: selected ? accent : res.textFillColorPrimary,
+            ),
+          ),
         ),
       ),
     );

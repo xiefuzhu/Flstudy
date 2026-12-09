@@ -5,6 +5,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/platform_text_menu.dart';
 import '../../core/debounce.dart';
 import '../../core/paths.dart';
 import '../ai/ai_controller.dart';
@@ -404,6 +405,7 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
                         key: const ValueKey('palette-input-field'),
                         controller: _inputCtrl,
                         focusNode: _inputFocus,
+                        contextMenuBuilder: platformTextContextMenuBuilder,
                         autofocus: true,
                         textInputAction: TextInputAction.none,
                         onEditingComplete: () {},
@@ -531,6 +533,7 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
                 key: const ValueKey('palette-input-field'),
                 controller: _inputCtrl,
                 focusNode: _inputFocus,
+                contextMenuBuilder: platformTextContextMenuBuilder,
                 textInputAction: mode is TextInputSubmode ? TextInputAction.done : TextInputAction.search,
                 placeholder: mode?.placeholder.isNotEmpty == true ? mode!.placeholder : '搜索命令',
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),

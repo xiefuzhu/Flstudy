@@ -80,7 +80,11 @@ void main() {
       await tester.pumpWidget(UncontrolledProviderScope(container: container, child: FlDocApp(platform: platform)));
       await waitFor(tester, () => container.read(libraryProvider).loadedOnce);
       await tester.pump();
-      // 默认入口为「今日」，点击「知识库」切入文档库
+      // 默认入口为「今日」；Android 手机端右滑唤出侧边抽屉再点击「知识库」
+      if (mobile) {
+        await tester.flingFrom(const Offset(24, 300), const Offset(220, 0), 900);
+        await tester.pumpAndSettle();
+      }
       await tester.tap(find.text('知识库').first);
       await tester.pumpAndSettle();
       expect(find.text('导入资料包'), findsOneWidget);

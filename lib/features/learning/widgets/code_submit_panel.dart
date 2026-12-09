@@ -3,6 +3,8 @@ import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 
+import '../../../app/platform_text_menu.dart';
+
 /// 独立编码提交与 AI 代码审查面板：提交代码审查并展示生成的针对性追加复习卡。
 class CodeSubmitPanel extends StatefulWidget {
   const CodeSubmitPanel({
@@ -76,6 +78,7 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
           const SizedBox(height: 8),
           TextBox(
             controller: _codeCtrl,
+            contextMenuBuilder: platformTextContextMenuBuilder,
             minLines: 4,
             maxLines: 8,
             style: TextStyle(fontFamily: mono, fontFamilyFallback: const ['Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC'], fontSize: 12.5, height: 1.45),

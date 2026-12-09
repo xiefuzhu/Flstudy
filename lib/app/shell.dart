@@ -226,11 +226,11 @@ class _AppShellState extends ConsumerState<AppShell> {
               ),
             ),
 
-          // Toast notification（手机窄屏放在底栏上方，避免遮挡右上角日历和成长页设置按钮）
+          // Toast notification（手机窄屏放在底部安全区上方，避免遮挡右上角日历和成长页设置按钮）
           if (notice != null)
             Positioned(
               top: android && !androidWide ? null : (android ? viewPadding.top + 54 : mac ? 64 : 46),
-              bottom: android && !androidWide ? viewPadding.bottom + 72 : null,
+              bottom: android && !androidWide ? viewPadding.bottom + 20 : null,
               left: android && !androidWide ? viewPadding.left + 16 : null,
               right: android ? viewPadding.right + 16 : 16,
               child: ConstrainedBox(

@@ -1,4 +1,5 @@
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../features/ai/ai_controller.dart';
@@ -9,12 +10,15 @@ import '../features/palette/command_registry.dart';
 import '../features/reader/find/find_controller.dart';
 import '../features/reader/navigation/navigation_controller.dart';
 import '../features/settings/settings_controller.dart';
+import '../features/sync/sync_controller.dart';
+import 'fluent_nav_indicator.dart';
 import 'learning_navigation.dart';
 import 'platform_shells.dart';
+import 'providers.dart';
 
 const androidWideLayoutWidth = 720.0;
 const _threePaneWidth = 960.0;
-const _sidebarWidth = 220.0;
+const _sidebarWidth = 228.0;
 const _chatWidth = 320.0;
 const _touchButtonStyle = ButtonStyle(
   padding: WidgetStatePropertyAll(
@@ -22,7 +26,7 @@ const _touchButtonStyle = ButtonStyle(
   ),
 );
 
-class AndroidShell extends ConsumerWidget {
+class AndroidShell extends ConsumerStatefulWidget {
   const AndroidShell({
     super.key,
     required this.content,
@@ -39,7 +43,76 @@ class AndroidShell extends ConsumerWidget {
   final VoidCallback onImportHelp;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<AndroidShell> createState() => _AndroidShellState();
+}
+
+class _AndroidShellState extends ConsumerState<AndroidShell>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _drawerCtrl;
+  bool _draggingDrawer = false;
+
+  bool get _drawerOpen => _drawerCtrl.value > 0.001;
+
+  @override
+  void initState() {
+    super.initState();
+    _drawerCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 220),
+      reverseDuration: const Duration(milliseconds: 190),
+    );
+  }
+
+  @override
+  void didUpdateWidget(covariant AndroidShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.wide && !oldWidget.wide && _drawerCtrl.value > 0) {
+      _drawerCtrl.value = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    _drawerCtrl.dispose();
+    super.dispose();
+  }
+
+  void _openDrawer() {
+    _drawerCtrl.animateTo(1.0, curve: Curves.easeOutCubic);
+  }
+
+  void _closeDrawer() {
+    _drawerCtrl.animateTo(0.0, curve: Curves.easeOutCubic);
+  }
+
+  void _onDragStart(DragStartDetails details) {
+    _draggingDrawer = true;
+  }
+
+  void _onDragUpdate(DragUpdateDetails details, double drawerWidth) {
+    if (!_draggingDrawer || drawerWidth <= 0) return;
+    final dx = details.delta.dx;
+    if (_drawerCtrl.value == 0 && dx <= 0) return;
+    _drawerCtrl.value = (_drawerCtrl.value + dx / drawerWidth).clamp(0.0, 1.0);
+  }
+
+  void _onDragEnd(DragEndDetails details) {
+    if (!_draggingDrawer) return;
+    _draggingDrawer = false;
+    final vx = details.velocity.pixelsPerSecond.dx;
+    if (vx > 320) {
+      _openDrawer();
+    } else if (vx < -320) {
+      _closeDrawer();
+    } else if (_drawerCtrl.value >= 0.35) {
+      _openDrawer();
+    } else {
+      _closeDrawer();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
     final nav = ref.watch(navigationProvider);
     final lnav = ref.watch(learningNavProvider);
@@ -48,10 +121,12 @@ class AndroidShell extends ConsumerWidget {
     final palette = ref.watch(paletteProvider.select((s) => s.open));
     final findOpen = ref.watch(findProvider.select((s) => s.open));
     final sidebar = ref.watch(settingsProvider.select((s) => s.sidebarVisible));
+    final syncStatus = ref.watch(syncStatusProvider);
     final navigation = ref.read(navigationProvider.notifier);
     final chat = ref.read(aiControllerProvider.notifier);
     final commands = ref.read(paletteProvider.notifier);
 
+    final wide = widget.wide;
     final inKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
     final reading = inKnowledge && nav.view == AppView.reader;
     final knowledgeHome = inKnowledge && nav.view == AppView.home;
@@ -59,9 +134,10 @@ class AndroidShell extends ConsumerWidget {
     final chrome = theme.resources.solidBackgroundFillColorBase;
     final border = BorderSide(color: theme.resources.surfaceStrokeColorDefault);
 
-    // 手机端：仅在知识库、设置或全屏文档问答时显示顶部栏；今日/闪卡/路线/成长保持无冗余顶栏
+    // 手机端：仅在知识库、设置或全屏文档问答时显示顶部栏；今日/闪卡/路线/成长全屏无冗余栏
     final showTopBar = wide || inKnowledge || lnav.settingsOpen || fullScreenChat;
-    final showBottomNav = !wide && !lnav.settingsOpen && !lnav.reviewActive && !reading && !fullScreenChat;
+    final allowDrawerGesture = !wide && !fullScreenChat && !palette && !findOpen && !lnav.reviewActive;
+    final activeNavKey = lnav.settingsOpen ? 'settings' : 'tab:${lnav.tab.name}';
 
     if (!wide) {
       ref.listen(navigationProvider.select((s) => (s.view, s.location)), (
@@ -97,7 +173,10 @@ class AndroidShell extends ConsumerWidget {
     }
 
     void selectTab(LearningTab tab) {
-      if (!wide) chat.setVisible(false);
+      if (!wide) {
+        chat.setVisible(false);
+        _closeDrawer();
+      }
       lnavCtl.selectTab(tab);
       if (tab == LearningTab.knowledge && nav.view == AppView.settings) {
         navigation.goHome(push: false);
@@ -105,37 +184,60 @@ class AndroidShell extends ConsumerWidget {
     }
 
     void openSettings() {
-      if (!wide) chat.setVisible(false);
+      if (!wide) {
+        chat.setVisible(false);
+        _closeDrawer();
+      }
       lnavCtl.openSettings();
     }
 
     final isRootHome = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.today;
+    final dark = theme.brightness == Brightness.dark;
+    final overlayStyle = SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+      statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+      systemNavigationBarColor: Colors.transparent,
+      systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+    );
 
-    return PopScope(
-      canPop: !palette && !ai && !findOpen && isRootHome,
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) return;
-        if (palette) {
-          commands.close();
-        } else if (ai) {
-          chat.setVisible(false);
-        } else if (findOpen) {
-          ref.read(findProvider.notifier).close();
-        } else {
-          back();
-        }
-      },
-      child: Padding(
-        padding: EdgeInsets.only(
-          bottom: MediaQuery.viewInsetsOf(context).bottom,
-        ),
-        child: SafeArea(
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: overlayStyle,
+      child: AnimatedBuilder(
+        animation: _drawerCtrl,
+        builder: (context, child) {
+          return PopScope(
+            canPop: !_drawerOpen && !palette && !ai && !findOpen && isRootHome,
+            onPopInvokedWithResult: (didPop, _) {
+              if (didPop) return;
+              if (_drawerOpen) {
+                _closeDrawer();
+              } else if (palette) {
+                commands.close();
+              } else if (ai) {
+                chat.setVisible(false);
+              } else if (findOpen) {
+                ref.read(findProvider.notifier).close();
+              } else {
+                back();
+              }
+            },
+            child: child!,
+          );
+        },
+        child: Padding(
+          padding: EdgeInsets.only(
+            bottom: MediaQuery.viewInsetsOf(context).bottom,
+          ),
           child: LayoutBuilder(
             builder: (context, constraints) {
               final fitsThreePanes = constraints.maxWidth >= _threePaneWidth;
               final showSidebar = wide && sidebar && (!ai || fitsThreePanes);
-              return Column(
-                children: [
+              final drawerWidth = (constraints.maxWidth * 0.76).clamp(236.0, 276.0);
+
+              final mainColumn = SafeArea(
+                child: Column(
+                  children: [
                   if (showTopBar)
                     Container(
                       constraints: const BoxConstraints(minHeight: 54),
@@ -159,6 +261,12 @@ class AndroidShell extends ConsumerWidget {
                                     .read(settingsProvider.notifier)
                                     .set('sidebar.visible', !showSidebar);
                               },
+                            )
+                          else if (!fullScreenChat && !lnav.settingsOpen && !reading)
+                            _TouchAction(
+                              FluentIcons.global_nav_button,
+                              '打开导航菜单',
+                              _openDrawer,
                             ),
                           if (wide || lnav.settingsOpen || (reading && !fullScreenChat))
                             _TouchAction(
@@ -259,45 +367,19 @@ class AndroidShell extends ConsumerWidget {
                               if (showSidebar)
                                 Container(
                                   width: _sidebarWidth,
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 8,
-                                    vertical: 8,
-                                  ),
                                   decoration: BoxDecoration(
                                     color: chrome,
                                     border: Border(right: border),
                                   ),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      for (final t in LearningTab.values)
-                                        ListTile.selectable(
-                                          leading: Icon(t.icon, size: 17),
-                                          title: Text(t.label),
-                                          selected: !lnav.settingsOpen && lnav.tab == t,
-                                          onPressed: () => selectTab(t),
-                                        ),
-                                      const SizedBox(height: 6),
-                                      Expanded(
-                                        child: inKnowledge
-                                            ? const DocumentOutline(
-                                                compact: true,
-                                                touch: true,
-                                              )
-                                            : const SizedBox.shrink(),
-                                      ),
-                                      ListTile.selectable(
-                                        key: const ValueKey('tablet-sidebar-settings-btn'),
-                                        leading: const Icon(
-                                          FluentIcons.settings,
-                                          size: 17,
-                                        ),
-                                        title: const Text('设置'),
-                                        selected: lnav.settingsOpen,
-                                        onPressed: openSettings,
-                                      ),
-                                    ],
+                                  child: _AndroidNavPane(
+                                    activeNavKey: activeNavKey,
+                                    currentTab: lnav.tab,
+                                    settingsOpen: lnav.settingsOpen,
+                                    showOutline: inKnowledge,
+                                    syncStatus: syncStatus,
+                                    settingsBtnKey: const ValueKey('tablet-sidebar-settings-btn'),
+                                    onSelectTab: selectTab,
+                                    onOpenSettings: openSettings,
                                   ),
                                 ),
                               Expanded(
@@ -312,10 +394,10 @@ class AndroidShell extends ConsumerWidget {
                                     child: knowledgeHome
                                         ? _AndroidLibrary(
                                             wide: wide,
-                                            onImportFolder: onImportFolder,
-                                            onImportHelp: onImportHelp,
+                                            onImportFolder: widget.onImportFolder,
+                                            onImportHelp: widget.onImportHelp,
                                           )
-                                        : content,
+                                        : widget.content,
                                   ),
                                 ),
                               ),
@@ -329,37 +411,143 @@ class AndroidShell extends ConsumerWidget {
                             right: 0,
                             width: wide ? _chatWidth : constraints.maxWidth,
                             child: AiPanel(
-                              onOpenHistory: onOpenChatHistory,
+                              onOpenHistory: widget.onOpenChatHistory,
                               embedded: true,
                             ),
                           ),
                       ],
                     ),
                   ),
-                  if (showBottomNav)
-                    Container(
-                      key: const ValueKey('android-bottom-nav'),
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 4,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: chrome,
-                        border: Border(top: border),
-                      ),
-                      child: Row(
-                        children: [
-                          for (final t in LearningTab.values)
-                            _BottomDestination(
-                              t.icon,
-                              t.label,
-                              () => selectTab(t),
-                              selected: lnav.tab == t,
-                            ),
-                        ],
-                      ),
-                    ),
                 ],
+                ),
+              );
+
+              // 保持宽窄屏共享同一棵 GestureDetector -> Stack 父树结构，确保横竖屏/分屏切换时 ReaderView 等页面状态不重建
+              return GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onHorizontalDragStart: allowDrawerGesture ? _onDragStart : null,
+                onHorizontalDragUpdate: allowDrawerGesture
+                    ? (d) => _onDragUpdate(d, drawerWidth)
+                    : null,
+                onHorizontalDragEnd: allowDrawerGesture ? _onDragEnd : null,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    mainColumn,
+                    // 极克制的左侧边缘滑动把手提示（不占空间、不遮挡标题或正文）
+                    if (allowDrawerGesture)
+                      AnimatedBuilder(
+                        animation: _drawerCtrl,
+                        builder: (context, _) {
+                          if (_drawerCtrl.value > 0.05) {
+                            return const SizedBox.shrink();
+                          }
+                          final handleColor = theme.resources.textFillColorTertiary;
+                          return Positioned(
+                            left: 0,
+                            top: (constraints.maxHeight * 0.42).clamp(96.0, constraints.maxHeight - 80.0),
+                            child: Semantics(
+                              button: true,
+                              label: '打开导航菜单',
+                              child: GestureDetector(
+                                key: const ValueKey('android-drawer-edge-handle'),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: _openDrawer,
+                                onHorizontalDragStart: _onDragStart,
+                                onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
+                                onHorizontalDragEnd: _onDragEnd,
+                                child: SizedBox(
+                                  width: 18,
+                                  height: 56,
+                                  child: Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: Container(
+                                      margin: const EdgeInsets.only(left: 2),
+                                      width: 3.5,
+                                      height: 40,
+                                      decoration: BoxDecoration(
+                                        color: handleColor.withValues(alpha: 0.55),
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    // 手机端滑出式电脑风格左侧导航抽屉
+                    if (!wide)
+                      AnimatedBuilder(
+                        animation: _drawerCtrl,
+                        builder: (context, _) {
+                          final v = _drawerCtrl.value;
+                          if (v <= 0.001) return const SizedBox.shrink();
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              GestureDetector(
+                                key: const ValueKey('android-drawer-scrim'),
+                                behavior: HitTestBehavior.opaque,
+                                onTap: _closeDrawer,
+                                onHorizontalDragStart: _onDragStart,
+                                onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
+                                onHorizontalDragEnd: _onDragEnd,
+                                child: ColoredBox(
+                                  color: Colors.black.withValues(alpha: 0.42 * v),
+                                ),
+                              ),
+                              Positioned(
+                                top: 0,
+                                bottom: 0,
+                                left: -drawerWidth * (1.0 - v),
+                                width: drawerWidth,
+                                child: GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onHorizontalDragStart: _onDragStart,
+                                  onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
+                                  onHorizontalDragEnd: _onDragEnd,
+                                  child: Container(
+                                    key: const ValueKey('android-nav-drawer'),
+                                    decoration: BoxDecoration(
+                                      color: chrome,
+                                      borderRadius: const BorderRadius.horizontal(
+                                        right: Radius.circular(8),
+                                      ),
+                                      border: Border(right: border),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: Colors.black.withValues(alpha: 0.28 * v),
+                                          blurRadius: 20,
+                                          offset: const Offset(4, 0),
+                                        ),
+                                      ],
+                                    ),
+                                    child: SafeArea(
+                                      right: false,
+                                      child: _AndroidNavPane(
+                                        activeNavKey: activeNavKey,
+                                        currentTab: lnav.tab,
+                                        settingsOpen: lnav.settingsOpen,
+                                        showOutline: false,
+                                        showHeader: true,
+                                        syncStatus: syncStatus,
+                                        settingsBtnKey: const ValueKey('android-drawer-settings-btn'),
+                                        onCloseHeader: _closeDrawer,
+                                        onSelectTab: selectTab,
+                                        onOpenSettings: openSettings,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                  ],
+                ),
               );
             },
           ),
@@ -428,6 +616,208 @@ class AndroidShell extends ConsumerWidget {
   }
 }
 
+/// 手机抽屉与平板侧栏共用的 WinUI 3 导航面板（复用桌面同款蓝条滑动动效）。
+class _AndroidNavPane extends StatelessWidget {
+  const _AndroidNavPane({
+    required this.activeNavKey,
+    required this.currentTab,
+    required this.settingsOpen,
+    required this.showOutline,
+    required this.syncStatus,
+    required this.settingsBtnKey,
+    required this.onSelectTab,
+    required this.onOpenSettings,
+    this.showHeader = false,
+    this.onCloseHeader,
+  });
+
+  final String activeNavKey;
+  final LearningTab currentTab;
+  final bool settingsOpen;
+  final bool showOutline;
+  final SyncStatus syncStatus;
+  final Key settingsBtnKey;
+  final ValueChanged<LearningTab> onSelectTab;
+  final VoidCallback onOpenSettings;
+  final bool showHeader;
+  final VoidCallback? onCloseHeader;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+    final res = theme.resources;
+
+    return FluentNavTrack<String>(
+      selectedKey: activeNavKey,
+      axis: Axis.vertical,
+      indicatorLength: 16,
+      edgeInset: 0,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (showHeader)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(8, 10, 12, 8),
+              child: Row(
+                children: [
+                  Tooltip(
+                    message: '收起导航菜单',
+                    child: IconButton(
+                      icon: const Icon(FluentIcons.global_nav_button, size: 16),
+                      style: const ButtonStyle(
+                        padding: WidgetStatePropertyAll(EdgeInsets.all(10)),
+                      ),
+                      onPressed: onCloseHeader,
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  const Expanded(
+                    child: Text(
+                      'Flstudy',
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ],
+              ),
+            )
+          else
+            const SizedBox(height: 8),
+
+          for (final t in LearningTab.values)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              child: _AndroidNavRow(
+                navKey: 'tab:${t.name}',
+                icon: t.icon,
+                label: t.label,
+                selected: !settingsOpen && currentTab == t,
+                onTap: () => onSelectTab(t),
+              ),
+            ),
+
+          if (showOutline) ...[
+            const Padding(
+              padding: EdgeInsets.fromLTRB(10, 8, 10, 4),
+              child: Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
+            ),
+            const Expanded(
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: 6),
+                child: DocumentOutline(compact: true, touch: true),
+              ),
+            ),
+          ] else
+            const Spacer(),
+
+          const Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
+
+          if (syncStatus.isBound)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 8, 12, 0),
+              child: Row(
+                children: [
+                  Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: switch (syncStatus.connection) {
+                        SyncConnectionState.connected => const Color(0xFF16A34A),
+                        SyncConnectionState.syncing || SyncConnectionState.connecting => const Color(0xFF2563EB),
+                        SyncConnectionState.revoked || SyncConnectionState.error => const Color(0xFFDC2626),
+                        _ => const Color(0xFF9CA3AF),
+                      },
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Text(
+                      syncStatus.conflictCount > 0
+                          ? '冲突 ${syncStatus.conflictCount}'
+                          : (syncStatus.accountName ?? syncStatus.connection.label),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: res.textFillColorSecondary),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+          Padding(
+            padding: const EdgeInsets.all(8),
+            child: _AndroidNavRow(
+              key: settingsBtnKey,
+              navKey: 'settings',
+              icon: FluentIcons.settings,
+              label: '设置',
+              selected: settingsOpen,
+              onTap: onOpenSettings,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AndroidNavRow extends StatelessWidget {
+  const _AndroidNavRow({
+    super.key,
+    required this.navKey,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String navKey;
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+    final res = theme.resources;
+    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
+    return FluentNavItemSurface<String>(
+      navKey: navKey,
+      selected: selected,
+      onTap: onTap,
+      builder: (context, states, _) => ConstrainedBox(
+        constraints: const BoxConstraints(minHeight: 42),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+          child: Row(
+            children: [
+              Icon(
+                icon,
+                size: 17,
+                color: selected ? accent : res.textFillColorPrimary,
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                    color: res.textFillColorPrimary,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _TouchAction extends StatelessWidget {
   const _TouchAction(
     this.icon,
@@ -471,61 +861,6 @@ class _TouchMenu extends StatelessWidget {
       buttonBuilder: (context, onOpen) =>
           _TouchAction(FluentIcons.more, label, onOpen),
       items: items,
-    );
-  }
-}
-
-class _BottomDestination extends StatelessWidget {
-  const _BottomDestination(
-    this.icon,
-    this.label,
-    this.onPressed, {
-    this.selected = false,
-  });
-
-  final IconData icon;
-  final String label;
-  final VoidCallback onPressed;
-  final bool selected;
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = FluentTheme.of(context);
-    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    return Expanded(
-      child: Semantics(
-        selected: selected,
-        child: Button(
-          onPressed: onPressed,
-          style: ButtonStyle(
-            padding: const WidgetStatePropertyAll(
-              EdgeInsets.symmetric(vertical: 7),
-            ),
-            backgroundColor: WidgetStateProperty.resolveWith((states) {
-              if (states.contains(WidgetState.pressed) ||
-                  states.contains(WidgetState.hovered)) {
-                return theme.resources.subtleFillColorSecondary;
-              }
-              return selected
-                  ? accent.withValues(alpha: .12)
-                  : Colors.transparent;
-            }),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 18, color: selected ? accent : null),
-              const SizedBox(height: 4),
-              Text(
-                label,
-                style: theme.typography.caption?.copyWith(
-                  color: selected ? accent : null,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
     );
   }
 }

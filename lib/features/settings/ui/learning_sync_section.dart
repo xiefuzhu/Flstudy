@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../flashcards/backup_import.dart';
 import '../../library/library_activity.dart';
@@ -327,6 +328,7 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                 TextBox(
                   key: const ValueKey('sync-server-url-field'),
                   controller: _urlCtrl,
+                  contextMenuBuilder: platformTextContextMenuBuilder,
                   placeholder: 'https://learning.example.com',
                 ),
                 const SizedBox(height: 10),
@@ -335,12 +337,16 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                 TextBox(
                   key: const ValueKey('sync-pair-code-field'),
                   controller: _codeCtrl,
+                  contextMenuBuilder: platformTextContextMenuBuilder,
                   placeholder: '输入 8 位配对码',
                 ),
                 const SizedBox(height: 10),
                 const Text('本机设备名称', style: TextStyle(fontSize: 12.5)),
                 const SizedBox(height: 4),
-                TextBox(controller: _deviceCtrl),
+                TextBox(
+                  controller: _deviceCtrl,
+                  contextMenuBuilder: platformTextContextMenuBuilder,
+                ),
                 const SizedBox(height: 12),
                 Row(
                   children: [

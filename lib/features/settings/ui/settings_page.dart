@@ -4,6 +4,8 @@ import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/fluent_nav_indicator.dart';
+import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../../app/theme.dart';
 import '../../../core/paths.dart';
@@ -121,8 +123,6 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
 
     if (_section == 'about') _ensureAboutLoaded();
 
-    final selectedIndex = _sections.indexWhere((e) => e.$1 == _section).clamp(0, _sections.length - 1);
-
     final sectionBody = switch (_section) {
       'sync' => LearningSyncSection(platform: widget.platform),
       'ai' => _buildAi(settings, ctl),
@@ -168,29 +168,72 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       ),
     );
 
-    return NavigationView(
-      contentShape: const RoundedRectangleBorder(),
-      paneBodyBuilder: (_, _) => ColoredBox(
-        color: theme.scaffoldBackgroundColor,
-        child: content,
-      ),
-      pane: NavigationPane(
-        displayMode: PaneDisplayMode.top,
-        selected: selectedIndex,
-        onChanged: (idx) => setState(() => _section = _sections[idx].$1),
-        header: _mobile
-            ? null
-            : Padding(
-                padding: const EdgeInsets.only(left: 12, right: 10),
-                child: Text('设置', style: theme.typography.subtitle),
-              ),
-        items: [
-          for (final sec in _sections)
-            PaneItem(
-              icon: Icon(sec.$3, size: 15),
-              title: Text(sec.$1 == 'general' && !_windows ? '常规' : sec.$2),
-              body: const SizedBox.shrink(),
+    final borderColor = theme.resources.surfaceStrokeColorDefault;
+
+    return ColoredBox(
+      color: theme.scaffoldBackgroundColor,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Container(
+            height: 46,
+            decoration: BoxDecoration(
+              border: Border(bottom: BorderSide(color: borderColor)),
             ),
+            child: Row(
+              children: [
+                if (!_mobile)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 18, right: 12),
+                    child: Text('设置', style: theme.typography.subtitle),
+                  ),
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    padding: EdgeInsets.symmetric(horizontal: _mobile ? 8 : 4),
+                    child: FluentNavTrack<String>(
+                      selectedKey: _section,
+                      axis: Axis.horizontal,
+                      indicatorLength: 22,
+                      edgeInset: 3,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.center,
+                        children: [
+                          for (final sec in _sections)
+                            Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 4),
+                              child: _SettingsTopTab(
+                                navKey: sec.$1,
+                                icon: sec.$3,
+                                label: sec.$1 == 'general' && !_windows ? '常规' : sec.$2,
+                                selected: _section == sec.$1,
+                                onTap: () {
+                                  if (_section != sec.$1) {
+                                    setState(() => _section = sec.$1);
+                                  }
+                                },
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: AnimatedSwitcher(
+              duration: const Duration(milliseconds: 160),
+              switchInCurve: Curves.easeOutCubic,
+              switchOutCurve: Curves.easeIn,
+              transitionBuilder: (child, animation) => FadeTransition(
+                opacity: animation,
+                child: child,
+              ),
+              child: content,
+            ),
+          ),
         ],
       ),
     );
@@ -438,6 +481,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           bottom: TextBox(
             controller: _rgPathCtrl,
             focusNode: _rgPathFocus,
+            contextMenuBuilder: platformTextContextMenuBuilder,
             placeholder: _mac ? '留空使用内置 rg' : '留空使用内置 rg.exe',
             onSubmitted: (v) => ctl.set('search.rgPath', v.trim()),
           ),
@@ -814,6 +858,65 @@ class _SettingTile extends StatelessWidget {
           ],
         ),
       ),
+    );
+  }
+}
+
+class _SettingsTopTab extends StatelessWidget {
+  const _SettingsTopTab({
+    required this.navKey,
+    required this.icon,
+    required this.label,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String navKey;
+  final IconData icon;
+  final String label;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+    final res = theme.resources;
+    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
+
+    return FluentNavItemSurface<String>(
+      navKey: navKey,
+      selected: selected,
+      showSelectedBackground: false,
+      onTap: onTap,
+      builder: (context, states, _) {
+        final hovered = states.isHovered;
+        final textColor = selected || hovered
+            ? res.textFillColorPrimary
+            : res.textFillColorSecondary;
+        final iconColor = selected
+            ? accent
+            : hovered
+                ? res.textFillColorPrimary
+                : res.textFillColorSecondary;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 9),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 15, color: iconColor),
+              const SizedBox(width: 7),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+                  color: textColor,
+                ),
+              ),
+            ],
+          ),
+        );
+      },
     );
   }
 }

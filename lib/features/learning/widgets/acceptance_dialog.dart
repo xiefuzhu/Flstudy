@@ -1,5 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
 
+import '../../../app/platform_text_menu.dart';
 import '../plan_import.dart';
 
 /// 独立确认验收对话框：提交结果摘要后才正式验收当前核心任务并推进路线。
@@ -49,6 +50,7 @@ Future<String?> showAcceptanceDialog(BuildContext context, {required PlanDay day
                 const SizedBox(height: 6),
                 TextBox(
                   controller: controller,
+                  contextMenuBuilder: platformTextContextMenuBuilder,
                   maxLines: 4,
                   minLines: 2,
                   placeholder: '简述运行结果、测试通过情况或自查结论…',

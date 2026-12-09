@@ -5,6 +5,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../learning/learning_controller.dart';
 import 'backup_import.dart';
@@ -32,9 +33,18 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
         content: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            TextBox(controller: nameCtrl, placeholder: '卡组名称（如：Java 集合）', autofocus: true),
+            TextBox(
+              controller: nameCtrl,
+              contextMenuBuilder: platformTextContextMenuBuilder,
+              placeholder: '卡组名称（如：Java 集合）',
+              autofocus: true,
+            ),
             const SizedBox(height: 8),
-            TextBox(controller: descCtrl, placeholder: '说明（可选）'),
+            TextBox(
+              controller: descCtrl,
+              contextMenuBuilder: platformTextContextMenuBuilder,
+              placeholder: '说明（可选）',
+            ),
           ],
         ),
         actions: [
@@ -72,15 +82,30 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
             children: [
               const Text('正面（问题）', style: TextStyle(fontSize: 13)),
               const SizedBox(height: 4),
-              TextBox(controller: frontCtrl, minLines: 2, maxLines: 4, autofocus: true),
+              TextBox(
+                controller: frontCtrl,
+                contextMenuBuilder: platformTextContextMenuBuilder,
+                minLines: 2,
+                maxLines: 4,
+                autofocus: true,
+              ),
               const SizedBox(height: 8),
               const Text('背面（答案）', style: TextStyle(fontSize: 13)),
               const SizedBox(height: 4),
-              TextBox(controller: backCtrl, minLines: 3, maxLines: 6),
+              TextBox(
+                controller: backCtrl,
+                contextMenuBuilder: platformTextContextMenuBuilder,
+                minLines: 3,
+                maxLines: 6,
+              ),
               const SizedBox(height: 8),
               const Text('标签（逗号分隔，可选）', style: TextStyle(fontSize: 13)),
               const SizedBox(height: 4),
-              TextBox(controller: tagsCtrl, placeholder: '如：集合, ArrayList'),
+              TextBox(
+                controller: tagsCtrl,
+                contextMenuBuilder: platformTextContextMenuBuilder,
+                placeholder: '如：集合, ArrayList',
+              ),
             ],
           ),
         ),
@@ -270,6 +295,7 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
           ),
           const SizedBox(height: 12),
           TextBox(
+            contextMenuBuilder: platformTextContextMenuBuilder,
             placeholder: '搜索卡片正反面或标签…',
             prefix: const Padding(
               padding: EdgeInsets.only(left: 10),
