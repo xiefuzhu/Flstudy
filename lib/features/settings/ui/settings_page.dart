@@ -8,6 +8,7 @@ import '../../../app/fluent_nav_indicator.dart';
 import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../../app/theme.dart';
+import '../../../core/app_info.dart';
 import '../../../core/paths.dart';
 import '../../ai/index/embed_indexer.dart';
 import '../../library/android_library_import.dart';
@@ -17,6 +18,8 @@ import '../../sync/account_scope.dart';
 import '../../reader/mermaid/mermaid_renderer.dart';
 import '../../reader/navigation/navigation_controller.dart';
 import '../../search/rg/rg_service.dart';
+import '../../update/update_controller.dart';
+import '../../update/update_dialog.dart';
 import '../settings_controller.dart';
 import '../settings_model.dart';
 import 'ai_model_form.dart';
@@ -120,6 +123,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       _rgPathCtrl.text = settings.rgPath;
     }
     final ctl = ref.read(settingsProvider.notifier);
+    final updateState = ref.watch(updateControllerProvider);
     final theme = FluentTheme.of(context);
 
     if (_section == 'about') _ensureAboutLoaded();
@@ -153,7 +157,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ],
           ],
         ),
-      'about' => _buildAbout(theme),
+      'about' => _buildAbout(theme, settings, ctl, updateState),
       _ => const SizedBox.shrink(),
     };
 
@@ -210,6 +214,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                                 icon: sec.$3,
                                 label: sec.$1 == 'general' && !_windows ? '常规' : sec.$2,
                                 selected: _section == sec.$1,
+                                showBadge: sec.$1 == 'about' && updateState.hasUpdate,
                                 onTap: () {
                                   if (_section != sec.$1) {
                                     setState(() => _section = sec.$1);
@@ -718,12 +723,104 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     );
   }
 
-  Widget _buildAbout(FluentThemeData theme) {
+  String _formatCheckedAt(DateTime? dt) {
+    if (dt == null) return '尚未检查';
+    final local = dt.toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    return '${local.year}-${two(local.month)}-${two(local.day)} ${two(local.hour)}:${two(local.minute)}';
+  }
+
+  String _updateStatusSummary(UpdateState u) {
+    final last = _formatCheckedAt(u.lastCheckedAt);
+    return switch (u.status) {
+      UpdateStatus.checking => '正在从 GitHub Releases 检查更新…',
+      UpdateStatus.upToDate => '当前已是最新版本 · 上次检查：$last',
+      UpdateStatus.available =>
+        '发现新版本 v${u.release?.version ?? ''}（${u.release?.platformAsset?.formattedSize ?? '点击查看'}）· 上次检查：$last',
+      UpdateStatus.downloading =>
+        '正在下载更新包（${((u.downloadProgress ?? 0) * 100).toStringAsFixed(0)}%）…',
+      UpdateStatus.readyToInstall => '更新包已下载并校验完成，可立即安装',
+      UpdateStatus.error => u.error ?? '检查更新失败，请稍后重试',
+      UpdateStatus.idle => '上次检查：$last',
+    };
+  }
+
+  Widget _buildAbout(
+    FluentThemeData theme,
+    AppSettings s,
+    SettingsController ctl,
+    UpdateState update,
+  ) {
+    final updateCtl = ref.read(updateControllerProvider.notifier);
+    final checking = update.status == UpdateStatus.checking;
+    final downloading = update.status == UpdateStatus.downloading;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const _SectionTitle('关于 Flstudy'),
-        const _SettingTile(title: 'Flstudy', subtitle: '学习工作台与离线知识库 · 版本 0.1.3'),
+        _SettingTile(
+          title: 'Flstudy · v${AppInfo.version}',
+          subtitle: _updateStatusSummary(update),
+          trailing: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (update.hasUpdate)
+                FilledButton(
+                  key: const ValueKey('about-open-update-dialog-btn'),
+                  onPressed: () => showUpdateDialog(context, platform: widget.platform),
+                  child: Text(
+                    update.status == UpdateStatus.readyToInstall
+                        ? '安装更新'
+                        : '查看更新 v${update.release?.version ?? ''}',
+                  ),
+                ),
+              Button(
+                key: const ValueKey('about-check-update-btn'),
+                onPressed: (checking || downloading)
+                    ? null
+                    : () => updateCtl.checkForUpdates(platform: widget.platform, manual: true),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (checking) ...[
+                      const SizedBox(width: 12, height: 12, child: ProgressRing(strokeWidth: 2)),
+                      const SizedBox(width: 6),
+                    ],
+                    Text(checking ? '检查中…' : '检查更新'),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+        _SettingTile(
+          title: '启动时自动检查更新',
+          subtitle: '每 24 小时在后台静默检查一次 GitHub Releases',
+          trailing: ToggleSwitch(
+            key: const ValueKey('settings-auto-update-switch'),
+            checked: s.autoCheckUpdate,
+            onChanged: (v) => ctl.set('update.autoCheck', v, deferSave: true),
+          ),
+        ),
+        _SettingTile(
+          title: '包含预发布测试版（latest-main）',
+          subtitle: '开启后可接收主分支自动构建的滚动预发布版本',
+          trailing: ToggleSwitch(
+            key: const ValueKey('settings-prerelease-update-switch'),
+            checked: s.includePrereleaseUpdate,
+            onChanged: (v) => ctl.set('update.includePrerelease', v, deferSave: true),
+          ),
+        ),
+        _SettingTile(
+          title: '发布记录与安装包',
+          subtitle: AppInfo.releasesPageUrl,
+          trailing: Button(
+            onPressed: () => updateCtl.openReleasePage(),
+            child: const Text('打开发布页'),
+          ),
+        ),
         _SettingTile(
           title: '全文搜索引擎',
           subtitle: _rgVersion ?? '检测中…',
@@ -898,6 +995,7 @@ class _SettingsTopTab extends StatelessWidget {
     required this.label,
     required this.selected,
     required this.onTap,
+    this.showBadge = false,
   });
 
   final String navKey;
@@ -905,6 +1003,7 @@ class _SettingsTopTab extends StatelessWidget {
   final String label;
   final bool selected;
   final VoidCallback onTap;
+  final bool showBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -942,6 +1041,17 @@ class _SettingsTopTab extends StatelessWidget {
                   color: textColor,
                 ),
               ),
+              if (showBadge) ...[
+                const SizedBox(width: 5),
+                Container(
+                  width: 7,
+                  height: 7,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: accent,
+                  ),
+                ),
+              ],
             ],
           ),
         );

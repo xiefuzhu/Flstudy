@@ -25,6 +25,8 @@ import '../features/settings/oobe/oobe_dialog.dart';
 import '../features/settings/settings_controller.dart';
 import '../features/settings/ui/settings_page.dart';
 import '../features/sidebar/sidebar.dart';
+import '../features/update/update_controller.dart';
+import '../features/update/update_dialog.dart';
 import 'android_shell.dart';
 import 'learning_navigation.dart';
 import 'platform_shells.dart';
@@ -42,11 +44,22 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   Timer? _noticeTimer;
+  Timer? _startupUpdateTimer;
   final Set<LearningTab> _mountedTabs = <LearningTab>{LearningTab.today};
+
+  @override
+  void initState() {
+    super.initState();
+    _startupUpdateTimer = Timer(const Duration(seconds: 3), () {
+      if (!mounted) return;
+      ref.read(updateControllerProvider.notifier).checkOnStartup(platform: widget.platform);
+    });
+  }
 
   @override
   void dispose() {
     _noticeTimer?.cancel();
+    _startupUpdateTimer?.cancel();
     super.dispose();
   }
 
@@ -230,6 +243,7 @@ class _AppShellState extends ConsumerState<AppShell> {
                     onClose: () => ref.read(settingsErrorProvider.notifier).set(null),
                   ),
                 ),
+              UpdateAvailableBanner(platform: widget.platform),
               Expanded(child: ExcludeFocus(excluding: android && pal.open, child: body)),
             ],
           ),

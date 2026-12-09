@@ -10,6 +10,7 @@ import '../library/models.dart';
 import '../reader/navigation/navigation_controller.dart';
 import '../settings/settings_controller.dart';
 import '../sync/sync_controller.dart';
+import '../update/update_controller.dart';
 
 /// Fluent UI 统一主导航侧栏：一级包含「今日 / 闪卡 / 知识库 / 路线 / 成长」，
 /// 切入「知识库」时自动展开子级文档库选择、资料库总览与章节目录树，切到其他一级模块时自动折叠。
@@ -92,6 +93,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     final nav = ref.watch(navigationProvider);
     final lnav = ref.watch(learningNavProvider);
     final syncStatus = ref.watch(syncStatusProvider);
+    final hasUpdate = ref.watch(updateControllerProvider.select((s) => s.hasUpdate));
     final theme = FluentTheme.of(context);
     final res = theme.resources;
     final borderColor = res.surfaceStrokeColorDefault;
@@ -108,7 +110,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
 
     if (!settings.sidebarVisible) {
       if (settings.sidebarCollapsedMode == 'iconBar') {
-        return _buildIconRail(theme, borderColor, bgColor, nav, lnav, activeNavKey);
+        return _buildIconRail(theme, borderColor, bgColor, nav, lnav, activeNavKey, hasUpdate);
       }
       return const SizedBox.shrink(key: ValueKey('desktop-nav-rail'));
     }
@@ -354,6 +356,21 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
                     icon: FluentIcons.settings,
                     label: '设置',
                     selected: lnav.settingsOpen,
+                    trailing: hasUpdate
+                        ? Tooltip(
+                            message: '发现新版本，前往「设置 → 关于」查看',
+                            child: Container(
+                              key: const ValueKey('sidebar-update-dot'),
+                              width: 8,
+                              height: 8,
+                              margin: const EdgeInsets.only(right: 4),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: theme.accentColor.defaultBrushFor(theme.brightness),
+                              ),
+                            ),
+                          )
+                        : null,
                     onTap: () => ref.read(learningNavProvider.notifier).openSettings(),
                   ),
                 ),
@@ -385,6 +402,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     NavState nav,
     LearningNavState lnav,
     String activeNavKey,
+    bool hasUpdate,
   ) {
     return Container(
       key: const ValueKey('desktop-nav-rail'),
@@ -428,8 +446,9 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
               key: const ValueKey('desktop-rail-settings-btn'),
               navKey: 'settings',
               icon: FluentIcons.settings,
-              tooltip: '设置',
+              tooltip: hasUpdate ? '设置（有新版本可用）' : '设置',
               selected: lnav.settingsOpen,
+              showBadge: hasUpdate,
               onTap: () => ref.read(learningNavProvider.notifier).openSettings(),
             ),
             const SizedBox(height: 8),
@@ -727,6 +746,7 @@ class _RailIcon extends StatelessWidget {
     required this.tooltip,
     required this.selected,
     required this.onTap,
+    this.showBadge = false,
   });
 
   final String navKey;
@@ -734,6 +754,7 @@ class _RailIcon extends StatelessWidget {
   final String tooltip;
   final bool selected;
   final VoidCallback onTap;
+  final bool showBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -750,12 +771,28 @@ class _RailIcon extends StatelessWidget {
         builder: (context, states, _) => SizedBox(
           width: 38,
           height: 36,
-          child: Center(
-            child: Icon(
-              icon,
-              size: 16,
-              color: selected ? accent : res.textFillColorPrimary,
-            ),
+          child: Stack(
+            alignment: Alignment.center,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected ? accent : res.textFillColorPrimary,
+              ),
+              if (showBadge)
+                Positioned(
+                  right: 7,
+                  top: 7,
+                  child: Container(
+                    width: 7,
+                    height: 7,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: accent,
+                    ),
+                  ),
+                ),
+            ],
           ),
         ),
       ),

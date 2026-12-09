@@ -77,6 +77,12 @@ class AppSettings {
           },
           'suggestOnNoResult': true,
         },
+        'update': {
+          'autoCheck': true,
+          'includePrerelease': false,
+          'ignoredVersion': '',
+          'lastCheckedAt': '',
+        },
       };
 
   factory AppSettings.defaultSettings() => AppSettings._(defaults());
@@ -227,6 +233,11 @@ class AppSettings {
   int get ragMaxContextChars => _i('ai.rag.maxContextChars');
   bool get saveHistory => _b('ai.rag.saveHistory');
   bool get suggestOnNoResult => _b('ai.suggestOnNoResult');
+
+  bool get autoCheckUpdate => _b('update.autoCheck');
+  bool get includePrereleaseUpdate => _b('update.includePrerelease');
+  String get ignoredUpdateVersion => _s('update.ignoredVersion');
+  String get lastUpdateCheckedAt => _s('update.lastCheckedAt');
 
   @override
   bool operator ==(Object other) => other is AppSettings && jsonEncode(_data) == jsonEncode(other._data);
