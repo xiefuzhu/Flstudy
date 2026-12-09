@@ -34,13 +34,10 @@ class SettingsPage extends ConsumerStatefulWidget {
 class _SettingsPageState extends ConsumerState<SettingsPage> {
   static const _sections = <(String id, String label, IconData icon)>[
     ('sync', '学习同步', FluentIcons.sync),
-    ('general', '常规', FluentIcons.settings),
-    ('appearance', '外观', FluentIcons.color),
-    ('reading', '阅读', FluentIcons.reading_mode),
-    ('search', '搜索', FluentIcons.search),
-    ('ai', 'AI', FluentIcons.chat),
-    ('window', '窗口', FluentIcons.view_all),
-    ('libraries', '文档库', FluentIcons.library),
+    ('ai', 'AI 模型', FluentIcons.chat),
+    ('appearance', '外观与阅读', FluentIcons.color),
+    ('libraries', '文档库与搜索', FluentIcons.library),
+    ('general', '常规与窗口', FluentIcons.settings),
     ('about', '关于', FluentIcons.info),
   ];
 
@@ -54,8 +51,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   bool get _mobile => widget.platform == TargetPlatform.android;
   bool get _windows => widget.platform == TargetPlatform.windows;
   bool get _mac => widget.platform == TargetPlatform.macOS;
-  Iterable<(String, String, IconData)> get _visibleSections =>
-      _sections.where((section) => _windows || section.$1 != 'window');
+
+  /// 兼容历史深链与命令面板传入的旧 section ID（如 reading / search / window）。
+  String? _normalizeSection(String? raw) => switch (raw) {
+        'sync' => 'sync',
+        'ai' => 'ai',
+        'appearance' || 'reading' => 'appearance',
+        'libraries' || 'search' => 'libraries',
+        'general' || 'window' => 'general',
+        'about' => 'about',
+        _ => null,
+      };
 
   @override
   void initState() {
@@ -63,8 +69,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     _rgPathCtrl = TextEditingController(text: ref.read(settingsProvider).rgPath);
     final target = ref.read(navigationProvider).settingsSection;
     _lastHandledNavSec = target;
-    if (target != null && _visibleSections.any((e) => e.$1 == target)) {
-      _section = target;
+    final mapped = _normalizeSection(target);
+    if (mapped != null) {
+      _section = mapped;
     }
   }
 
@@ -92,13 +99,16 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     final navSec = ref.watch(navigationProvider.select((s) => s.settingsSection));
     if (navSec == null) {
       _lastHandledNavSec = null;
-    } else if (_visibleSections.any((e) => e.$1 == navSec) && navSec != _lastHandledNavSec) {
-      // Honor explicit programmatic jump to a section once.
-      _lastHandledNavSec = navSec;
-      if (navSec != _section) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) setState(() => _section = navSec);
-        });
+    } else if (navSec != _lastHandledNavSec) {
+      final mapped = _normalizeSection(navSec);
+      if (mapped != null) {
+        // Honor explicit programmatic jump to a section once.
+        _lastHandledNavSec = navSec;
+        if (mapped != _section) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) setState(() => _section = mapped);
+          });
+        }
       }
     }
 
@@ -108,85 +118,81 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
     final ctl = ref.read(settingsProvider.notifier);
     final theme = FluentTheme.of(context);
-    final border = theme.resources.surfaceStrokeColorDefault;
-    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
 
     if (_section == 'about') _ensureAboutLoaded();
 
+    final selectedIndex = _sections.indexWhere((e) => e.$1 == _section).clamp(0, _sections.length - 1);
+
+    final sectionBody = switch (_section) {
+      'sync' => LearningSyncSection(platform: widget.platform),
+      'ai' => _buildAi(settings, ctl),
+      'appearance' => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildAppearance(settings, ctl),
+            const SizedBox(height: 18),
+            _buildReading(settings, ctl),
+          ],
+        ),
+      'libraries' => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildLibraries(settings, ctl),
+            const SizedBox(height: 18),
+            _buildSearch(settings, ctl),
+          ],
+        ),
+      'general' => Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildGeneral(settings, ctl),
+            if (_windows) ...[
+              const SizedBox(height: 18),
+              _buildWindow(settings, ctl),
+            ],
+          ],
+        ),
+      'about' => _buildAbout(theme),
+      _ => const SizedBox.shrink(),
+    };
+
     final content = SingleChildScrollView(
+      key: ValueKey('settings-scroll-$_section'),
       padding: _mobile ? const EdgeInsets.fromLTRB(16, 14, 16, 28) : const EdgeInsets.fromLTRB(28, 22, 28, 40),
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 680),
-        child: switch (_section) {
-          'sync' => LearningSyncSection(platform: widget.platform),
-          'general' => _buildGeneral(settings, ctl),
-          'appearance' => _buildAppearance(settings, ctl),
-          'reading' => _buildReading(settings, ctl),
-          'search' => _buildSearch(settings, ctl),
-          'ai' => _buildAi(settings, ctl),
-          'window' => _buildWindow(settings, ctl),
-          'libraries' => _buildLibraries(settings, ctl),
-          'about' => _buildAbout(theme),
-          _ => const SizedBox.shrink(),
-        },
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 740),
+          child: sectionBody,
+        ),
       ),
     );
-    if (_mobile) {
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-            child: ComboBox<String>(
-              value: _section,
-              isExpanded: true,
-              items: [for (final (id, label, _) in _visibleSections) ComboBoxItem(value: id, child: Text(label))],
-              onChanged: (id) {
-                if (id != null) setState(() => _section = id);
-              },
-            ),
-          ),
-          Expanded(child: content),
-        ],
-      );
-    }
 
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // Section rail
-        Container(
-          width: 164,
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 16),
-          decoration: BoxDecoration(border: Border(right: BorderSide(color: border))),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(10, 0, 10, 12),
+    return NavigationView(
+      contentShape: const RoundedRectangleBorder(),
+      paneBodyBuilder: (_, _) => ColoredBox(
+        color: theme.scaffoldBackgroundColor,
+        child: content,
+      ),
+      pane: NavigationPane(
+        displayMode: PaneDisplayMode.top,
+        selected: selectedIndex,
+        onChanged: (idx) => setState(() => _section = _sections[idx].$1),
+        header: _mobile
+            ? null
+            : Padding(
+                padding: const EdgeInsets.only(left: 12, right: 10),
                 child: Text('设置', style: theme.typography.subtitle),
               ),
-              for (final sec in _visibleSections)
-                ListTile.selectable(
-                  selected: _section == sec.$1,
-                  margin: const EdgeInsets.symmetric(vertical: 1),
-                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-                  leading: Icon(sec.$3, size: 15, color: _section == sec.$1 ? accent : null),
-                  title: Text(
-                    sec.$2,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: _section == sec.$1 ? FontWeight.w600 : FontWeight.normal,
-                    ),
-                  ),
-                  onPressed: () => setState(() => _section = sec.$1),
-                ),
-            ],
-          ),
-        ),
-        // Content pane
-        Expanded(child: content),
-      ],
+        items: [
+          for (final sec in _sections)
+            PaneItem(
+              icon: Icon(sec.$3, size: 15),
+              title: Text(sec.$1 == 'general' && !_windows ? '常规' : sec.$2),
+              body: const SizedBox.shrink(),
+            ),
+        ],
+      ),
     );
   }
 

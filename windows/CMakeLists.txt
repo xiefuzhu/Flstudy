@@ -10,6 +10,10 @@ set(BINARY_NAME "flstudy")
 # versions of CMake.
 cmake_policy(VERSION 3.14...3.25)
 
+# Keep OLD behavior for CMP0175 to silence dev warning from third-party
+# webview_windows plugin on CMake 3.31+ (it uses DEPENDS with TARGET).
+set(CMAKE_POLICY_DEFAULT_CMP0175 OLD)
+
 # Define build configuration option.
 get_property(IS_MULTICONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)
 if(IS_MULTICONFIG)
