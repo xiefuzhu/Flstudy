@@ -22,7 +22,7 @@ AllowNoIcons=yes
 PrivilegesRequired=lowest
 PrivilegesRequiredOverridesAllowed=dialog
 OutputDir=..\build\installer
-OutputBaseFilename=Flstudy-Setup-{#AppVersion}
+OutputBaseFilename=Flstudy-{#AppVersion}-windows-x64-setup
 SetupIconFile=..\windows\runner\resources\app_icon.ico
 UninstallDisplayIcon={app}\{#AppExeName}
 Compression=lzma2/ultra64
@@ -38,7 +38,7 @@ Name: "chinesesimplified"; MessagesFile: "compiler:Default.isl"
 Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; GroupDescription: "附加任务:"; Flags: unchecked
 
 [Files]
-Source: "{#BuildDir}\*"; DestDir: "{app}"; Excludes: "LICENSE-MIT,rg.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#BuildDir}\*"; DestDir: "{app}"; Excludes: "*.pdb,*.lib,*.exp,*.ilk,*.map,*.log,LICENSE-MIT,rg.exe"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\third_party\ripgrep\rg.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\third_party\ripgrep\LICENSE-MIT"; DestDir: "{app}"; DestName: "RIPGREP-LICENSE-MIT.txt"; Flags: ignoreversion
 
