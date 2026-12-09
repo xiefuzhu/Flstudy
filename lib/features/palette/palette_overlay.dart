@@ -366,25 +366,24 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
                   // Breadcrumb header (when in submode)
                   if (mode != null)
                     Container(
-                      padding: const EdgeInsets.fromLTRB(12, 8, 8, 4),
+                      padding: const EdgeInsets.fromLTRB(8, 6, 8, 4),
                       child: Row(
                         children: [
-                          GestureDetector(
-                            onTap: () => ref.read(paletteProvider.notifier).popSubmode(),
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: Row(mainAxisSize: MainAxisSize.min, children: [
-                                Icon(FluentIcons.back, size: 11, color: theme.resources.textFillColorSecondary),
+                          HyperlinkButton(
+                            style: const ButtonStyle(
+                              padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6, vertical: 4)),
+                            ),
+                            onPressed: () => ref.read(paletteProvider.notifier).popSubmode(),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(FluentIcons.back, size: 11),
                                 const SizedBox(width: 6),
                                 Text(
                                   '${mode.title} >',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w600,
-                                    color: theme.accentColor.defaultBrushFor(theme.brightness),
-                                  ),
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                                 ),
-                              ]),
+                              ],
                             ),
                           ),
                           const Spacer(),
@@ -1427,25 +1426,17 @@ class _ChipBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = FluentTheme.of(context);
-    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    return GestureDetector(
-      onTap: onTap,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-          decoration: BoxDecoration(
-            color: active ? accent.withValues(alpha: 0.18) : Colors.transparent,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(color: active ? accent : theme.resources.surfaceStrokeColorDefault),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(fontSize: 11.5, color: active ? accent : theme.resources.textFillColorSecondary),
-          ),
-        ),
+    const compactStyle = ButtonStyle(
+      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8, vertical: 3)),
+    );
+    return ToggleButton(
+      checked: active,
+      onChanged: (_) => onTap(),
+      style: const ToggleButtonThemeData(
+        checkedButtonStyle: compactStyle,
+        uncheckedButtonStyle: compactStyle,
       ),
+      child: Text(label, style: const TextStyle(fontSize: 11.5)),
     );
   }
 }

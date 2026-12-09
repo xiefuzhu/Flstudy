@@ -325,21 +325,14 @@ class _PageHeader extends StatelessWidget {
                 '${page.lib.name} · ${page.version.label}',
                 style: TextStyle(fontSize: 12, color: s.muted),
               ),
-              GestureDetector(
-                onTap: onToggleLang,
-                child: MouseRegion(
-                  cursor: SystemMouseCursors.click,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
-                    decoration: BoxDecoration(
-                      color: s.inlineCodeBg,
-                      borderRadius: BorderRadius.circular(4),
-                    ),
-                    child: Text(
-                      page.lang == 'original' ? '原文' : '中文',
-                      style: TextStyle(fontSize: 11, color: s.accent, fontWeight: FontWeight.w600),
-                    ),
-                  ),
+              Button(
+                onPressed: onToggleLang,
+                style: const ButtonStyle(
+                  padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8, vertical: 2)),
+                ),
+                child: Text(
+                  page.lang == 'original' ? '原文' : '中文',
+                  style: TextStyle(fontSize: 11, color: s.accent, fontWeight: FontWeight.w600),
                 ),
               ),
               if (page.fetchedAt != null && page.fetchedAt!.isNotEmpty)
@@ -348,18 +341,18 @@ class _PageHeader extends StatelessWidget {
                   style: TextStyle(fontSize: 12, color: s.muted),
                 ),
               if (page.sourceUrl != null && page.sourceUrl!.isNotEmpty)
-                GestureDetector(
-                  onTap: onOpenSource,
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      Icon(FluentIcons.globe, size: 12, color: s.link),
-                      const SizedBox(width: 4),
-                      Text(
-                        '原网页',
-                        style: TextStyle(fontSize: 12, color: s.link, decoration: TextDecoration.underline),
-                      ),
-                    ]),
+                HyperlinkButton(
+                  onPressed: onOpenSource,
+                  style: const ButtonStyle(
+                    padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6, vertical: 2)),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(FluentIcons.globe, size: 12),
+                      SizedBox(width: 4),
+                      Text('原网页', style: TextStyle(fontSize: 12)),
+                    ],
                   ),
                 ),
             ],
@@ -373,7 +366,7 @@ class _PageHeader extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 12),
-          Container(height: 1, color: s.border),
+          const Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
         ],
       ),
     );

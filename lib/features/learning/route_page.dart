@@ -25,7 +25,6 @@ class RoutePage extends ConsumerStatefulWidget {
 
 class _RoutePageState extends ConsumerState<RoutePage> {
   String _selectedPhase = '';
-  int? _expandedDay;
 
   Future<void> _importFromFile() async {
     final res = await FilePicker.pickFiles(
@@ -179,7 +178,6 @@ class _RoutePageState extends ConsumerState<RoutePage> {
         startNew: picked.startNew, instanceId: picked.instanceId);
     setState(() {
       _selectedPhase = '';
-      _expandedDay = null;
     });
   }
 
@@ -243,11 +241,12 @@ class _RoutePageState extends ConsumerState<RoutePage> {
     final st = ref.watch(learningControllerProvider);
     final ctl = ref.read(learningControllerProvider.notifier);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final pageBg = dark ? const Color(0xFF1B1C1F) : const Color(0xFFF7F8FA);
-    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
-    final border = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
-    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final res = theme.resources;
+    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
+    final pageBg = theme.scaffoldBackgroundColor;
+    final chromeBg = res.solidBackgroundFillColorBase;
+    final border = res.surfaceStrokeColorDefault;
+    final muted = res.textFillColorSecondary;
 
     final plan = st.plan;
     final progress = st.progress;
@@ -274,7 +273,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
           Container(
             padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
             decoration: BoxDecoration(
-              color: cardBg,
+              color: chromeBg,
               border: Border(bottom: BorderSide(color: border)),
             ),
             child: Column(
@@ -294,21 +293,22 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                           children: [
                             Text(
                               plan?.title ?? '学习路线',
-                              style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
+                              style: theme.typography.subtitle?.copyWith(fontWeight: FontWeight.w700),
                             ),
                             if (plan?.isSample == true) ...[
                               const SizedBox(width: 8),
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                 decoration: BoxDecoration(
-                                  color: dark ? const Color(0xFF374151) : const Color(0xFFEFF6FF),
-                                  borderRadius: BorderRadius.circular(6),
+                                  color: accent.withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
                                   '测试样例',
-                                  style: TextStyle(
+                                  style: theme.typography.caption?.copyWith(
                                     fontSize: 11,
-                                    color: dark ? const Color(0xFF93C5FD) : const Color(0xFF1D4ED8),
+                                    color: accent,
+                                    fontWeight: FontWeight.w600,
                                   ),
                                 ),
                               ),
@@ -374,21 +374,11 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                         for (final ph in phases)
                           Padding(
                             padding: const EdgeInsets.only(right: 6),
-                            child: ph == activePhase
-                                ? FilledButton(
-                                    style: const ButtonStyle(
-                                      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 5)),
-                                    ),
-                                    onPressed: () => setState(() => _selectedPhase = ph),
-                                    child: Text(ph, style: const TextStyle(fontSize: 12.5)),
-                                  )
-                                : Button(
-                                    style: const ButtonStyle(
-                                      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 5)),
-                                    ),
-                                    onPressed: () => setState(() => _selectedPhase = ph),
-                                    child: Text(ph, style: const TextStyle(fontSize: 12.5)),
-                                  ),
+                            child: ToggleButton(
+                              checked: ph == activePhase,
+                              onChanged: (_) => setState(() => _selectedPhase = ph),
+                              child: Text(ph, style: const TextStyle(fontSize: 12.5)),
+                            ),
                           ),
                       ],
                     ),
@@ -448,7 +438,6 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                       final isActual = progress?.actualDay == d.day;
                       final isFuture = progress != null && d.day > progress.plannedDay;
                       final isBehind = progress != null && !accepted && d.day < progress.plannedDay;
-                      final expanded = _expandedDay == d.day;
                       final scheduledKey = progress?.dayKeyOfPlanDay(d.day);
 
                       final statusLabel = accepted
@@ -461,119 +450,103 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                                       ? '后续预览'
                                       : '待完成';
                       final statusColor = accepted
-                          ? const Color(0xFF16A34A)
+                          ? res.systemFillColorSuccess
                           : (isActual || isBehind)
-                              ? const Color(0xFFD97706)
+                              ? res.systemFillColorCaution
                               : muted;
 
-                      return Container(
-                        decoration: BoxDecoration(
-                          color: cardBg,
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: isActual ? theme.accentColor.defaultBrushFor(theme.brightness) : border,
+                      return Expander(
+                        key: ValueKey('route-day-${plan.id}-${d.day}'),
+                        headerShape: isActual
+                            ? (open) => RoundedRectangleBorder(
+                                  side: BorderSide(color: accent),
+                                  borderRadius: open
+                                      ? const BorderRadius.vertical(top: Radius.circular(6))
+                                      : BorderRadius.circular(6),
+                                )
+                            : null,
+                        leading: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: res.cardBackgroundFillColorSecondary,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: res.cardStrokeColorDefault),
+                          ),
+                          child: Text(
+                            'Day ${d.day}',
+                            style: theme.typography.caption?.copyWith(fontWeight: FontWeight.w600),
                           ),
                         ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                        header: Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 6),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                d.title,
+                                style: theme.typography.bodyStrong,
+                              ),
+                              const SizedBox(height: 2),
+                              Wrap(
+                                spacing: 8,
+                                children: [
+                                  if (scheduledKey != null)
+                                    Text(formatDayKey(scheduledKey), style: theme.typography.caption?.copyWith(color: muted)),
+                                  Text('${d.totalMinutes} min', style: theme.typography.caption?.copyWith(color: muted)),
+                                  if (d.algorithm != null)
+                                    Text('算法：${d.algorithm}', style: theme.typography.caption?.copyWith(color: muted)),
+                                  if (d.interview != null)
+                                    Text('面试：${d.interview}', style: theme.typography.caption?.copyWith(color: muted)),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        trailing: Text(
+                          statusLabel,
+                          style: theme.typography.caption?.copyWith(fontWeight: FontWeight.w600, color: statusColor),
+                        ),
+                        contentPadding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
+                        content: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            GestureDetector(
-                              behavior: HitTestBehavior.opaque,
-                              onTap: () => setState(() => _expandedDay = expanded ? null : d.day),
-                              child: Padding(
-                                padding: const EdgeInsets.all(14),
-                                child: Row(
-                                  children: [
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: dark ? const Color(0xFF1F2125) : const Color(0xFFF3F4F6),
-                                        borderRadius: BorderRadius.circular(8),
-                                      ),
+                            Text(d.description, style: theme.typography.body?.copyWith(height: 1.5)),
+                            const SizedBox(height: 8),
+                            Text('验收条件：${d.acceptance}', style: theme.typography.caption?.copyWith(fontSize: 12.5, color: muted)),
+                            const SizedBox(height: 8),
+                            for (final t in d.todos)
+                              Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                child: Text(
+                                  '- ${t.title}（${t.minutes} min · ${t.category.label}）',
+                                  style: theme.typography.body?.copyWith(fontSize: 13),
+                                ),
+                              ),
+                            if (d.references.isNotEmpty) ...[
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: [
+                                  for (final r in d.references)
+                                    Button(
+                                      onPressed: plan.sharedReferences.containsKey(r) && plan.sharedReferences[r]?.fileId == null
+                                          ? null
+                                          : () => openLearningReference(ref, r, plan: plan),
                                       child: Text(
-                                        'Day ${d.day}',
-                                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                        plan.sharedReferences.containsKey(r) && plan.sharedReferences[r]?.fileId == null
+                                            ? '$r · 未随路线共享'
+                                            : r,
+                                        style: const TextStyle(fontSize: 12),
                                       ),
                                     ),
-                                    const SizedBox(width: 10),
-                                    Expanded(
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Text(
-                                            d.title,
-                                            style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600),
-                                          ),
-                                          const SizedBox(height: 2),
-                                          Wrap(
-                                            spacing: 8,
-                                            children: [
-                                              if (scheduledKey != null)
-                                                Text(formatDayKey(scheduledKey), style: TextStyle(fontSize: 12, color: muted)),
-                                              Text('${d.totalMinutes} min', style: TextStyle(fontSize: 12, color: muted)),
-                                              if (d.algorithm != null)
-                                                Text('算法：${d.algorithm}', style: TextStyle(fontSize: 12, color: muted)),
-                                              if (d.interview != null)
-                                                Text('面试：${d.interview}', style: TextStyle(fontSize: 12, color: muted)),
-                                            ],
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                    const SizedBox(width: 8),
-                                    Text(statusLabel, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: statusColor)),
-                                    const SizedBox(width: 4),
-                                    Icon(expanded ? FluentIcons.chevron_up : FluentIcons.chevron_down, size: 12, color: muted),
-                                  ],
-                                ),
+                                ],
                               ),
-                            ),
-                            if (expanded)
-                              Container(
-                                padding: const EdgeInsets.fromLTRB(14, 0, 14, 14),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Container(height: 1, color: border),
-                                    const SizedBox(height: 10),
-                                    Text(d.description, style: const TextStyle(fontSize: 13.5, height: 1.5)),
-                                    const SizedBox(height: 8),
-                                    Text('验收条件：${d.acceptance}', style: TextStyle(fontSize: 12.5, color: muted)),
-                                    const SizedBox(height: 8),
-                                    for (final t in d.todos)
-                                      Padding(
-                                        padding: const EdgeInsets.symmetric(vertical: 2),
-                                        child: Text(
-                                          '- ${t.title}（${t.minutes} min · ${t.category.label}）',
-                                          style: const TextStyle(fontSize: 13),
-                                        ),
-                                      ),
-                                    if (d.references.isNotEmpty) ...[
-                                      const SizedBox(height: 8),
-                                      Wrap(
-                                        spacing: 6,
-                                        runSpacing: 6,
-                                        children: [
-                                          for (final r in d.references)
-                                            Button(
-                                              onPressed: plan.sharedReferences.containsKey(r) && plan.sharedReferences[r]?.fileId == null
-                                                  ? null : () => openLearningReference(ref, r, plan: plan),
-                                              child: Text(
-                                                plan.sharedReferences.containsKey(r) && plan.sharedReferences[r]?.fileId == null
-                                                    ? '$r · 未随路线共享' : r,
-                                                style: const TextStyle(fontSize: 12),
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ],
-                                    if (isFuture) ...[
-                                      const SizedBox(height: 8),
-                                      Text('后续课程仅支持预览，不能提前验收。', style: TextStyle(fontSize: 12, color: muted)),
-                                    ],
-                                  ],
-                                ),
-                              ),
+                            ],
+                            if (isFuture) ...[
+                              const SizedBox(height: 8),
+                              Text('后续课程仅支持预览，不能提前验收。', style: theme.typography.caption?.copyWith(color: muted)),
+                            ],
                           ],
                         ),
                       );

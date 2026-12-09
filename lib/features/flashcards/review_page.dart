@@ -40,11 +40,11 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
     final st = ref.watch(reviewControllerProvider);
     final ctl = ref.read(reviewControllerProvider.notifier);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final pageBg = dark ? const Color(0xFF1B1C1F) : const Color(0xFFF7F8FA);
-    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
-    final border = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
-    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final res = theme.resources;
+    final pageBg = theme.scaffoldBackgroundColor;
+    final chromeBg = res.solidBackgroundFillColorBase;
+    final border = res.surfaceStrokeColorDefault;
+    final muted = res.textFillColorSecondary;
 
     return ColoredBox(
       color: pageBg,
@@ -54,7 +54,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
-              color: cardBg,
+              color: chromeBg,
               border: Border(bottom: BorderSide(color: border)),
             ),
             child: Row(
@@ -64,11 +64,11 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                   onPressed: _close,
                 ),
                 const SizedBox(width: 6),
-                const Text('闪卡抽背', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w600)),
+                Text('闪卡抽背', style: theme.typography.bodyStrong?.copyWith(fontSize: 16)),
                 const Spacer(),
                 Text(
                   '剩余 ${st.remainingCount} · 已答 ${st.completedCount}',
-                  style: TextStyle(fontSize: 13, color: muted),
+                  style: theme.typography.caption?.copyWith(fontSize: 13, color: muted),
                 ),
               ],
             ),
@@ -83,17 +83,17 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                         child: Column(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            const Icon(FluentIcons.completed_solid, size: 40, color: Color(0xFF16A34A)),
+                            Icon(FluentIcons.completed_solid, size: 40, color: res.systemFillColorSuccess),
                             const SizedBox(height: 12),
                             Text(
                               st.completedCount == 0 ? '当前没有待复习的卡片' : '本轮复习完成',
-                              style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w700),
+                              style: theme.typography.subtitle?.copyWith(fontWeight: FontWeight.w700),
                             ),
                             const SizedBox(height: 8),
                             if (st.completedCount > 0)
                               Text(
                                 '本次共答 ${st.completedCount} 次（记住 ${st.rememberedCount} / 忘记 ${st.forgotCount}）',
-                                style: TextStyle(fontSize: 13.5, color: muted),
+                                style: theme.typography.body?.copyWith(color: muted),
                               ),
                             const SizedBox(height: 18),
                             FilledButton(
@@ -115,49 +115,63 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                           children: [
                             _PhaseBadge(card: st.currentCard!, state: st.currentState),
                             const SizedBox(height: 12),
-                            GestureDetector(
-                              onTap: st.revealed ? null : ctl.reveal,
-                              child: Container(
-                                constraints: const BoxConstraints(minHeight: 220),
-                                padding: const EdgeInsets.all(22),
-                                decoration: BoxDecoration(
-                                  color: cardBg,
-                                  borderRadius: BorderRadius.circular(18),
-                                  border: Border.all(color: border),
-                                ),
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                                  children: [
-                                    Text('问题', style: TextStyle(fontSize: 12, color: muted)),
-                                    const SizedBox(height: 8),
-                                    Text(
-                                      st.currentCard!.front,
-                                      style: const TextStyle(fontSize: 19, fontWeight: FontWeight.w600, height: 1.4),
-                                    ),
-                                    if (st.revealed) ...[
-                                      const SizedBox(height: 18),
-                                      Container(height: 1, color: border),
-                                      const SizedBox(height: 16),
-                                      Text('答案', style: TextStyle(fontSize: 12, color: muted)),
-                                      const SizedBox(height: 8),
-                                      Text(
-                                        st.currentCard!.back,
-                                        style: const TextStyle(fontSize: 15.5, height: 1.6),
-                                      ),
-                                      if (st.currentCard!.tags.isNotEmpty) ...[
-                                        const SizedBox(height: 14),
-                                        Wrap(
-                                          spacing: 6,
-                                          children: [
-                                            for (final t in st.currentCard!.tags)
-                                              Text('#$t', style: TextStyle(fontSize: 12, color: muted)),
+                            HoverButton(
+                              onPressed: st.revealed ? null : ctl.reveal,
+                              cursor: st.revealed ? SystemMouseCursors.basic : SystemMouseCursors.click,
+                              builder: (context, states) {
+                                final bg = !st.revealed && states.isPressed
+                                    ? res.cardBackgroundFillColorSecondary
+                                    : !st.revealed && states.isHovered
+                                        ? res.subtleFillColorSecondary
+                                        : theme.cardColor;
+                                final cardBorder = !st.revealed && states.isHovered
+                                    ? res.controlStrokeColorSecondary
+                                    : res.cardStrokeColorDefault;
+                                return FocusBorder(
+                                  focused: states.isFocused,
+                                  child: Card(
+                                    padding: const EdgeInsets.all(22),
+                                    borderRadius: BorderRadius.circular(8),
+                                    backgroundColor: bg,
+                                    borderColor: cardBorder,
+                                    child: ConstrainedBox(
+                                      constraints: const BoxConstraints(minHeight: 176),
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                                        children: [
+                                          Text('问题', style: theme.typography.caption?.copyWith(color: muted)),
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            st.currentCard!.front,
+                                            style: theme.typography.subtitle?.copyWith(height: 1.4),
+                                          ),
+                                          if (st.revealed) ...[
+                                            const SizedBox(height: 18),
+                                            const Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
+                                            const SizedBox(height: 16),
+                                            Text('答案', style: theme.typography.caption?.copyWith(color: muted)),
+                                            const SizedBox(height: 8),
+                                            Text(
+                                              st.currentCard!.back,
+                                              style: theme.typography.bodyLarge?.copyWith(fontSize: 15.5, height: 1.6),
+                                            ),
+                                            if (st.currentCard!.tags.isNotEmpty) ...[
+                                              const SizedBox(height: 14),
+                                              Wrap(
+                                                spacing: 6,
+                                                children: [
+                                                  for (final t in st.currentCard!.tags)
+                                                    Text('#$t', style: theme.typography.caption?.copyWith(color: muted)),
+                                                ],
+                                              ),
+                                            ],
                                           ],
-                                        ),
-                                      ],
-                                    ],
-                                  ],
-                                ),
-                              ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                );
+                              },
                             ),
                             const SizedBox(height: 18),
                             if (!st.revealed)

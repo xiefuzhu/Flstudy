@@ -170,11 +170,8 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
     final stats = learning.cardStats;
     final syncStatus = ref.watch(syncStatusProvider);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final pageBg = dark ? const Color(0xFF1B1C1F) : const Color(0xFFF7F8FA);
-    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
-    final border = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
-    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final pageBg = theme.scaffoldBackgroundColor;
+    final muted = theme.resources.textFillColorSecondary;
 
     final newTotal = stats == null || stats.newTotal == 0 ? kDailyNewCards : stats.newTotal;
     final newLearned = stats?.newLearned ?? 0;
@@ -188,13 +185,9 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
         children: [
           // 顶部汇总卡片：区分今日新卡、追加卡与旧卡到期
-          Container(
+          Card(
             padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: border),
-            ),
+            borderRadius: BorderRadius.circular(8),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -207,13 +200,13 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        const Text('今日闪卡复习', style: TextStyle(fontSize: 18, fontWeight: FontWeight.w700)),
+                        Text('今日闪卡复习', style: theme.typography.subtitle?.copyWith(fontWeight: FontWeight.w700)),
                         const SizedBox(height: 4),
                         Text(
                           '今日新卡：$newLearned / $newTotal${stats?.batchReady == true ? '（已准备）' : '（等待准备）'}'
                           '${extraTotal > 0 ? ' · 追加卡：$extraLearned / $extraTotal' : ''}'
                           ' · 旧卡到期：$oldDue 张',
-                          style: TextStyle(fontSize: 13, color: muted),
+                          style: theme.typography.body?.copyWith(fontSize: 13, color: muted),
                         ),
                       ],
                     ),
@@ -287,17 +280,13 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
           const SizedBox(height: 12),
 
           if (cards.isEmpty)
-            Container(
+            Card(
               padding: const EdgeInsets.all(24),
-              decoration: BoxDecoration(
-                color: cardBg,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: border),
-              ),
+              borderRadius: BorderRadius.circular(8),
               child: Center(
                 child: Text(
                   '暂无闪卡。可以导入 mc00Flash 备份、手动新建卡片，或绑定服务等待每日 04:00 新卡生成。',
-                  style: TextStyle(fontSize: 13, color: muted),
+                  style: theme.typography.body?.copyWith(fontSize: 13, color: muted),
                   textAlign: TextAlign.center,
                 ),
               ),
@@ -306,13 +295,9 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
             for (final c in cards.take(80))
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
-                child: Container(
+                child: Card(
                   padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: cardBg,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: border),
-                  ),
+                  borderRadius: BorderRadius.circular(8),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
@@ -320,13 +305,13 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(c.front, style: const TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600)),
+                            Text(c.front, style: theme.typography.bodyStrong),
                             const SizedBox(height: 4),
                             Text(
                               c.back,
                               maxLines: 3,
                               overflow: TextOverflow.ellipsis,
-                              style: TextStyle(fontSize: 13, color: muted),
+                              style: theme.typography.body?.copyWith(fontSize: 13, color: muted),
                             ),
                             if (c.tags.isNotEmpty || c.source != 'manual') ...[
                               const SizedBox(height: 6),
@@ -335,11 +320,11 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                                 runSpacing: 4,
                                 children: [
                                   if (c.source == 'daily')
-                                    Text('每日新卡', style: TextStyle(fontSize: 11.5, color: muted)),
+                                    Text('每日新卡', style: theme.typography.caption?.copyWith(color: muted)),
                                   if (c.source == 'code_review')
-                                    Text('代码审查追加', style: TextStyle(fontSize: 11.5, color: muted)),
+                                    Text('代码审查追加', style: theme.typography.caption?.copyWith(color: muted)),
                                   for (final t in c.tags)
-                                    Text('#$t', style: TextStyle(fontSize: 11.5, color: muted)),
+                                    Text('#$t', style: theme.typography.caption?.copyWith(color: muted)),
                                 ],
                               ),
                             ],
@@ -347,16 +332,22 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                         ),
                       ),
                       const SizedBox(width: 8),
-                      IconButton(
-                        icon: const Icon(FluentIcons.edit, size: 14),
-                        onPressed: () => _showEditCardDialog(existing: c),
+                      Tooltip(
+                        message: '编辑闪卡',
+                        child: IconButton(
+                          icon: const Icon(FluentIcons.edit, size: 14),
+                          onPressed: () => _showEditCardDialog(existing: c),
+                        ),
                       ),
-                      IconButton(
-                        icon: const Icon(FluentIcons.delete, size: 14),
-                        onPressed: () {
-                          deckRepo.deleteCards([c.id]);
-                          setState(() {});
-                        },
+                      Tooltip(
+                        message: '删除闪卡',
+                        child: IconButton(
+                          icon: const Icon(FluentIcons.delete, size: 14),
+                          onPressed: () {
+                            deckRepo.deleteCards([c.id]);
+                            setState(() {});
+                          },
+                        ),
                       ),
                     ],
                   ),
@@ -383,21 +374,25 @@ class _DeckChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final child = Row(
+    return Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Text(label, style: const TextStyle(fontSize: 13)),
+        ToggleButton(
+          checked: selected,
+          onChanged: (_) => onTap(),
+          child: Text(label, style: const TextStyle(fontSize: 13)),
+        ),
         if (selected && onReview != null) ...[
-          const SizedBox(width: 6),
-          GestureDetector(
-            onTap: onReview,
-            child: const Icon(FluentIcons.play, size: 11),
+          const SizedBox(width: 4),
+          Tooltip(
+            message: '复习该卡组',
+            child: IconButton(
+              icon: const Icon(FluentIcons.play, size: 12),
+              onPressed: onReview,
+            ),
           ),
         ],
       ],
     );
-    return selected
-        ? FilledButton(onPressed: onTap, child: child)
-        : Button(onPressed: onTap, child: child);
   }
 }

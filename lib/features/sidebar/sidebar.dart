@@ -75,9 +75,9 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     final lnav = ref.watch(learningNavProvider);
     final syncStatus = ref.watch(syncStatusProvider);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final borderColor = dark ? const Color(0x22FFFFFF) : const Color(0x18000000);
-    final bgColor = dark ? const Color(0xFF1A1A1A) : const Color(0xFFF5F5F5);
+    final res = theme.resources;
+    final borderColor = res.surfaceStrokeColorDefault;
+    final bgColor = res.solidBackgroundFillColorBase;
 
     final inKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
 
@@ -237,9 +237,9 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
                           selected: nav.view == AppView.home,
                           onTap: () => ref.read(navigationProvider.notifier).goHome(),
                         ),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
-                          child: Container(height: 1, color: borderColor),
+                        const Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                          child: Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
                         ),
                         Expanded(
                           child: activeLib == null || activeVer == null
@@ -280,7 +280,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
 
               if (!inKnowledge) const Spacer() else const SizedBox(height: 4),
 
-              Container(height: 1, color: borderColor),
+              const Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
 
               if (syncStatus.isBound)
                 Padding(
@@ -447,7 +447,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
   }
 }
 
-class _NavRow extends StatefulWidget {
+class _NavRow extends StatelessWidget {
   const _NavRow({
     super.key,
     required this.icon,
@@ -466,66 +466,38 @@ class _NavRow extends StatefulWidget {
   final bool compact;
 
   @override
-  State<_NavRow> createState() => _NavRowState();
-}
-
-class _NavRowState extends State<_NavRow> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    final hoverBg = theme.brightness == Brightness.dark ? const Color(0x14FFFFFF) : const Color(0x0D000000);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          height: widget.compact ? 30 : 34,
-          padding: EdgeInsets.symmetric(horizontal: widget.compact ? 8 : 10),
-          decoration: BoxDecoration(
-            color: widget.selected || _hovered ? hoverBg : Colors.transparent,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 3,
-                height: widget.compact ? 14 : 16,
-                decoration: BoxDecoration(
-                  color: widget.selected ? accent : Colors.transparent,
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(width: 8),
-              Icon(widget.icon, size: widget.compact ? 14 : 15, color: widget.selected ? accent : null),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Text(
-                  widget.label,
-                  style: TextStyle(
-                    fontSize: widget.compact ? 12.5 : 13.5,
-                    fontWeight: widget.selected ? FontWeight.w600 : FontWeight.normal,
-                  ),
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              if (widget.trailingIcon != null) ...[
-                const SizedBox(width: 4),
-                Icon(widget.trailingIcon, size: 10, color: theme.resources.textFillColorSecondary),
-              ],
-            ],
-          ),
-        ),
+    return ListTile.selectable(
+      selected: selected,
+      onPressed: onTap,
+      margin: EdgeInsets.zero,
+      contentPadding: EdgeInsets.symmetric(
+        horizontal: compact ? 8 : 10,
+        vertical: compact ? 5 : 7,
       ),
+      leading: Icon(
+        icon,
+        size: compact ? 14 : 15,
+        color: selected ? accent : null,
+      ),
+      title: Text(
+        label,
+        style: TextStyle(
+          fontSize: compact ? 12.5 : 13.5,
+          fontWeight: selected ? FontWeight.w600 : FontWeight.normal,
+        ),
+        overflow: TextOverflow.ellipsis,
+      ),
+      trailing: trailingIcon != null
+          ? Icon(trailingIcon, size: 10, color: theme.resources.textFillColorSecondary)
+          : null,
     );
   }
 }
 
-class _TocRow extends StatefulWidget {
+class _TocRow extends StatelessWidget {
   const _TocRow({
     required this.title,
     required this.depth,
@@ -545,74 +517,74 @@ class _TocRow extends StatefulWidget {
   final VoidCallback onTap;
 
   @override
-  State<_TocRow> createState() => _TocRowState();
-}
-
-class _TocRowState extends State<_TocRow> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
+    final res = theme.resources;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    final hoverBg = theme.brightness == Brightness.dark ? const Color(0x14FFFFFF) : const Color(0x0D000000);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          height: 32,
-          margin: const EdgeInsets.symmetric(vertical: 1),
-          padding: EdgeInsets.only(left: 6.0 + widget.depth * 14.0, right: 8),
-          decoration: BoxDecoration(
-            color: widget.selected || _hovered ? hoverBg : Colors.transparent,
-            borderRadius: BorderRadius.circular(5),
-          ),
-          child: Row(
-            children: [
-              Container(
-                width: 3,
-                height: 14,
-                decoration: BoxDecoration(
-                  color: widget.selected ? accent : Colors.transparent,
-                  borderRadius: BorderRadius.circular(2),
-                ),
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 1),
+      child: HoverButton(
+        onPressed: onTap,
+        cursor: SystemMouseCursors.click,
+        builder: (context, states) {
+          final bg = states.isPressed
+              ? res.subtleFillColorTertiary
+              : (selected || states.isHovered)
+                  ? res.subtleFillColorSecondary
+                  : Colors.transparent;
+          return FocusBorder(
+            focused: states.isFocused,
+            child: Container(
+              height: 32,
+              padding: EdgeInsets.only(left: 6.0 + depth * 14.0, right: 6),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(4),
               ),
-              const SizedBox(width: 4),
-              if (widget.hasChildren)
-                GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: widget.onToggle,
-                  child: Padding(
-                    padding: const EdgeInsets.all(4),
-                    child: Icon(
-                      widget.expanded ? FluentIcons.chevron_down : FluentIcons.chevron_right,
-                      size: 10,
-                      color: theme.resources.textFillColorSecondary,
+              child: Row(
+                children: [
+                  Container(
+                    width: 3,
+                    height: 14,
+                    decoration: BoxDecoration(
+                      color: selected ? accent : Colors.transparent,
+                      borderRadius: BorderRadius.circular(2),
                     ),
                   ),
-                )
-              else
-                const SizedBox(width: 18),
-              const SizedBox(width: 2),
-              Expanded(
-                child: Text(
-                  widget.title,
-                  style: TextStyle(
-                    fontSize: 13,
-                    fontWeight: widget.selected
-                        ? FontWeight.w600
-                        : (widget.hasChildren && widget.depth == 0 ? FontWeight.w600 : FontWeight.normal),
-                    color: widget.selected ? accent : null,
+                  const SizedBox(width: 4),
+                  if (hasChildren)
+                    IconButton(
+                      style: const ButtonStyle(
+                        padding: WidgetStatePropertyAll(EdgeInsets.all(4)),
+                      ),
+                      icon: Icon(
+                        expanded ? FluentIcons.chevron_down : FluentIcons.chevron_right,
+                        size: 10,
+                        color: res.textFillColorSecondary,
+                      ),
+                      onPressed: onToggle,
+                    )
+                  else
+                    const SizedBox(width: 20),
+                  const SizedBox(width: 2),
+                  Expanded(
+                    child: Text(
+                      title,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: selected
+                            ? FontWeight.w600
+                            : (hasChildren && depth == 0 ? FontWeight.w600 : FontWeight.normal),
+                        color: selected ? accent : null,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  overflow: TextOverflow.ellipsis,
-                ),
+                ],
               ),
-            ],
-          ),
-        ),
+            ),
+          );
+        },
       ),
     );
   }

@@ -285,9 +285,8 @@ class _TitleBar extends ConsumerWidget {
     final aiVisible = ref.watch(aiControllerProvider.select((s) => s.visible));
     final ws = ref.watch(windowServiceProvider);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    final borderColor = dark ? const Color(0x22FFFFFF) : const Color(0x18000000);
+    final borderColor = theme.resources.surfaceStrokeColorDefault;
 
     final titleText = !lnav.settingsOpen && lnav.tab == LearningTab.knowledge && nav.view == AppView.reader
         ? nav.page?.title ?? ''
@@ -399,7 +398,7 @@ class _TitleBar extends ConsumerWidget {
   }
 }
 
-class _WindowCaptionBtn extends StatefulWidget {
+class _WindowCaptionBtn extends StatelessWidget {
   const _WindowCaptionBtn({
     required this.icon,
     required this.tooltip,
@@ -413,37 +412,40 @@ class _WindowCaptionBtn extends StatefulWidget {
   final bool isClose;
 
   @override
-  State<_WindowCaptionBtn> createState() => _WindowCaptionBtnState();
-}
-
-class _WindowCaptionBtnState extends State<_WindowCaptionBtn> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    final dark = FluentTheme.of(context).brightness == Brightness.dark;
-    final bg = _hovered
-        ? (widget.isClose ? const Color(0xFFE81123) : (dark ? const Color(0x18FFFFFF) : const Color(0x12000000)))
-        : Colors.transparent;
-    final fg = (_hovered && widget.isClose)
-        ? Colors.white
-        : FluentTheme.of(context).resources.textFillColorPrimary;
-
+    final res = FluentTheme.of(context).resources;
     return Tooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          onTap: widget.onPressed,
-          child: Container(
-            width: 42,
-            height: 36,
-            color: bg,
-            alignment: Alignment.center,
-            child: Icon(widget.icon, size: 10, color: fg),
-          ),
-        ),
+      message: tooltip,
+      child: HoverButton(
+        onPressed: onPressed,
+        builder: (context, states) {
+          final hoveredOrPressed = states.isHovered || states.isPressed;
+          final Color bg;
+          if (isClose) {
+            bg = states.isPressed
+                ? const Color(0xFFC42B1C)
+                : states.isHovered
+                    ? const Color(0xFFE81123)
+                    : Colors.transparent;
+          } else {
+            bg = states.isPressed
+                ? res.subtleFillColorTertiary
+                : states.isHovered
+                    ? res.subtleFillColorSecondary
+                    : Colors.transparent;
+          }
+          final fg = (isClose && hoveredOrPressed) ? Colors.white : res.textFillColorPrimary;
+          return FocusBorder(
+            focused: states.isFocused,
+            child: Container(
+              width: 42,
+              height: 36,
+              color: bg,
+              alignment: Alignment.center,
+              child: Icon(icon, size: 10, color: fg),
+            ),
+          );
+        },
       ),
     );
   }

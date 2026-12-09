@@ -69,28 +69,22 @@ class GrowthPage extends ConsumerWidget {
     final reviewsByDay = reviewRepo.reviewsPerDay(days: 14);
     final recentLogs = reviewRepo.history(limit: 20);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final pageBg = dark ? const Color(0xFF1B1C1F) : const Color(0xFFF7F8FA);
-    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
-    final border = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
-    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final res = theme.resources;
+    final pageBg = theme.scaffoldBackgroundColor;
+    final muted = res.textFillColorSecondary;
 
-    Widget sectionCard(String title, Widget child, {String? trailing}) => Container(
+    Widget sectionCard(String title, Widget child, {String? trailing}) => Card(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: border),
-          ),
+          borderRadius: BorderRadius.circular(8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(
                 children: [
                   Expanded(
-                    child: Text(title, style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+                    child: Text(title, style: theme.typography.bodyStrong?.copyWith(fontSize: 15)),
                   ),
-                  if (trailing != null) Text(trailing, style: TextStyle(fontSize: 12, color: muted)),
+                  if (trailing != null) Text(trailing, style: theme.typography.caption?.copyWith(color: muted)),
                 ],
               ),
               const SizedBox(height: 10),
@@ -173,7 +167,7 @@ class GrowthPage extends ConsumerWidget {
                           child: Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              const Icon(FluentIcons.completed_solid, size: 14, color: Color(0xFF16A34A)),
+                              Icon(FluentIcons.completed_solid, size: 14, color: res.systemFillColorSuccess),
                               const SizedBox(width: 8),
                               Expanded(
                                 child: Column(
@@ -214,10 +208,11 @@ class GrowthPage extends ConsumerWidget {
                         Container(
                           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                           decoration: BoxDecoration(
-                            color: dark ? const Color(0xFF1F2125) : const Color(0xFFF3F4F6),
-                            borderRadius: BorderRadius.circular(8),
+                            color: res.cardBackgroundFillColorSecondary,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(color: res.cardStrokeColorDefault),
                           ),
-                          child: Text(formatDayKey(dk), style: const TextStyle(fontSize: 13)),
+                          child: Text(formatDayKey(dk), style: theme.typography.body?.copyWith(fontSize: 13)),
                         ),
                     ],
                   ),
@@ -387,22 +382,23 @@ class _MiniStat extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final dark = FluentTheme.of(context).brightness == Brightness.dark;
-    return Container(
+    final theme = FluentTheme.of(context);
+    return ConstrainedBox(
       constraints: const BoxConstraints(minWidth: 112),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: BoxDecoration(
-        color: dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB)),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(label, style: TextStyle(fontSize: 11.5, color: dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280))),
-          const SizedBox(height: 4),
-          Text(value, style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-        ],
+      child: Card(
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+        borderRadius: BorderRadius.circular(8),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: theme.typography.caption?.copyWith(color: theme.resources.textFillColorSecondary),
+            ),
+            const SizedBox(height: 4),
+            Text(value, style: theme.typography.bodyStrong?.copyWith(fontSize: 16, fontWeight: FontWeight.w700)),
+          ],
+        ),
       ),
     );
   }

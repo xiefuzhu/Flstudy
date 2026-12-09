@@ -63,21 +63,16 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
 
     return Container(
-      color: Colors.black.withValues(alpha: 0.45),
+      color: theme.resources.smokeFillColorDefault,
       alignment: Alignment.center,
       padding: const EdgeInsets.all(24),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 620, maxHeight: 560),
-        child: Container(
+        child: Card(
           padding: EdgeInsets.all(_android ? 14 : 24),
-          decoration: BoxDecoration(
-            color: theme.menuColor,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: theme.resources.surfaceStrokeColorDefault),
-            boxShadow: [
-              BoxShadow(color: Colors.black.withValues(alpha: 0.28), blurRadius: 24, offset: const Offset(0, 8)),
-            ],
-          ),
+          backgroundColor: theme.resources.solidBackgroundFillColorBase,
+          borderColor: theme.resources.surfaceStrokeColorFlyout,
+          borderRadius: BorderRadius.circular(8),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -242,19 +237,42 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
           runSpacing: 8,
           children: [
             for (final e in accentPresets.entries)
-              GestureDetector(
-                onTap: () => ctl.set('appearance.accentColor', e.key),
-                child: Container(
-                  width: 26,
-                  height: 26,
-                  decoration: BoxDecoration(
-                    color: parseHexColor(e.key),
-                    shape: BoxShape.circle,
-                    border: Border.all(
-                      color: s.accentColor.toUpperCase() == e.key ? Colors.white : Colors.transparent,
-                      width: 2,
-                    ),
-                  ),
+              Tooltip(
+                message: e.value,
+                child: HoverButton(
+                  onPressed: () => ctl.set('appearance.accentColor', e.key),
+                  cursor: SystemMouseCursors.click,
+                  builder: (context, states) {
+                    final selected = s.accentColor.toUpperCase() == e.key;
+                    return FocusBorder(
+                      focused: states.isFocused,
+                      child: Container(
+                        width: 28,
+                        height: 28,
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: selected
+                                ? theme.resources.textFillColorPrimary
+                                : states.isHovered
+                                    ? theme.resources.controlStrokeColorSecondary
+                                    : Colors.transparent,
+                            width: 2,
+                          ),
+                        ),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: parseHexColor(e.key),
+                            shape: BoxShape.circle,
+                          ),
+                          child: selected
+                              ? const Center(child: Icon(FluentIcons.check_mark, size: 11, color: Colors.white))
+                              : null,
+                        ),
+                      ),
+                    );
+                  },
                 ),
               ),
           ],

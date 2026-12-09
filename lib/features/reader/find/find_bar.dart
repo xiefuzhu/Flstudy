@@ -158,27 +158,23 @@ class _ToggleChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = FluentTheme.of(context);
+    const compactStyle = ButtonStyle(
+      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 6, vertical: 3)),
+    );
     return Tooltip(
       message: tooltip,
-      child: GestureDetector(
-        onTap: onPressed,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
-          decoration: BoxDecoration(
-            color: active ? theme.accentColor.withValues(alpha: 0.22) : Colors.transparent,
-            borderRadius: BorderRadius.circular(4),
-            border: Border.all(
-              color: active ? theme.accentColor : Colors.transparent,
-            ),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 11,
-              fontWeight: active ? FontWeight.w700 : FontWeight.normal,
-              color: active ? theme.accentColor.defaultBrushFor(theme.brightness) : theme.resources.textFillColorPrimary,
-            ),
+      child: ToggleButton(
+        checked: active,
+        onChanged: (_) => onPressed(),
+        style: const ToggleButtonThemeData(
+          checkedButtonStyle: compactStyle,
+          uncheckedButtonStyle: compactStyle,
+        ),
+        child: Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: active ? FontWeight.w700 : FontWeight.normal,
           ),
         ),
       ),

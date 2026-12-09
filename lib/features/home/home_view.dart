@@ -262,7 +262,6 @@ class _LibraryCard extends StatefulWidget {
 
 class _LibraryCardState extends State<_LibraryCard> {
   final _flyout = FlyoutController();
-  bool _hovered = false;
 
   @override
   void dispose() {
@@ -310,120 +309,122 @@ class _LibraryCardState extends State<_LibraryCard> {
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
+    final res = theme.resources;
     final dark = theme.brightness == Brightness.dark;
     final lib = widget.lib;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    final cardBg = dark ? const Color(0xFF2B2B2B) : const Color(0xFFFFFFFF);
-    final border = _hovered
-        ? accent.withValues(alpha: 0.7)
-        : (dark ? const Color(0x28FFFFFF) : const Color(0x20000000));
 
     final (valLabel, valColor) = _validationBadge(dark);
     final indexLabel = '向量：${widget.indexStatus?.label ?? '未索引'}';
 
     return FlyoutTarget(
       controller: _flyout,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          onTap: widget.onOpen,
-          onSecondaryTapUp: (d) => _showMenu(d.globalPosition),
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 120),
-            width: 280,
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: cardBg,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: border),
-              boxShadow: _hovered
-                  ? [BoxShadow(color: Colors.black.withValues(alpha: 0.1), blurRadius: 10, offset: const Offset(0, 4))]
-                  : null,
-            ),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    _LibIcon(lib: lib, accent: accent),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
+      child: GestureDetector(
+        onSecondaryTapUp: (d) => _showMenu(d.globalPosition),
+        child: HoverButton(
+          onPressed: widget.onOpen,
+          cursor: SystemMouseCursors.click,
+          builder: (context, states) {
+            final bg = states.isPressed
+                ? res.cardBackgroundFillColorSecondary
+                : states.isHovered
+                    ? res.subtleFillColorSecondary
+                    : theme.cardColor;
+            final border = states.isHovered ? accent.withValues(alpha: 0.7) : res.cardStrokeColorDefault;
+            return FocusBorder(
+              focused: states.isFocused,
+              child: SizedBox(
+                width: 280,
+                child: Card(
+                  padding: const EdgeInsets.all(16),
+                  borderRadius: BorderRadius.circular(8),
+                  backgroundColor: bg,
+                  borderColor: border,
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
                         children: [
-                          Text(
-                            lib.name,
-                            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                          if (lib.duplicateOfRoot != null)
-                            Text(
-                              '位于 ${p.basename(lib.duplicateOfRoot!)}',
-                              style: TextStyle(fontSize: 11, color: Colors.orange),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
+                          _LibIcon(lib: lib, accent: accent),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  lib.name,
+                                  style: theme.typography.bodyStrong?.copyWith(fontSize: 15),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                if (lib.duplicateOfRoot != null)
+                                  Text(
+                                    '位于 ${p.basename(lib.duplicateOfRoot!)}',
+                                    style: TextStyle(fontSize: 11, color: Colors.orange),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                              ],
                             ),
+                          ),
+                          _Tag(
+                            text: lib.format == LibraryFormat.contract ? '契约' : 'Markdown',
+                            color: lib.format == LibraryFormat.contract ? accent : res.textFillColorSecondary,
+                          ),
+                          const SizedBox(width: 4),
+                          Tooltip(
+                            message: '文档库操作',
+                            child: IconButton(
+                              icon: const Icon(FluentIcons.more, size: 14),
+                              onPressed: _showMenu,
+                            ),
+                          ),
                         ],
                       ),
-                    ),
-                    _Tag(
-                      text: lib.format == LibraryFormat.contract ? '契约' : 'Markdown',
-                      color: lib.format == LibraryFormat.contract ? accent : theme.resources.textFillColorSecondary,
-                    ),
-                    const SizedBox(width: 4),
-                    Tooltip(
-                      message: '文档库操作',
-                      child: IconButton(
-                        icon: const Icon(FluentIcons.more, size: 14),
-                        onPressed: _showMenu,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                SizedBox(
-                  height: 36,
-                  child: Text(
-                    (lib.description != null && lib.description!.isNotEmpty) ? lib.description! : lib.dir,
-                    style: TextStyle(fontSize: 12.5, color: theme.resources.textFillColorSecondary, height: 1.4),
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Wrap(
-                  spacing: 8,
-                  runSpacing: 4,
-                  children: [
-                    _MetaItem('${lib.versions.length} 版本'),
-                    _MetaItem('${lib.pageCount} 页'),
-                    if (lib.latestCrawl != null && lib.latestCrawl!.length >= 10)
-                      _MetaItem(lib.latestCrawl!.substring(0, 10)),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Tooltip(
-                        message: indexLabel,
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        height: 36,
                         child: Text(
-                          indexLabel,
-                          style: TextStyle(fontSize: 11.5, color: theme.resources.textFillColorSecondary),
+                          (lib.description != null && lib.description!.isNotEmpty) ? lib.description! : lib.dir,
+                          style: TextStyle(fontSize: 12.5, color: res.textFillColorSecondary, height: 1.4),
+                          maxLines: 2,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 6),
-                    _Tag(text: valLabel, color: valColor),
-                  ],
+                      const SizedBox(height: 10),
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 4,
+                        children: [
+                          _MetaItem('${lib.versions.length} 版本'),
+                          _MetaItem('${lib.pageCount} 页'),
+                          if (lib.latestCrawl != null && lib.latestCrawl!.length >= 10)
+                            _MetaItem(lib.latestCrawl!.substring(0, 10)),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Tooltip(
+                              message: indexLabel,
+                              child: Text(
+                                indexLabel,
+                                style: TextStyle(fontSize: 11.5, color: res.textFillColorSecondary),
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          _Tag(text: valLabel, color: valColor),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
-              ],
-            ),
-          ),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -516,55 +517,53 @@ class _MetaItem extends StatelessWidget {
   }
 }
 
-class _ImportLibraryCard extends StatefulWidget {
+class _ImportLibraryCard extends StatelessWidget {
   const _ImportLibraryCard({required this.onTap});
   final VoidCallback onTap;
 
   @override
-  State<_ImportLibraryCard> createState() => _ImportLibraryCardState();
-}
-
-class _ImportLibraryCardState extends State<_ImportLibraryCard> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
+    final res = theme.resources;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
-    return MouseRegion(
+    return HoverButton(
+      onPressed: onTap,
       cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Container(
-          width: 280,
-          height: 158,
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: _hovered ? accent.withValues(alpha: 0.08) : Colors.transparent,
-            borderRadius: BorderRadius.circular(8),
-            border: Border.all(
-              color: _hovered ? accent : theme.resources.surfaceStrokeColorDefault,
-              width: 1.2,
+      builder: (context, states) {
+        final bg = states.isPressed
+            ? accent.withValues(alpha: 0.12)
+            : states.isHovered
+                ? accent.withValues(alpha: 0.08)
+                : Colors.transparent;
+        final borderColor = states.isHovered ? accent : res.cardStrokeColorDefault;
+        return FocusBorder(
+          focused: states.isFocused,
+          child: SizedBox(
+            width: 280,
+            height: 158,
+            child: Card(
+              padding: const EdgeInsets.all(16),
+              borderRadius: BorderRadius.circular(8),
+              backgroundColor: bg,
+              borderColor: borderColor,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(FluentIcons.add, size: 26, color: accent),
+                  const SizedBox(height: 10),
+                  Text('从网站制作文档库', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: accent)),
+                  const SizedBox(height: 4),
+                  Text(
+                    '填写参数生成 Agent 爬取提示词',
+                    style: TextStyle(fontSize: 12, color: res.textFillColorSecondary),
+                    textAlign: TextAlign.center,
+                  ),
+                ],
+              ),
             ),
           ),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Icon(FluentIcons.add, size: 26, color: accent),
-              const SizedBox(height: 10),
-              Text('从网站制作文档库', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: accent)),
-              const SizedBox(height: 4),
-              Text(
-                '填写参数生成 Agent 爬取提示词',
-                style: TextStyle(fontSize: 12, color: theme.resources.textFillColorSecondary),
-                textAlign: TextAlign.center,
-              ),
-            ],
-          ),
-        ),
-      ),
+        );
+      },
     );
   }
 }

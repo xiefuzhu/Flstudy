@@ -101,8 +101,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     final syncStatus = ref.watch(syncStatusProvider);
     final ctl = ref.read(learningControllerProvider.notifier);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final pageBg = dark ? const Color(0xFF1B1C1F) : const Color(0xFFF7F8FA);
+    final pageBg = theme.scaffoldBackgroundColor;
 
     if (!st.hasPlan || st.currentDay == null || st.progress == null || st.plan == null) {
       return ColoredBox(
@@ -366,6 +365,9 @@ class _StatsGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+    final res = theme.resources;
+    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
     final flashcardSub = postponedToday
         ? '今日已推迟 · 旧卡待复习 $oldDue 张'
         : extraTotal > 0
@@ -378,7 +380,7 @@ class _StatsGrid extends StatelessWidget {
         value: postponedToday ? '推迟' : (batchReady ? '$newLearned / $newTotal' : '0 / $newTotal'),
         subtitle: batchStatus == 'failed' && !batchReady ? '生成失败，点击重试' : flashcardSub,
         progress: postponedToday ? null : (newTotal == 0 ? 0 : (newLearned / newTotal).clamp(0.0, 1.0)),
-        progressColor: const Color(0xFF16A34A),
+        progressColor: res.systemFillColorSuccess,
         onTap: batchStatus == 'failed' && !batchReady ? onRetryDailyBatch : onTapFlashcards,
       ),
       _StatTile(
@@ -386,7 +388,7 @@ class _StatsGrid extends StatelessWidget {
         value: '$codingMinutes min',
         subtitle: '目标 $codingTarget 分钟',
         progress: codingTarget <= 0 ? 0 : (codingMinutes / codingTarget).clamp(0.0, 1.0),
-        progressColor: const Color(0xFF334155),
+        progressColor: accent,
         onTap: onTapCoding,
       ),
       _StatTile(
@@ -467,68 +469,66 @@ class _StatTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
-    final borderColor = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
-    final primary = dark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
-    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-    final track = dark ? const Color(0xFF374151) : const Color(0xFFE5E7EB);
+    final res = theme.resources;
+    final primary = res.textFillColorPrimary;
+    final muted = res.textFillColorSecondary;
 
-    return GestureDetector(
-      onTap: onTap,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: Container(
-          padding: const EdgeInsets.all(14),
-          decoration: BoxDecoration(
-            color: cardBg,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: borderColor),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(title, style: TextStyle(fontSize: 12.5, color: muted)),
-              const SizedBox(height: 8),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  value,
-                  style: TextStyle(fontSize: 26, fontWeight: FontWeight.w700, height: 1.15, color: primary),
-                ),
-              ),
-              const SizedBox(height: 6),
-              Text(
-                subtitle,
-                maxLines: 2,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12, color: muted),
-              ),
-              if (progress != null) ...[
-                const SizedBox(height: 10),
-                ClipRRect(
-                  borderRadius: BorderRadius.circular(3),
-                  child: SizedBox(
-                    height: 5,
-                    child: Stack(
-                      fit: StackFit.expand,
-                      children: [
-                        ColoredBox(color: track),
-                        FractionallySizedBox(
-                          alignment: Alignment.centerLeft,
-                          widthFactor: progress!.clamp(0.0, 1.0),
-                          child: ColoredBox(color: progressColor ?? const Color(0xFF16A34A)),
-                        ),
-                      ],
+    return HoverButton(
+      onPressed: onTap,
+      cursor: SystemMouseCursors.click,
+      builder: (context, states) {
+        final bg = states.isPressed
+            ? res.cardBackgroundFillColorSecondary
+            : states.isHovered
+                ? res.subtleFillColorSecondary
+                : theme.cardColor;
+        final borderColor = states.isHovered
+            ? res.controlStrokeColorSecondary
+            : res.cardStrokeColorDefault;
+        return FocusBorder(
+          focused: states.isFocused,
+          child: Card(
+            padding: const EdgeInsets.all(14),
+            borderRadius: BorderRadius.circular(8),
+            backgroundColor: bg,
+            borderColor: borderColor,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(title, style: theme.typography.caption?.copyWith(color: muted)),
+                const SizedBox(height: 8),
+                FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    value,
+                    style: theme.typography.title?.copyWith(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w700,
+                      height: 1.15,
+                      color: primary,
                     ),
                   ),
                 ),
+                const SizedBox(height: 6),
+                Text(
+                  subtitle,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.typography.caption?.copyWith(color: muted),
+                ),
+                if (progress != null) ...[
+                  const SizedBox(height: 10),
+                  ProgressBar(
+                    value: progress!.clamp(0.0, 1.0) * 100,
+                    activeColor: progressColor,
+                  ),
+                ],
               ],
-            ],
+            ),
           ),
-        ),
-      ),
+        );
+      },
     );
   }
 }
@@ -549,8 +549,7 @@ class _EmptyPlanView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final muted = theme.resources.textFillColorSecondary;
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 460),

@@ -376,6 +376,7 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 20));
     }
+    await tester.pump(const Duration(milliseconds: 120));
     expect(container.read(navigationProvider).page?.lib.name, 'Riverpod');
     expect(tester.takeException(), isNull);
   });

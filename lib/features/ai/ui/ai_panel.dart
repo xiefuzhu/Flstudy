@@ -135,9 +135,10 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final settings = ref.watch(settingsProvider);
     final settingsCtl = ref.read(settingsProvider.notifier);
     final theme = FluentTheme.of(context);
+    final res = theme.resources;
     final dark = theme.brightness == Brightness.dark;
-    final borderColor = dark ? const Color(0x22FFFFFF) : const Color(0x18000000);
-    final bgColor = dark ? const Color(0xFF1C1C1C) : const Color(0xFFF9F9F9);
+    final borderColor = res.surfaceStrokeColorDefault;
+    final bgColor = res.solidBackgroundFillColorBase;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
 
     ref.listen(
@@ -182,23 +183,25 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                     overflow: TextOverflow.ellipsis,
                   ),
                 ),
-                // Scope toggle chip
+                // Scope toggle button
                 Tooltip(
                   message: '切换检索范围',
-                  child: GestureDetector(
-                    onTap: () => ctl.setScope(
+                  child: ToggleButton(
+                    checked: ai.scope == SearchScope.currentLibrary,
+                    onChanged: (_) => ctl.setScope(
                       ai.scope == SearchScope.currentLibrary ? SearchScope.allLibraries : SearchScope.currentLibrary,
                     ),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                      decoration: BoxDecoration(
-                        color: accent.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(4),
+                    style: const ToggleButtonThemeData(
+                      checkedButtonStyle: ButtonStyle(
+                        padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8, vertical: 3)),
                       ),
-                      child: Text(
-                        ai.scope == SearchScope.currentLibrary ? '当前库' : '全部库',
-                        style: TextStyle(fontSize: 11, color: accent, fontWeight: FontWeight.w600),
+                      uncheckedButtonStyle: ButtonStyle(
+                        padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 8, vertical: 3)),
                       ),
+                    ),
+                    child: Text(
+                      ai.scope == SearchScope.currentLibrary ? '当前库' : '全部库',
+                      style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
                     ),
                   ),
                 ),
@@ -228,21 +231,17 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           ),
 
           if (ai.vectorNotice != null)
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-              color: Colors.orange.withValues(alpha: 0.12),
-              child: Row(
-                children: [
-                  Icon(FluentIcons.info, size: 13, color: Colors.orange),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(ai.vectorNotice!, style: const TextStyle(fontSize: 11.5)),
-                  ),
-                  HyperlinkButton(
-                    onPressed: _openAiSettings,
-                    child: const Text('配置嵌入模型', style: TextStyle(fontSize: 11.5)),
-                  ),
-                ],
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+              child: InfoBar(
+                title: const Text('向量检索提示'),
+                content: Text(ai.vectorNotice!),
+                severity: InfoBarSeverity.warning,
+                isLong: true,
+                action: HyperlinkButton(
+                  onPressed: _openAiSettings,
+                  child: const Text('配置嵌入模型', style: TextStyle(fontSize: 11.5)),
+                ),
               ),
             ),
 
@@ -642,7 +641,7 @@ class _PendingActionCard extends StatelessWidget {
   }
 }
 
-class _ComposerPill extends StatefulWidget {
+class _ComposerPill extends StatelessWidget {
   const _ComposerPill({
     required this.tooltip,
     required this.label,
@@ -656,59 +655,36 @@ class _ComposerPill extends StatefulWidget {
   final double? maxWidth;
 
   @override
-  State<_ComposerPill> createState() => _ComposerPillState();
-}
-
-class _ComposerPillState extends State<_ComposerPill> {
-  bool _hovered = false;
-
-  @override
   Widget build(BuildContext context) {
-    final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final bg = _hovered
-        ? (dark ? const Color(0x1EFFFFFF) : const Color(0x12000000))
-        : (dark ? const Color(0x10FFFFFF) : const Color(0x08000000));
-    final fg = theme.resources.textFillColorSecondary;
+    final fg = FluentTheme.of(context).resources.textFillColorSecondary;
 
     Widget labelWidget = Text(
-      widget.label,
+      label,
       maxLines: 1,
       overflow: TextOverflow.ellipsis,
       style: TextStyle(fontSize: 11.5, color: fg),
     );
-    if (widget.maxWidth != null) {
+    if (maxWidth != null) {
       labelWidget = ConstrainedBox(
-        constraints: BoxConstraints(maxWidth: widget.maxWidth!),
+        constraints: BoxConstraints(maxWidth: maxWidth!),
         child: labelWidget,
       );
     }
 
     return Tooltip(
-      message: widget.tooltip,
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        onEnter: (_) => setState(() => _hovered = true),
-        onExit: (_) => setState(() => _hovered = false),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: widget.onPressed,
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
-            decoration: BoxDecoration(
-              color: bg,
-              borderRadius: BorderRadius.circular(5),
-              border: Border.all(color: theme.resources.surfaceStrokeColorDefault),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                labelWidget,
-                const SizedBox(width: 4),
-                Icon(FluentIcons.chevron_down, size: 9, color: fg),
-              ],
-            ),
-          ),
+      message: tooltip,
+      child: Button(
+        onPressed: onPressed,
+        style: const ButtonStyle(
+          padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 7, vertical: 4)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            labelWidget,
+            const SizedBox(width: 4),
+            Icon(FluentIcons.chevron_down, size: 9, color: fg),
+          ],
         ),
       ),
     );
@@ -905,7 +881,7 @@ class _MessageBubble extends StatelessWidget {
             ),
           if (message.citations.isNotEmpty) ...[
             const SizedBox(height: 8),
-            Container(height: 1, color: s.border),
+            const Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
             const SizedBox(height: 8),
             Text('引用来源', style: TextStyle(fontSize: 11.5, color: s.muted, fontWeight: FontWeight.w600)),
             const SizedBox(height: 4),

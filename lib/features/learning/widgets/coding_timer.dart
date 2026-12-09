@@ -34,19 +34,12 @@ class CodingTimerPanel extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
-    final borderColor = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
-    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final muted = theme.resources.textFillColorSecondary;
     final mono = Platform.isMacOS ? 'Menlo' : (Platform.isAndroid ? 'monospace' : 'Consolas');
 
-    return Container(
+    return Card(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: borderColor),
-      ),
+      borderRadius: BorderRadius.circular(8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -54,11 +47,11 @@ class CodingTimerPanel extends StatelessWidget {
             children: [
               const Icon(FluentIcons.timer, size: 15),
               const SizedBox(width: 6),
-              const Text('独立编码计时', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+              Text('独立编码计时', style: theme.typography.bodyStrong),
               const Spacer(),
               Text(
                 '已记 $recordedMinutes / 目标 $targetMinutes 分钟',
-                style: TextStyle(fontSize: 12, color: muted),
+                style: theme.typography.caption?.copyWith(color: muted),
               ),
             ],
           ),

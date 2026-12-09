@@ -49,6 +49,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   String? _rgVersion;
   String? _webView2Version;
   bool _checkedAbout = false;
+  late final TextEditingController _rgPathCtrl;
+  final FocusNode _rgPathFocus = FocusNode();
   bool get _mobile => widget.platform == TargetPlatform.android;
   bool get _windows => widget.platform == TargetPlatform.windows;
   bool get _mac => widget.platform == TargetPlatform.macOS;
@@ -58,11 +60,19 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   @override
   void initState() {
     super.initState();
+    _rgPathCtrl = TextEditingController(text: ref.read(settingsProvider).rgPath);
     final target = ref.read(navigationProvider).settingsSection;
     _lastHandledNavSec = target;
     if (target != null && _visibleSections.any((e) => e.$1 == target)) {
       _section = target;
     }
+  }
+
+  @override
+  void dispose() {
+    _rgPathCtrl.dispose();
+    _rgPathFocus.dispose();
+    super.dispose();
   }
 
   void _ensureAboutLoaded() {
@@ -93,10 +103,12 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     }
 
     final settings = ref.watch(settingsProvider);
+    if (!_rgPathFocus.hasFocus && _rgPathCtrl.text != settings.rgPath) {
+      _rgPathCtrl.text = settings.rgPath;
+    }
     final ctl = ref.read(settingsProvider.notifier);
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final border = dark ? const Color(0x22FFFFFF) : const Color(0x18000000);
+    final border = theme.resources.surfaceStrokeColorDefault;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
 
     if (_section == 'about') _ensureAboutLoaded();
@@ -155,36 +167,19 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                 child: Text('设置', style: theme.typography.subtitle),
               ),
               for (final sec in _visibleSections)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 1),
-                  child: GestureDetector(
-                    onTap: () => setState(() => _section = sec.$1),
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                        decoration: BoxDecoration(
-                          color: _section == sec.$1
-                              ? (dark ? const Color(0x18FFFFFF) : const Color(0x10000000))
-                              : Colors.transparent,
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(sec.$3, size: 15, color: _section == sec.$1 ? accent : null),
-                            const SizedBox(width: 10),
-                            Text(
-                              sec.$2,
-                              style: TextStyle(
-                                fontSize: 13.5,
-                                fontWeight: _section == sec.$1 ? FontWeight.w600 : FontWeight.normal,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
+                ListTile.selectable(
+                  selected: _section == sec.$1,
+                  margin: const EdgeInsets.symmetric(vertical: 1),
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                  leading: Icon(sec.$3, size: 15, color: _section == sec.$1 ? accent : null),
+                  title: Text(
+                    sec.$2,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: _section == sec.$1 ? FontWeight.w600 : FontWeight.normal,
                     ),
                   ),
+                  onPressed: () => setState(() => _section = sec.$1),
                 ),
             ],
           ),
@@ -259,23 +254,11 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             runSpacing: 8,
             children: [
               for (final e in accentPresets.entries)
-                Tooltip(
-                  message: e.value,
-                  child: GestureDetector(
-                    onTap: () => ctl.set('appearance.accentColor', e.key),
-                    child: Container(
-                      width: 28,
-                      height: 28,
-                      decoration: BoxDecoration(
-                        color: parseHexColor(e.key),
-                        shape: BoxShape.circle,
-                        border: Border.all(
-                          color: s.accentColor.toUpperCase() == e.key ? Colors.white : Colors.transparent,
-                          width: 2.5,
-                        ),
-                      ),
-                    ),
-                  ),
+                _AccentColorSwatch(
+                  label: e.value,
+                  color: parseHexColor(e.key),
+                  selected: s.accentColor.toUpperCase() == e.key,
+                  onTap: () => ctl.set('appearance.accentColor', e.key),
                 ),
             ],
           ),
@@ -447,7 +430,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           title: 'ripgrep 可执行文件路径',
           subtitle: _mac ? '留空使用随应用打包的 rg' : '留空使用随软件打包的内置 rg.exe',
           bottom: TextBox(
-            controller: TextEditingController(text: s.rgPath),
+            controller: _rgPathCtrl,
+            focusNode: _rgPathFocus,
             placeholder: _mac ? '留空使用内置 rg' : '留空使用内置 rg.exe',
             onSubmitted: (v) => ctl.set('search.rgPath', v.trim()),
           ),
@@ -714,6 +698,57 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     'Fira Code',
     'Courier New',
   ];
+}
+
+class _AccentColorSwatch extends StatelessWidget {
+  const _AccentColorSwatch({
+    required this.label,
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String label;
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final res = FluentTheme.of(context).resources;
+    return Tooltip(
+      message: label,
+      child: HoverButton(
+        onPressed: onTap,
+        cursor: SystemMouseCursors.click,
+        builder: (context, states) => FocusBorder(
+          focused: states.isFocused,
+          child: Container(
+            width: 30,
+            height: 30,
+            padding: const EdgeInsets.all(2),
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              border: Border.all(
+                color: selected
+                    ? res.textFillColorPrimary
+                    : states.isHovered
+                        ? res.controlStrokeColorSecondary
+                        : Colors.transparent,
+                width: 2,
+              ),
+            ),
+            child: DecoratedBox(
+              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+              child: selected
+                  ? const Center(child: Icon(FluentIcons.check_mark, size: 12, color: Colors.white))
+                  : null,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _SectionTitle extends StatelessWidget {

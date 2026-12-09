@@ -33,21 +33,13 @@ class CoreTaskCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
-    final borderColor = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
-    final primaryText = dark ? const Color(0xFFF3F4F6) : const Color(0xFF111827);
-    final secondaryText = dark ? const Color(0xFFD1D5DB) : const Color(0xFF374151);
-    final mutedText = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
-    const doneGreen = Color(0xFF16A34A);
+    final res = theme.resources;
+    final primaryText = res.textFillColorPrimary;
+    final secondaryText = res.textFillColorSecondary;
 
-    return Container(
+    return Card(
       padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: borderColor),
-      ),
+      borderRadius: BorderRadius.circular(8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -55,42 +47,47 @@ class CoreTaskCard extends StatelessWidget {
             children: [
               Text(
                 '今日核心目标',
-                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: mutedText),
+                style: theme.typography.caption?.copyWith(
+                  fontWeight: FontWeight.w500,
+                  color: secondaryText,
+                ),
               ),
               const Spacer(),
               Text(
                 '计划 ${day.totalMinutes} min',
-                style: TextStyle(fontSize: 12, color: mutedText),
+                style: theme.typography.caption?.copyWith(color: secondaryText),
               ),
             ],
           ),
           const SizedBox(height: 6),
           Text(
             day.title,
-            style: TextStyle(
-              fontSize: 20,
+            style: theme.typography.subtitle?.copyWith(
               fontWeight: FontWeight.w700,
-              height: 1.3,
               color: primaryText,
             ),
           ),
           const SizedBox(height: 8),
           Text(
             day.description,
-            style: TextStyle(fontSize: 14, height: 1.5, color: secondaryText),
+            style: theme.typography.body?.copyWith(height: 1.5, color: secondaryText),
           ),
           const SizedBox(height: 10),
           // 验收条件提示
           Container(
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
-              color: dark ? const Color(0xFF1F2125) : const Color(0xFFF9FAFB),
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: borderColor),
+              color: res.cardBackgroundFillColorSecondary,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: res.cardStrokeColorDefault),
             ),
             child: Text(
               '验收条件：${day.acceptance}',
-              style: TextStyle(fontSize: 12.5, height: 1.45, color: mutedText),
+              style: theme.typography.caption?.copyWith(
+                fontSize: 12.5,
+                height: 1.45,
+                color: secondaryText,
+              ),
             ),
           ),
           if (day.references.isNotEmpty) ...[
@@ -101,9 +98,8 @@ class CoreTaskCard extends StatelessWidget {
               children: [
                 for (final ref in day.references)
                   Button(
-                    style: ButtonStyle(
-                      padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 5)),
-                      shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 10, vertical: 5)),
                     ),
                     onPressed: unavailableReferences.contains(ref) ? null : () => onOpenReference(ref),
                     child: Row(
@@ -126,16 +122,13 @@ class CoreTaskCard extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 14),
-          Container(height: 1, color: borderColor),
-          const SizedBox(height: 8),
-          // Todo 列表：完成项绿色圆圈对勾 + 删除线；未完成项灰色圆点；右侧显示分钟数
+          const Divider(style: DividerThemeData(horizontalMargin: EdgeInsets.zero)),
+          const SizedBox(height: 6),
+          // Todo 列表：Fluent UI 原生 ListTile + Checkbox
           for (final todo in day.todos)
             _TodoRow(
               todo: todo,
               done: todoDone[todo.id] == true,
-              primaryText: primaryText,
-              mutedText: mutedText,
-              doneGreen: doneGreen,
               onTap: () {
                 if (todo.category == TodoCategory.flashcard) {
                   onOpenFlashcards();
@@ -146,39 +139,21 @@ class CoreTaskCard extends StatelessWidget {
             ),
           if (progress.todayDone) ...[
             const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: dark ? const Color(0xFF052E16) : const Color(0xFFF0FDF4),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: dark ? const Color(0xFF166534) : const Color(0xFFBBF7D0),
-                ),
+            InfoBar(
+              title: Text(progress.finished ? '学习路线已全部完成' : '今日任务已验收'),
+              content: Text(
+                progress.finished
+                    ? '全部 ${progress.totalDays} 天学习路线已完成验收！'
+                    : '今日任务已验收完成。不可提前学后续课程，可在「路线」页预览明日安排。',
               ),
-              child: Row(
-                children: [
-                  const Icon(FluentIcons.check_mark, size: 15, color: doneGreen),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      progress.finished
-                          ? '全部 ${progress.totalDays} 天学习路线已完成验收！'
-                          : '今日任务已验收完成。不可提前学后续课程，可在「路线」页预览明日安排。',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: dark ? const Color(0xFF86EFAC) : const Color(0xFF15803D),
-                      ),
-                    ),
-                  ),
-                ],
-              ),
+              severity: InfoBarSeverity.success,
+              isLong: true,
             ),
           ] else if (canConfirmAcceptance) ...[
             const SizedBox(height: 14),
             FilledButton(
-              style: ButtonStyle(
-                padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 11)),
-                shape: WidgetStatePropertyAll(RoundedRectangleBorder(borderRadius: BorderRadius.circular(10))),
+              style: const ButtonStyle(
+                padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16, vertical: 10)),
               ),
               onPressed: onConfirmAcceptance,
               child: const Row(
@@ -194,7 +169,7 @@ class CoreTaskCard extends StatelessWidget {
             const SizedBox(height: 10),
             Text(
               '全部 Todo 已完成，等待课程到期后可确认验收。',
-              style: TextStyle(fontSize: 12.5, color: mutedText),
+              style: theme.typography.caption?.copyWith(color: secondaryText),
             ),
           ],
         ],
@@ -207,74 +182,51 @@ class _TodoRow extends StatelessWidget {
   const _TodoRow({
     required this.todo,
     required this.done,
-    required this.primaryText,
-    required this.mutedText,
-    required this.doneGreen,
     required this.onTap,
   });
 
   final PlanTodo todo;
   final bool done;
-  final Color primaryText;
-  final Color mutedText;
-  final Color doneGreen;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
+    final theme = FluentTheme.of(context);
+    final res = theme.resources;
     final isFlashcard = todo.category == TodoCategory.flashcard;
-    final duration = MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 140);
-    return Button(
+
+    return ListTile(
+      margin: const EdgeInsets.symmetric(vertical: 1),
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
       onPressed: onTap,
-      style: const ButtonStyle(padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 8, horizontal: 3))),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.center,
+      leading: Checkbox(
+        checked: done,
+        onChanged: (_) => onTap(),
+      ),
+      title: Wrap(
+        spacing: 6,
+        runSpacing: 2,
+        crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-            AnimatedContainer(
-              duration: duration,
-              width: 18,
-              height: 18,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: done ? doneGreen : const Color(0xFF6B7280),
-              ),
-              alignment: Alignment.center,
-              child: AnimatedOpacity(
-                opacity: done ? 1 : 0,
-                duration: duration,
-                child: const Icon(FluentIcons.check_mark, size: 11, color: Colors.white),
-              ),
+          Text(
+            todo.title,
+            textAlign: TextAlign.start,
+            style: theme.typography.body?.copyWith(
+              color: done ? res.textFillColorSecondary : res.textFillColorPrimary,
+              decoration: done ? TextDecoration.lineThrough : TextDecoration.none,
             ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 2,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  Text(
-                    todo.title,
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      color: done ? mutedText : primaryText,
-                      decoration: done ? TextDecoration.lineThrough : TextDecoration.none,
-                    ),
-                  ),
-                  if (isFlashcard)
-                    Text(
-                      '(闪卡自动)',
-                      style: TextStyle(fontSize: 11.5, color: mutedText),
-                    ),
-                ],
-              ),
-            ),
-            const SizedBox(width: 8),
+          ),
+          if (isFlashcard)
             Text(
-              '${todo.minutes} min',
-              style: TextStyle(fontSize: 13, color: mutedText),
+              '(闪卡自动)',
+              style: theme.typography.caption?.copyWith(color: res.textFillColorSecondary),
             ),
-          ],
-        ),
+        ],
+      ),
+      trailing: Text(
+        '${todo.minutes} min',
+        style: theme.typography.caption?.copyWith(color: res.textFillColorSecondary),
+      ),
     );
   }
 }

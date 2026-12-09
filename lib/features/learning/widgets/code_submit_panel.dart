@@ -37,10 +37,8 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
   @override
   Widget build(BuildContext context) {
     final theme = FluentTheme.of(context);
-    final dark = theme.brightness == Brightness.dark;
-    final cardBg = dark ? const Color(0xFF26282C) : const Color(0xFFFFFFFF);
-    final borderColor = dark ? const Color(0xFF383B42) : const Color(0xFFE5E7EB);
-    final muted = dark ? const Color(0xFF9CA3AF) : const Color(0xFF6B7280);
+    final res = theme.resources;
+    final muted = res.textFillColorSecondary;
     final mono = Platform.isMacOS ? 'Menlo' : (Platform.isAndroid ? 'monospace' : 'Consolas');
 
     final latest = widget.recentSubmissions.isEmpty ? null : widget.recentSubmissions.first;
@@ -53,13 +51,9 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
       } catch (_) {}
     }
 
-    return Container(
+    return Card(
       padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        color: cardBg,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: borderColor),
-      ),
+      borderRadius: BorderRadius.circular(8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -67,8 +61,8 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
             children: [
               const Icon(FluentIcons.code, size: 15),
               const SizedBox(width: 6),
-              const Expanded(
-                child: Text('提交独立编码 · AI 审查', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
+              Expanded(
+                child: Text('提交独立编码 · AI 审查', style: theme.typography.bodyStrong),
               ),
               ComboBox<String>(
                 value: _lang,
@@ -122,16 +116,16 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
             Container(
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
-                color: dark ? const Color(0xFF1F2125) : const Color(0xFFF9FAFB),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: borderColor),
+                color: res.cardBackgroundFillColorSecondary,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: res.cardStrokeColorDefault),
               ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('最近审查意见', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: muted)),
+                  Text('最近审查意见', style: theme.typography.caption?.copyWith(fontWeight: FontWeight.w600, color: muted)),
                   const SizedBox(height: 4),
-                  Text(latestReview, style: const TextStyle(fontSize: 13, height: 1.45)),
+                  Text(latestReview, style: theme.typography.body?.copyWith(fontSize: 13, height: 1.45)),
                 ],
               ),
             ),
