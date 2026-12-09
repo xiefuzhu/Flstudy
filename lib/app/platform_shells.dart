@@ -62,8 +62,8 @@ class MacShell extends ConsumerWidget {
     return Column(
       children: [
         Container(
-          height: 54,
-          padding: const EdgeInsets.symmetric(horizontal: 13),
+          constraints: const BoxConstraints(minHeight: 54),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 6),
           decoration: BoxDecoration(
             color: chrome,
             border: Border(bottom: BorderSide(color: border)),

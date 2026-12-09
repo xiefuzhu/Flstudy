@@ -85,6 +85,16 @@ class _FluentNavTrackState<T extends Object> extends State<FluentNavTrack<T>>
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    // 监听 MediaQuery（如基础字号/缩放变化）后重新同步指示条坐标
+    MediaQuery.textScalerOf(context);
+    if (widget.selectedKey != null) {
+      _scheduleSync(animate: false);
+    }
+  }
+
+  @override
   void didUpdateWidget(covariant FluentNavTrack<T> oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (widget.duration != oldWidget.duration) {

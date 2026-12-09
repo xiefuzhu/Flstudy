@@ -382,8 +382,8 @@ class _LibraryCardState extends State<_LibraryCard> {
                         ],
                       ),
                       const SizedBox(height: 10),
-                      SizedBox(
-                        height: 36,
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(minHeight: 36),
                         child: Text(
                           (lib.description != null && lib.description!.isNotEmpty) ? lib.description! : lib.dir,
                           style: TextStyle(fontSize: 12.5, color: res.textFillColorSecondary, height: 1.4),
@@ -481,7 +481,13 @@ class _LibIcon extends StatelessWidget {
         color: accent.withValues(alpha: 0.16),
         borderRadius: BorderRadius.circular(8),
       ),
-      child: Text(letter, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: accent)),
+      child: Padding(
+        padding: const EdgeInsets.all(4),
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Text(letter, style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: accent)),
+        ),
+      ),
     );
   }
 }
@@ -538,20 +544,24 @@ class _ImportLibraryCard extends StatelessWidget {
         final borderColor = states.isHovered ? accent : res.cardStrokeColorDefault;
         return FocusBorder(
           focused: states.isFocused,
-          child: SizedBox(
-            width: 280,
-            height: 158,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(minWidth: 280, maxWidth: 280, minHeight: 158),
             child: Card(
               padding: const EdgeInsets.all(16),
               borderRadius: BorderRadius.circular(8),
               backgroundColor: bg,
               borderColor: borderColor,
               child: Column(
+                mainAxisSize: MainAxisSize.min,
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Icon(FluentIcons.add, size: 26, color: accent),
                   const SizedBox(height: 10),
-                  Text('从网站制作文档库', style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: accent)),
+                  Text(
+                    '从网站制作文档库',
+                    style: TextStyle(fontSize: 14.5, fontWeight: FontWeight.w600, color: accent),
+                    textAlign: TextAlign.center,
+                  ),
                   const SizedBox(height: 4),
                   Text(
                     '填写参数生成 Agent 爬取提示词',
