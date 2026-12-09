@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
@@ -6,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
 import '../../app/providers.dart';
+import '../../app/resizable_divider.dart';
 import '../../core/learning_day.dart';
 import '../ai/ai_controller.dart';
 import '../flashcards/models.dart';
@@ -32,6 +34,13 @@ class TodayPage extends ConsumerStatefulWidget {
 
 class _TodayPageState extends ConsumerState<TodayPage> {
   bool _showCodingTools = false;
+  late double _mainRatio;
+
+  @override
+  void initState() {
+    super.initState();
+    _mainRatio = ref.read(uiStateProvider).todayMainRatio.clamp(0.35, 0.78);
+  }
 
   Future<void> _handleAcceptance(LearningState st) async {
     final day = st.currentDay;
@@ -238,15 +247,23 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       color: pageBg,
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final twoPane = widget.wide && constraints.maxWidth >= 880;
+          final twoPane = widget.wide && constraints.maxWidth >= 760;
           if (twoPane) {
+            const dividerWidth = 8.0;
+            final usable = math.max(1.0, constraints.maxWidth - dividerWidth);
+            final minLeft = math.min(340.0, usable * 0.45);
+            final minRight = math.min(260.0, usable * 0.35);
+            final maxLeft = math.max(minLeft, usable - minRight);
+            final leftWidth = (_mainRatio * usable).clamp(minLeft, maxLeft);
+
             return Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                Expanded(
-                  flex: 6,
+                SizedBox(
+                  key: const ValueKey('today-main-pane'),
+                  width: leftWidth,
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(24, 20, 14, 28),
+                    padding: const EdgeInsets.fromLTRB(24, 20, 12, 28),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -259,10 +276,23 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                     ),
                   ),
                 ),
+                ResizableDivider(
+                  key: const ValueKey('today-pane-resize-divider'),
+                  tooltip: '拖拽调整两列宽度（双击复原）',
+                  onDragUpdate: (dx) {
+                    final nextLeft = (leftWidth + dx).clamp(minLeft, maxLeft);
+                    setState(() => _mainRatio = (nextLeft / usable).clamp(0.35, 0.78));
+                  },
+                  onDragEnd: () => ref.read(uiStateProvider).todayMainRatio = _mainRatio,
+                  onDoubleTap: () {
+                    setState(() => _mainRatio = 0.60);
+                    ref.read(uiStateProvider).todayMainRatio = 0.60;
+                  },
+                ),
                 Expanded(
-                  flex: 4,
+                  key: const ValueKey('today-side-pane'),
                   child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(10, 20, 24, 28),
+                    padding: const EdgeInsets.fromLTRB(12, 20, 24, 28),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [

@@ -76,6 +76,10 @@ class UiState {
   double get aiPanelWidth => (get<num>('aiPanelWidth') ?? 380).toDouble();
   set aiPanelWidth(double v) => set('aiPanelWidth', v);
 
+  /// 今日页宽屏双栏时，左侧主任务列所占比例（默认 0.60）。
+  double get todayMainRatio => (get<num>('todayMainRatio') ?? 0.60).toDouble();
+  set todayMainRatio(double v) => set('todayMainRatio', v);
+
   bool get aiPanelVisible => get<bool>('aiPanelVisible') ?? false;
   set aiPanelVisible(bool v) => set('aiPanelVisible', v);
 

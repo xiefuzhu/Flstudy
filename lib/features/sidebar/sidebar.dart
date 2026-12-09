@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../app/fluent_nav_indicator.dart';
 import '../../app/learning_navigation.dart';
 import '../../app/providers.dart';
+import '../../app/resizable_divider.dart';
 import '../library/library_controller.dart';
 import '../library/models.dart';
 import '../reader/navigation/navigation_controller.dart';
@@ -29,7 +30,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
   @override
   void initState() {
     super.initState();
-    _width = ref.read(uiStateProvider).sidebarWidth.clamp(200.0, 460.0);
+    _width = ref.read(uiStateProvider).sidebarWidth.clamp(160.0, 420.0);
   }
 
   Library? _activeLibrary(List<Library> libs, NavState nav) {
@@ -129,17 +130,17 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     }
 
     final showKnowledgeDrawer = inKnowledge && _knowledgeDrawerExpanded;
+    final maxSidebarWidth = (MediaQuery.sizeOf(context).width * 0.36).clamp(180.0, 420.0);
+    final effectiveWidth = _width.clamp(160.0, maxSidebarWidth);
 
     return Row(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
           key: const ValueKey('desktop-nav-rail'),
-          width: _width,
-          decoration: BoxDecoration(
-            color: bgColor,
-            border: Border(right: BorderSide(color: borderColor)),
-          ),
+          width: effectiveWidth,
+          color: bgColor,
           child: FluentNavTrack<String>(
             selectedKey: activeNavKey,
             axis: Axis.vertical,
@@ -360,17 +361,18 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
             ),
           ),
         ),
-        // Draggable splitter (FR-SB-07)
-        MouseRegion(
-          cursor: SystemMouseCursors.resizeColumn,
-          child: GestureDetector(
-            behavior: HitTestBehavior.translucent,
-            onHorizontalDragUpdate: (d) {
-              setState(() => _width = (_width + d.delta.dx).clamp(200.0, 460.0));
-            },
-            onHorizontalDragEnd: (_) => ref.read(uiStateProvider).sidebarWidth = _width,
-            child: const SizedBox(width: 4),
-          ),
+        // 全高可拖拽分隔条（双击恢复默认宽度）
+        ResizableDivider(
+          key: const ValueKey('sidebar-resize-divider'),
+          tooltip: '拖拽调整侧边栏宽度（双击复原）',
+          onDragUpdate: (dx) {
+            setState(() => _width = (effectiveWidth + dx).clamp(160.0, maxSidebarWidth));
+          },
+          onDragEnd: () => ref.read(uiStateProvider).sidebarWidth = _width,
+          onDoubleTap: () {
+            setState(() => _width = 280.0.clamp(160.0, maxSidebarWidth));
+            ref.read(uiStateProvider).sidebarWidth = _width;
+          },
         ),
       ],
     );
@@ -584,8 +586,8 @@ class _SubNavRow extends StatelessWidget {
           renderOutside: false,
           child: AnimatedContainer(
             duration: const Duration(milliseconds: 100),
-            height: 32,
-            padding: const EdgeInsets.symmetric(horizontal: 6),
+            constraints: const BoxConstraints(minHeight: 32),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
             decoration: BoxDecoration(
               color: bg,
               borderRadius: BorderRadius.circular(4),
@@ -662,8 +664,8 @@ class _TocRow extends StatelessWidget {
           return FocusBorder(
             focused: states.isFocused,
             child: Container(
-              height: 32,
-              padding: EdgeInsets.only(left: 6.0 + depth * 14.0, right: 6),
+              constraints: const BoxConstraints(minHeight: 32),
+              padding: EdgeInsets.only(left: 6.0 + depth * 14.0, right: 6, top: 4, bottom: 4),
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: BorderRadius.circular(4),
