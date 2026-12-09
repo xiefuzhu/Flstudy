@@ -29,6 +29,9 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
   bool _windowBound = false;
   AppLifecycleListener? _lifecycle;
   DateTime? _lastAndroidResumeReload;
+  String? _cachedThemeKey;
+  FluentThemeData? _cachedLightTheme;
+  FluentThemeData? _cachedDarkTheme;
 
   @override
   void initState() {
@@ -63,6 +66,7 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
 
   void _flushPersistence() {
     try {
+      ref.read(settingsStoreProvider).flushSync();
       ref.read(uiStateProvider).saveSync();
       ref.read(readingUiStateProvider).saveSync();
     } catch (_) {}
@@ -131,7 +135,17 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
 
   @override
   Widget build(BuildContext context) {
-    final settings = ref.watch(settingsProvider);
+    final appearance = ref.watch(
+      settingsProvider.select(
+        (s) => (
+          theme: s.theme,
+          accentColor: s.accentColor,
+          bodyFont: s.bodyFont,
+          fontSize: s.fontSize,
+          fontScale: s.fontScale,
+        ),
+      ),
+    );
     final ws = ref.watch(windowServiceProvider);
 
     ref.listen(settingsProvider, (prev, next) {
@@ -145,13 +159,30 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
       }
     });
 
+    final themeKey = '${appearance.accentColor}|${appearance.bodyFont}';
+    if (_cachedThemeKey != themeKey || _cachedLightTheme == null || _cachedDarkTheme == null) {
+      final current = ref.read(settingsProvider);
+      _cachedThemeKey = themeKey;
+      _cachedLightTheme = buildTheme(current, Brightness.light);
+      _cachedDarkTheme = buildTheme(current, Brightness.dark);
+    }
+
     final platform = _platform;
+    final appScale = ((appearance.fontSize / 15.0) * appearance.fontScale).clamp(0.70, 2.20);
     return FluentApp(
       title: 'Flstudy',
       debugShowCheckedModeBanner: false,
-      themeMode: themeModeOf(settings.theme),
-      theme: buildTheme(settings, Brightness.light),
-      darkTheme: buildTheme(settings, Brightness.dark),
+      themeMode: themeModeOf(appearance.theme),
+      theme: _cachedLightTheme,
+      darkTheme: _cachedDarkTheme,
+      builder: (context, child) {
+        final mq = MediaQuery.of(context);
+        final combinedScale = mq.textScaler.scale(1.0) * appScale;
+        return MediaQuery(
+          data: mq.copyWith(textScaler: TextScaler.linear(combinedScale)),
+          child: child ?? const SizedBox.shrink(),
+        );
+      },
       home: AppShell(platform: platform),
     );
   }

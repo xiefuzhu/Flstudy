@@ -65,6 +65,10 @@ FluentThemeData buildTheme(AppSettings s, Brightness brightness, {Color? default
     scaffoldBackgroundColor: bg,
     micaBackgroundColor: bg,
     focusTheme: FocusThemeData(glowFactor: 0),
+    toggleSwitchTheme: const ToggleSwitchThemeData(
+      animationDuration: Duration(milliseconds: 220),
+      animationCurve: Curves.easeOutCubic,
+    ),
   );
 }
 

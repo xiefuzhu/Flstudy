@@ -26,6 +26,8 @@ class SettingsStore {
   String? _lastWritten;
   StreamSubscription<FileSystemEvent>? _watchSub;
   final Debouncer _debounce = Debouncer(const Duration(milliseconds: 300));
+  Timer? _saveTimer;
+  AppSettings? _pendingSave;
 
   SettingsLoadResult load() {
     final loaded = AtomicFile.readWithBackupFallback(
@@ -76,9 +78,30 @@ class SettingsStore {
   }
 
   void save(AppSettings s) {
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    _pendingSave = null;
     final text = '${s.toPrettyJson()}\n';
     _lastWritten = text;
     AtomicFile.writeStringSync(filePath, text, keepBackup: true);
+  }
+
+  /// 防抖写盘：用于开关/滑块等高频交互，避免在 220ms 动画窗口内做同步磁盘 IO 阻塞 UI 主线程。
+  void saveDebounced(AppSettings s, {Duration delay = const Duration(milliseconds: 260)}) {
+    _pendingSave = s;
+    _saveTimer?.cancel();
+    _saveTimer = Timer(delay, flushSync);
+  }
+
+  /// 立即刷出待写入的设置到磁盘（应用切后台、退出或 dispose 时调用）。
+  void flushSync() {
+    final pending = _pendingSave;
+    _saveTimer?.cancel();
+    _saveTimer = null;
+    _pendingSave = null;
+    if (pending != null) {
+      save(pending);
+    }
   }
 
   /// Calls [onChange] when settings.json is modified by someone else.
@@ -105,6 +128,7 @@ class SettingsStore {
   }
 
   void dispose() {
+    flushSync();
     _watchSub?.cancel();
     _debounce.dispose();
   }

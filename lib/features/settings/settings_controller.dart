@@ -110,9 +110,9 @@ class SettingsController extends Notifier<AppSettings> {
     }).toList();
   }
 
-  void set(String path, Object? value) => setMany({path: value});
+  void set(String path, Object? value, {bool deferSave = false}) => setMany({path: value}, deferSave: deferSave);
 
-  void setMany(Map<String, Object?> updates) {
+  void setMany(Map<String, Object?> updates, {bool deferSave = false}) {
     final changed = <String, Object?>{
       for (final entry in updates.entries)
         if (state.get(entry.key) != entry.value) entry.key: entry.value,
@@ -123,7 +123,11 @@ class SettingsController extends Notifier<AppSettings> {
     }
     if (changed.isNotEmpty) {
       _deviceSettings = _deviceSettings.copyWithMany(changed);
-      _store.save(_deviceSettings);
+      if (deferSave) {
+        _store.saveDebounced(_deviceSettings);
+      } else {
+        _store.save(_deviceSettings);
+      }
     }
     state = _visibleSettings();
   }
