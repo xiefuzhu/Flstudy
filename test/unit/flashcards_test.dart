@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:io';
 
 import 'package:flstudy/core/learning_database.dart';
 import 'package:flstudy/core/learning_day.dart';
@@ -66,38 +65,136 @@ Map<String, Object?> backupDoc({String front = 'ArrayList?', List<Map<String, Ob
     };
 
 void main() {
-  test('排程器与旧 DefaultReviewScheduler 对同一组输入输出一致（设备 +08:00 下生成的对照向量）', () {
-    final golden = jsonDecode(File('test/fixtures/flashcards/scheduler_golden.json').readAsStringSync()) as Map;
-    const s = ReviewScheduler();
-    var steps = 0;
-    for (final c in golden['cases'] as List) {
-      CardReviewState? st;
-      for (final step in c['steps'] as List) {
-        final now = DateTime.fromMillisecondsSinceEpoch(step['nowMs'] as int, isUtc: true);
-        final rating = step['rating'] == 'remembered' ? Rating.remembered : Rating.forgot;
-        final d = s.applyRating(cardId: c['cardId'] as String, currentState: st, rating: rating, now: now);
-        st = d.nextState;
-        final exp = step['state'] as Map;
-        final where = '${c['cardId']} @ ${step['nowMs']}';
-        expect(phaseDbValue(d.phaseBefore), step['phase'], reason: where);
-        expect(d.newStreak, step['newStreak'], reason: where);
-        expect(d.newLearningRemaining, step['newLearningRemaining'], reason: where);
-        expect(d.scheduledDueAtMs, step['scheduledDueAtMs'], reason: where);
-        expect(d.reinsertInSession, step['reinsert'], reason: where);
-        expect(st.toRow(), {
-          'streak': exp['streak'],
-          'interval_days': exp['intervalDays'],
-          'due_at_ms': exp['dueAtMs'],
-          'learning_remaining': exp['learningRemaining'],
-          'learning_day_key': exp['learningDayKey'],
-          'last_reviewed_at_ms': exp['lastReviewedAtMs'],
-          'total_reviews': exp['totalReviews'],
-          'lapse_count': exp['lapseCount'],
-        }, reason: where);
-        steps++;
-      }
-    }
-    expect(steps, 1000);
+  group('FSRS-5 排程器', () {
+    const scheduler = ReviewScheduler();
+
+    test('新卡三档评分：熟悉直接毕业，模糊/忘记进入本轮巩固并区分初始稳定性', () {
+      final t0 = sh(2026, 12, 8, 10);
+      final previews = scheduler.previewRatings(cardId: 'c1', currentState: null, now: t0);
+
+      final forgot = previews[Rating.forgot]!;
+      final fuzzy = previews[Rating.fuzzy]!;
+      final familiar = previews[Rating.familiar]!;
+
+      // 忘记：进入 Learning step 0（1分钟后本轮重学）
+      expect(forgot.phaseBefore, ReviewPhase.newCard);
+      expect(forgot.reinsertInSession, isTrue);
+      expect(forgot.interval, const Duration(minutes: 1));
+      expect(forgot.nextState.fsrsState, FsrsState.learning.code);
+      expect(forgot.nextState.fsrsStep, 0);
+      expect(forgot.nextState.learningRemaining, 2);
+
+      // 模糊：进入 Learning step 1（10分钟后本轮巩固 1 次）
+      expect(fuzzy.reinsertInSession, isTrue);
+      expect(fuzzy.interval, const Duration(minutes: 10));
+      expect(fuzzy.nextState.fsrsState, FsrsState.learning.code);
+      expect(fuzzy.nextState.fsrsStep, 1);
+      expect(fuzzy.nextState.learningRemaining, 1);
+
+      // 熟悉：直接毕业进入 Review（约 3 天后，对齐上海 04:00）
+      expect(familiar.reinsertInSession, isFalse);
+      expect(familiar.nextState.fsrsState, FsrsState.review.code);
+      expect(familiar.nextState.learningRemaining, 0);
+      expect(familiar.nextState.intervalDays, 3);
+      expect(familiar.nextState.dueAtMs, learningDueAtMs(t0, 3));
+
+      // 稳定性单调递增：忘记 < 模糊 < 熟悉；难度单调递减：忘记 > 模糊 > 熟悉
+      expect(forgot.nextStability, lessThan(fuzzy.nextStability));
+      expect(fuzzy.nextStability, lessThan(familiar.nextStability));
+      expect(forgot.nextDifficulty, greaterThan(fuzzy.nextDifficulty));
+      expect(fuzzy.nextDifficulty, greaterThan(familiar.nextDifficulty));
+    });
+
+    test('学习中巩固路径：新卡模糊后点熟悉一次毕业；新卡忘记后需两次熟悉毕业', () {
+      var t = sh(2026, 12, 8, 10);
+
+      // 路径 A：新卡 -> 模糊 -> 熟悉（毕业）
+      var d = scheduler.applyRating(cardId: 'c1', currentState: null, rating: Rating.fuzzy, now: t);
+      expect(d.reinsertInSession, isTrue);
+      t = t.add(const Duration(minutes: 10));
+      d = scheduler.applyRating(cardId: 'c1', currentState: d.nextState, rating: Rating.familiar, now: t);
+      expect(d.reinsertInSession, isFalse);
+      expect(d.nextState.fsrsState, FsrsState.review.code);
+      expect(d.nextState.intervalDays, greaterThanOrEqualTo(1));
+
+      // 路径 B：新卡 -> 忘记 -> 熟悉(进入step1) -> 熟悉(毕业)
+      var st = scheduler.applyRating(cardId: 'c2', currentState: null, rating: Rating.forgot, now: t).nextState;
+      t = t.add(const Duration(minutes: 2));
+      d = scheduler.applyRating(cardId: 'c2', currentState: st, rating: Rating.familiar, now: t);
+      expect(d.reinsertInSession, isTrue);
+      expect(d.nextState.fsrsStep, 1);
+      t = t.add(const Duration(minutes: 10));
+      d = scheduler.applyRating(cardId: 'c2', currentState: d.nextState, rating: Rating.familiar, now: t);
+      expect(d.reinsertInSession, isFalse);
+      expect(d.nextState.fsrsState, FsrsState.review.code);
+    });
+
+    test('间隔复习阶段：熟悉间隔大于模糊且持续增长，忘记计入遗忘并进入重学', () {
+      var t = sh(2026, 12, 8, 10);
+      // 初始毕业（约 3 天）
+      var st = scheduler.applyRating(cardId: 'c1', currentState: null, rating: Rating.familiar, now: t).nextState;
+      final firstDays = st.intervalDays;
+
+      // 到期后复习预览：熟悉间隔 > 模糊间隔
+      t = DateTime.fromMillisecondsSinceEpoch(st.dueAtMs, isUtc: true).add(const Duration(hours: 4));
+      final p = scheduler.previewRatings(cardId: 'c1', currentState: st, now: t);
+      expect(p[Rating.familiar]!.nextState.intervalDays, greaterThan(p[Rating.fuzzy]!.nextState.intervalDays));
+      expect(p[Rating.familiar]!.nextState.intervalDays, greaterThan(firstDays));
+
+      // 点熟悉推进到更长间隔
+      st = p[Rating.familiar]!.nextState;
+      expect(st.streak, 2);
+      final sBeforeForget = st.fsrsStability!;
+      final dBeforeForget = st.fsrsDifficulty!;
+
+      // 下一次到期却忘记：lapseCount+1、稳定性下降、难度升高、进入 relearning
+      t = DateTime.fromMillisecondsSinceEpoch(st.dueAtMs, isUtc: true).add(const Duration(hours: 6));
+      final forgot = scheduler.applyRating(cardId: 'c1', currentState: st, rating: Rating.forgot, now: t);
+      expect(forgot.phaseBefore, ReviewPhase.review);
+      expect(forgot.reinsertInSession, isTrue);
+      expect(forgot.nextState.fsrsState, FsrsState.relearning.code);
+      expect(forgot.nextState.lapseCount, 1);
+      expect(forgot.nextState.streak, 0);
+      expect(forgot.nextStability, lessThan(sBeforeForget));
+      expect(forgot.nextDifficulty, greaterThan(dBeforeForget));
+
+      // 重学巩固点熟悉后回到 review
+      t = t.add(const Duration(minutes: 6));
+      final recovered = scheduler.applyRating(cardId: 'c1', currentState: forgot.nextState, rating: Rating.familiar, now: t);
+      expect(recovered.phaseBefore, ReviewPhase.relearning);
+      expect(recovered.reinsertInSession, isFalse);
+      expect(recovered.nextState.fsrsState, FsrsState.review.code);
+      expect(recovered.nextState.intervalDays, greaterThanOrEqualTo(1));
+    });
+
+    test('旧版无 FSRS 字段状态可无损平滑迁移并继续排程', () {
+      final t = sh(2026, 12, 15, 10);
+      final legacy = CardReviewState(
+        cardId: 'legacy-1',
+        streak: 3,
+        intervalDays: 7,
+        dueAtMs: sh(2026, 12, 15, 4).millisecondsSinceEpoch,
+        learningRemaining: 0,
+        learningDayKey: null,
+        lastReviewedAtMs: sh(2026, 12, 8, 10).millisecondsSinceEpoch,
+        totalReviews: 7,
+        lapseCount: 1,
+      );
+      expect(legacy.hasFsrsData, isFalse);
+      final d = scheduler.applyRating(cardId: 'legacy-1', currentState: legacy, rating: Rating.familiar, now: t);
+      expect(d.nextState.hasFsrsData, isTrue);
+      expect(d.nextState.fsrsState, FsrsState.review.code);
+      expect(d.nextState.intervalDays, greaterThan(7));
+      expect(d.nextState.totalReviews, 8);
+    });
+
+    test('间隔预览文案格式化清晰', () {
+      expect(formatIntervalPreview(const Duration(minutes: 1), reinsertInSession: true), '1 分钟 · 本轮重学');
+      expect(formatIntervalPreview(const Duration(minutes: 10), reinsertInSession: true), '10 分钟 · 本轮巩固');
+      expect(formatIntervalPreview(const Duration(days: 1), reinsertInSession: false), '1 天后');
+      expect(formatIntervalPreview(const Duration(days: 12), reinsertInSession: false), '12 天后');
+      expect(formatIntervalPreview(const Duration(days: 45), reinsertInSession: false), '1.5 个月后');
+    });
   });
 
   group('复习仓库', () {
@@ -115,19 +212,27 @@ void main() {
     });
     tearDown(() => db.close());
 
-    test('答题幂等：同一操作标记重复提交只计一次，并登记一条答题同步操作', () {
+    test('答题幂等：同一操作标记重复提交只计一次，本地落盘并登记含 FSRS 字段的同步操作', () {
       final c = decks.saveCard(deckId: kDailyDeckId, front: 'Q', back: 'A', source: 'daily', batchDayKey: 20261208);
       final sid = reviews.startSession();
-      final r1 = reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: 't1', rating: Rating.remembered);
-      final r2 = reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: 't1', rating: Rating.remembered);
+      final r1 = reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: 't1', rating: Rating.fuzzy);
+      final r2 = reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: 't1', rating: Rating.fuzzy);
       expect(r1.duplicate, isFalse);
       expect(r2.duplicate, isTrue);
-      expect(reviews.state(c.id)!.learningRemaining, 3);
+      final st = reviews.state(c.id)!;
+      expect(st.hasFsrsData, isTrue);
+      expect(st.fsrsState, FsrsState.learning.code);
+      expect(st.learningRemaining, 1);
       expect(reviews.history(cardId: c.id).length, 1);
+
       final ops = db.outbox().where((o) => o.kind == 'review').toList();
       expect(ops.length, 1);
       expect(ops.single.payload['card_id'], c.id);
-      expect((ops.single.payload['state'] as Map)['learning_remaining'], 3);
+      expect(ops.single.payload['rating'], 'fuzzy');
+      final syncState = ops.single.payload['state'] as Map;
+      expect(syncState['fsrs_state'], FsrsState.learning.code);
+      expect(syncState['fsrs_stability'], isNotNull);
+      expect(syncState['fsrs_difficulty'], isNotNull);
     });
 
     test('今日统计与闪卡 Todo 自动勾选：新卡学完且到期旧卡清零', () {
@@ -144,7 +249,8 @@ void main() {
       db.upsertRecord('review_state', {
         'id': old.id, ...CardReviewState(
           cardId: old.id, streak: 1, intervalDays: 1, dueAtMs: sh(2026, 12, 8, 4).millisecondsSinceEpoch,
-          learningRemaining: 0, learningDayKey: null, lastReviewedAtMs: 0, totalReviews: 4, lapseCount: 0,
+          learningRemaining: 0, learningDayKey: null, lastReviewedAtMs: sh(2026, 12, 7, 10).millisecondsSinceEpoch,
+          totalReviews: 4, lapseCount: 0,
         ).toRow(),
       });
       var st = reviews.todayStats();
@@ -153,11 +259,9 @@ void main() {
       expect(reviews.buildQueue().first, old.id);
 
       final sid = reviews.startSession();
-      reviews.submitRating(sessionId: sid, cardId: old.id, actionToken: 'o1', rating: Rating.remembered);
+      reviews.submitRating(sessionId: sid, cardId: old.id, actionToken: 'o1', rating: Rating.familiar);
       for (final c in daily) {
-        for (var i = 0; i < 4; i++) {
-          reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: '${c.id}-$i', rating: Rating.remembered);
-        }
+        reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: '${c.id}-0', rating: Rating.familiar);
       }
       st = reviews.todayStats();
       expect(st.newLearned, 2);
@@ -165,16 +269,29 @@ void main() {
       expect(st.flashcardTodoDone(postponedToday: false), isTrue);
     });
 
+    test('手动新建闪卡立即可进入今日复习队列，无需等待半夜出卡', () {
+      decks.createDeck('随手记', id: 'd-manual');
+      final m = decks.saveCard(deckId: 'd-manual', front: 'Kotlin 协程挂起与阻塞区别？', back: '挂起不占用线程，阻塞会占用线程');
+      final statsBefore = reviews.todayStats();
+      expect(statsBefore.manualNew, 1);
+      // 未生成今日 AI 批次时，全局 buildQueue 也立刻包含手动新建卡
+      final q = reviews.buildQueue();
+      expect(q, contains(m.id));
+      // 熟悉毕业后不再计入待学自建卡
+      final sid = reviews.startSession();
+      reviews.submitRating(sessionId: sid, cardId: m.id, actionToken: 'm1', rating: Rating.familiar);
+      expect(reviews.todayStats().manualNew, 0);
+      expect(reviews.buildQueue(), isNot(contains(m.id)));
+    });
+
     test('复习排程按上海学习日：03:59 与 04:00 两侧', () {
       final c = decks.saveCard(deckId: 'd', front: 'Q', back: 'A');
       final sid = reviews.startSession();
       now = sh(2026, 12, 9, 3, 59);
-      reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: 'a', rating: Rating.remembered);
+      reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: 'a', rating: Rating.forgot);
       expect(reviews.state(c.id)!.learningDayKey, 20261208);
       now = sh(2026, 12, 9, 4, 0);
-      reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: 'b', rating: Rating.remembered);
-      // 跨换日点：回到 4 次后再记一次
-      expect(reviews.state(c.id)!.learningRemaining, 3);
+      reviews.submitRating(sessionId: sid, cardId: c.id, actionToken: 'b', rating: Rating.fuzzy);
       expect(reviews.state(c.id)!.learningDayKey, 20261209);
     });
   });
@@ -204,10 +321,12 @@ void main() {
       expect(db.getRecord('review_session', 's1')!['status'], 'imported');
       // 导入的记录全部登记为待同步
       expect(db.outbox().length, 9);
-      // 后续答题按上海学习日排程
+      // 后续答题按 FSRS 排程并自动迁移旧状态
       final repo = ReviewRepository(db, now: () => sh(2026, 12, 8, 20));
-      repo.submitRating(sessionId: 's1', cardId: 'c2', actionToken: 'n1', rating: Rating.remembered);
-      expect(repo.state('c2')!.learningRemaining, 1);
+      repo.submitRating(sessionId: 's1', cardId: 'c2', actionToken: 'n1', rating: Rating.familiar);
+      final migrated = repo.state('c2')!;
+      expect(migrated.hasFsrsData, isTrue);
+      expect(migrated.learningRemaining, 1);
     });
 
     test('重复导入跳过，同 ID 不同内容登记冲突并保留本机数据', () {

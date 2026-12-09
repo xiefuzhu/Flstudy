@@ -152,7 +152,7 @@ class OpenAiClient {
     }
   }
 
-  /// Non-streaming chat completion (used for query rewrite & test connection).
+  /// Non-streaming chat completion (used for query rewrite, web search delegation & test connection).
   Future<String> chatComplete({
     required String baseUrl,
     required String apiKey,
@@ -161,20 +161,39 @@ class OpenAiClient {
     double temperature = 0.0,
     int maxTokens = 512,
     Duration timeout = const Duration(seconds: 30),
+    Map<String, dynamic>? extraBody,
+    AiCancelToken? cancelToken,
   }) async {
     final base = normalizeBaseUrl(baseUrl);
     final client = _makeClient();
+    var closed = false;
+    void closeClient() {
+      if (!closed) {
+        closed = true;
+        _maybeClose(client);
+      }
+    }
+
+    cancelToken?.onCancel(closeClient);
     try {
-      final body = jsonEncode({
+      if (cancelToken?.isCancelled ?? false) {
+        throw const AiException(AiErrorKind.cancelled, '已停止生成');
+      }
+      final payload = <String, dynamic>{
         'model': model,
         'messages': messages,
         'temperature': temperature,
         'max_tokens': maxTokens,
         'stream': false,
-      });
+        ...?extraBody,
+      };
+      final body = jsonEncode(payload);
       final resp = await client
           .post(Uri.parse('$base/chat/completions'), headers: _headers(apiKey), body: body)
           .timeout(timeout);
+      if (cancelToken?.isCancelled ?? false) {
+        throw const AiException(AiErrorKind.cancelled, '已停止生成');
+      }
       final responseBody = utf8.decode(resp.bodyBytes, allowMalformed: true);
       _checkStatus(resp.statusCode, responseBody);
       final decoded = jsonDecode(responseBody);
@@ -191,18 +210,32 @@ class OpenAiClient {
     } on TimeoutException {
       throw const AiException(AiErrorKind.timeout, '对话模型请求超时');
     } on SocketException catch (e) {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const AiException(AiErrorKind.cancelled, '已停止生成');
+      }
       throw AiException(AiErrorKind.network, '网络连接失败：${e.message}');
     } on http.ClientException catch (e) {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const AiException(AiErrorKind.cancelled, '已停止生成');
+      }
       throw AiException(AiErrorKind.network, '网络请求失败：${e.message}');
     } catch (e) {
+      if (cancelToken?.isCancelled ?? false) {
+        throw const AiException(AiErrorKind.cancelled, '已停止生成');
+      }
       throw AiException(AiErrorKind.invalidResponse, '解析对话响应失败：$e');
     } finally {
-      _maybeClose(client);
+      closeClient();
     }
   }
 
   /// Tests chat model connection with a 1-token ping and returns latency in ms.
-  Future<int> testChat({required String baseUrl, required String apiKey, required String model}) async {
+  Future<int> testChat({
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+    Map<String, dynamic>? extraBody,
+  }) async {
     final sw = Stopwatch()..start();
     await chatComplete(
       baseUrl: baseUrl,
@@ -214,6 +247,7 @@ class OpenAiClient {
       temperature: 0,
       maxTokens: 1,
       timeout: const Duration(seconds: 20),
+      extraBody: extraBody,
     );
     sw.stop();
     return sw.elapsedMilliseconds;

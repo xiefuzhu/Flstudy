@@ -104,8 +104,8 @@ class _FluentNavTrackState<T extends Object> extends State<FluentNavTrack<T>>
         if (_fadeCtrl.value < 1.0) _fadeCtrl.forward();
         _scheduleSync(animate: true);
       }
-    } else if (widget.selectedKey != null) {
-      // 选中项未变，但父级重建可能导致项位置发生变化（例如知识库展开/收起子目录树）
+    } else if (widget.selectedKey != null && _toSpan == null) {
+      // 尚未完成初次坐标测量时再调度一次
       _scheduleSync(animate: false);
     }
   }
@@ -223,7 +223,15 @@ class _FluentNavTrackState<T extends Object> extends State<FluentNavTrack<T>>
     if (measured == null) return;
 
     if (!animate || _toSpan == null) {
-      // 首次挂载或仅因布局微调同步坐标
+      // 首次挂载或仅因布局微调同步坐标；若坐标无变化则不触发冗余 setState
+      final prevTo = _toSpan;
+      if (prevTo != null &&
+          !_slideCtrl.isAnimating &&
+          (prevTo.start - measured.start).abs() < 0.25 &&
+          (prevTo.end - measured.end).abs() < 0.25 &&
+          (prevTo.cross - measured.cross).abs() < 0.25) {
+        return;
+      }
       if (_slideCtrl.isAnimating && _toSpan != null) {
         _toSpan = measured;
       } else {

@@ -421,9 +421,12 @@ void main() {
     await _waitUntil(() => DeckRepository(dbB).card('c1') != null);
 
     final sess = revB.startSession();
-    revB.submitRating(sessionId: sess, cardId: 'c1', actionToken: 'tok-1', rating: Rating.remembered);
+    revB.submitRating(sessionId: sess, cardId: 'c1', actionToken: 'tok-1', rating: Rating.familiar);
     await _waitUntil(() => revA.state('c1')?.totalReviews == 1);
     expect(revA.history(cardId: 'c1').length, 1);
+    expect(revA.state('c1')?.hasFsrsData, isTrue);
+    expect(revA.state('c1')?.fsrsState, FsrsState.review.code);
+    expect(revA.state('c1')?.fsrsStability, greaterThan(2.5));
 
     // 退出时仅停止原控制器，本机账号库和凭据均保留。
     syncB.deactivate();
@@ -507,7 +510,7 @@ void main() {
     // 1. 并发答题：A 和 B 对同一张 c1 离线答题
     final revA = ReviewRepository(dbA, now: () => server.now);
     final revB = ReviewRepository(dbB, now: () => server.now.add(const Duration(seconds: 5)));
-    revA.submitRating(sessionId: 'sA', cardId: 'c1', actionToken: 'act-A', rating: Rating.remembered);
+    revA.submitRating(sessionId: 'sA', cardId: 'c1', actionToken: 'act-A', rating: Rating.familiar);
     revB.submitRating(sessionId: 'sB', cardId: 'c1', actionToken: 'act-B', rating: Rating.forgot);
 
     // 2. 同记录内容修改冲突：A 和 B 改同一张卡片
@@ -543,8 +546,9 @@ void main() {
     await syncB2.syncNow(ensureDailyCards: false);
     await syncA2.syncNow(ensureDailyCards: false);
 
-    // 排程以先到的 A 为准（remembered -> learningRemaining=3），B 的历史保留但标明 schedule_applied=0
-    expect(revB.state('c1')?.learningRemaining, 3);
+    // 排程以先到的 A 为准（familiar -> 毕业进入 review，learningRemaining=0），B 的历史保留但标明 schedule_applied=0
+    expect(revB.state('c1')?.learningRemaining, 0);
+    expect(revB.state('c1')?.fsrsState, FsrsState.review.code);
     final bLogs = revB.history(cardId: 'c1');
     expect(bLogs.length, 2);
     expect(bLogs.where((l) => l['action_token'] == 'act-B').first['schedule_applied'], 0);

@@ -10,6 +10,8 @@ import '../learning/learning_repository.dart';
 import '../learning/plan_import.dart';
 import '../learning/postpone_rules.dart';
 import '../learning/route_revision.dart';
+import '../settings/credential_store.dart';
+import '../settings/settings_controller.dart';
 import 'client/openai_client.dart';
 
 /// 已执行或待确认的工具事件摘要（用于在聊天面板展示操作结果卡片）。
@@ -85,6 +87,28 @@ class ToolExecutionResult {
 /// - 重写操作：生成/导入新路线、修订当前路线、推迟/撤销/暂停/切换路线（先做语法与规则校验，通过后生成待确认卡片）
 class LearningAgentToolkit {
   static const List<Map<String, dynamic>> toolDefinitions = [
+    {
+      'type': 'function',
+      'function': {
+        'name': 'web_search',
+        'description': '委托已配置的联网搜索模型（如 DeepSeek 联网 API）实时上网搜集最新技术文档、概念要点、面试考点或制卡素材。当准备闪卡缺少素材、需要核实最新 API/版本变化、或本地知识库无相关内容时调用。',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'query': {
+              'type': 'string',
+              'description': '明确具体的联网搜索问题或主题，例如「Android CameraX KEEP_ONLY_LATEST 原理与面试高频考点」或「FSRS-5 记忆算法核心参数与原理」。',
+            },
+            'purpose': {
+              'type': 'string',
+              'enum': ['flashcards', 'fact_check', 'general'],
+              'description': '搜集用途：flashcards（整理成适合拆解闪卡的知识点/易错点素材）、fact_check（核验最新文档/版本细节）、general（常规资料检索）。默认 general。',
+            },
+          },
+          'required': ['query'],
+        },
+      },
+    },
     {
       'type': 'function',
       'function': {
@@ -310,6 +334,18 @@ class LearningAgentToolkit {
     },
   ];
 
+  /// 判断联网搜索模型（如 DeepSeek 联网 API）是否已启用并配置完整。
+  static bool isWebSearchReady(Ref ref) {
+    final s = ref.read(settingsProvider);
+    if (!s.webSearchEnabled) return false;
+    final base = s.webSearchBaseUrl.trim();
+    final model = s.webSearchModel.trim();
+    if (base.isEmpty || model.isEmpty) return false;
+    if (OpenAiClient.isLocalBaseUrl(base)) return true;
+    final key = ref.read(credentialStoreProvider).read(CredentialStore.webSearchTarget) ?? '';
+    return key.trim().isNotEmpty;
+  }
+
   /// 构造简要实时工作台摘要，注入 Agent 系统提示词。
   static String buildWorkspaceSnapshot(Ref ref) {
     final st = ref.read(learningControllerProvider);
@@ -317,8 +353,15 @@ class LearningAgentToolkit {
     final decks = deckRepo.decks();
     final counts = deckRepo.cardCounts();
     final stats = st.cardStats;
+    final s = ref.read(settingsProvider);
+    final webReady = isWebSearchReady(ref);
     final buf = StringBuffer();
     buf.writeln('- 今日上海学习日：${formatDayKey(st.todayKey)}（每天 04:00 换日）');
+    buf.writeln(
+      webReady
+          ? '- 联网搜索模型：已就绪（${s.webSearchModel}，需要最新资料或准备闪卡素材时可调用 web_search）'
+          : '- 联网搜索模型：未启用或未配置 API Key（如需联网可提示用户在「设置 → AI → 联网搜索模型」配置 DeepSeek API）',
+    );
     if (st.hasPlan && st.plan != null && st.progress != null) {
       final plan = st.plan!;
       final p = st.progress!;
@@ -344,16 +387,22 @@ class LearningAgentToolkit {
       buf.writeln('- 闪卡卡组（共 ${decks.length} 个）：$summary');
     }
     if (stats != null) {
-      buf.writeln('- 今日闪卡进度：新卡 ${stats.newLearned}/${stats.newTotal}，到期旧卡待复习 ${stats.oldDue} 张');
+      buf.writeln(
+        '- 今日闪卡进度：新卡 ${stats.newLearned}/${stats.newTotal}'
+        '${stats.manualNew > 0 ? "，自建待学 ${stats.manualNew} 张" : ""}'
+        '，到期旧卡待复习 ${stats.oldDue} 张',
+      );
     }
     return buf.toString().trim();
   }
 
-  static ToolExecutionResult execute({
+  static Future<ToolExecutionResult> execute({
     required Ref ref,
     required String sessionId,
     required ToolCallSpec call,
-  }) {
+    OpenAiClient? client,
+    AiCancelToken? cancelToken,
+  }) async {
     Map<String, Object?> args = const {};
     try {
       final decoded = jsonDecode(call.arguments);
@@ -368,6 +417,9 @@ class LearningAgentToolkit {
     }
 
     try {
+      if (call.name == 'web_search') {
+        return await _webSearch(ref, args, client: client, cancelToken: cancelToken);
+      }
       return switch (call.name) {
         'get_learning_overview' => _getLearningOverview(ref),
         'get_route_details' => _getRouteDetails(ref, args),
@@ -383,12 +435,105 @@ class LearningAgentToolkit {
             event: AgentToolEvent(toolName: call.name, summary: '未知工具 ${call.name}', isError: true),
           ),
       };
+    } on AiException catch (e) {
+      if (e.kind == AiErrorKind.cancelled) rethrow;
+      return ToolExecutionResult(
+        payload: {'status': 'error', 'error': e.message},
+        event: AgentToolEvent(toolName: call.name, summary: '${call.name} 失败：${e.message}', isError: true),
+      );
     } catch (e) {
       return ToolExecutionResult(
         payload: {'status': 'error', 'error': '$e'},
         event: AgentToolEvent(toolName: call.name, summary: '${call.name} 失败：$e', isError: true),
       );
     }
+  }
+
+  static Future<ToolExecutionResult> _webSearch(
+    Ref ref,
+    Map<String, Object?> args, {
+    OpenAiClient? client,
+    AiCancelToken? cancelToken,
+  }) async {
+    final query = (args['query'] as String? ?? '').trim();
+    if (query.isEmpty) {
+      return const ToolExecutionResult(
+        payload: {'status': 'error', 'error': 'query 不能为空'},
+        event: AgentToolEvent(toolName: 'web_search', summary: '联网搜索失败：检索词为空', isError: true),
+      );
+    }
+    final s = ref.read(settingsProvider);
+    if (!s.webSearchEnabled) {
+      return const ToolExecutionResult(
+        payload: {
+          'status': 'not_configured',
+          'error': '联网搜索能力当前已关闭，请前往「设置 → AI → 联网搜索模型」开启。',
+        },
+        event: AgentToolEvent(toolName: 'web_search', summary: '联网搜索未开启', isError: true),
+      );
+    }
+    final baseUrl = s.webSearchBaseUrl.trim();
+    final model = s.webSearchModel.trim();
+    final apiKey = ref.read(credentialStoreProvider).read(CredentialStore.webSearchTarget) ?? '';
+    final isLocal = OpenAiClient.isLocalBaseUrl(baseUrl);
+    if (baseUrl.isEmpty || model.isEmpty || (!isLocal && apiKey.trim().isEmpty)) {
+      return const ToolExecutionResult(
+        payload: {
+          'status': 'not_configured',
+          'error': '尚未配置联网搜索模型，请前往「设置 → AI → 联网搜索模型」填写 DeepSeek Base URL、API Key 与模型名称。',
+        },
+        event: AgentToolEvent(toolName: 'web_search', summary: '未配置联网搜索 API Key', isError: true),
+      );
+    }
+
+    final purpose = (args['purpose'] as String? ?? 'general').trim();
+    final purposePrompt = switch (purpose) {
+      'flashcards' => '你的任务是联网搜集并整理用于制作高质量学习闪卡的一手素材：给出准确定义、底层原理、关键对比、易错坑点与高频面试追问，条理清晰并尽量附上参考来源链接。',
+      'fact_check' => '你的任务是联网核实最新官方文档、API 变更与准确技术事实，明确指出适用版本与参考来源链接，不要猜测编造。',
+      _ => '你的任务是联网检索并提炼准确、权威的最新资料要点，结论清晰并尽量附上关键参考来源。',
+    };
+
+    final effectiveClient = client ?? OpenAiClient();
+    final extraBody = s.webSearchEnableParam ? const <String, dynamic>{'enable_search': true} : null;
+    final answer = await effectiveClient.chatComplete(
+      baseUrl: baseUrl,
+      apiKey: apiKey,
+      model: model,
+      messages: [
+        {
+          'role': 'system',
+          'content': '你是具备实时联网能力的资料调研助手，全程使用简体中文。$purposePrompt',
+        },
+        {'role': 'user', 'content': query},
+      ],
+      temperature: 0.2,
+      maxTokens: 2048,
+      timeout: const Duration(seconds: 60),
+      extraBody: extraBody,
+      cancelToken: cancelToken,
+    );
+
+    final trimmed = answer.trim();
+    if (trimmed.isEmpty) {
+      return const ToolExecutionResult(
+        payload: {'status': 'error', 'error': '联网模型未返回有效内容'},
+        event: AgentToolEvent(toolName: 'web_search', summary: '联网搜索返回为空', isError: true),
+      );
+    }
+    final shortQuery = query.length > 26 ? '${query.substring(0, 26)}…' : query;
+    return ToolExecutionResult(
+      payload: {
+        'status': 'ok',
+        'query': query,
+        'provider_model': model,
+        'purpose': purpose,
+        'content': trimmed,
+      },
+      event: AgentToolEvent(
+        toolName: 'web_search',
+        summary: '已联网检索（$model）：$shortQuery',
+      ),
+    );
   }
 
   static ToolExecutionResult _getLearningOverview(Ref ref) {

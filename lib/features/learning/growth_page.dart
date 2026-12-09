@@ -375,7 +375,11 @@ class GrowthPage extends ConsumerWidget {
                         Padding(
                           padding: const EdgeInsets.symmetric(vertical: 3),
                           child: Text(
-                            '卡片 ${l['card_id']} · ${l['rating'] == 'remembered' ? '记住' : '忘记'}'
+                            '卡片 ${l['card_id']} · ${switch (l['rating']) {
+                              'familiar' || 'remembered' => '熟悉',
+                              'fuzzy' => '模糊',
+                              _ => '忘记',
+                            }}'
                             '${l['schedule_applied'] == 0 ? '（仅保留历史）' : ''}',
                             style: const TextStyle(fontSize: 13),
                           ),

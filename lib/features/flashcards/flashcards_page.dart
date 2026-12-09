@@ -71,7 +71,7 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
     final backCtrl = TextEditingController(text: existing?.back ?? '');
     final tagsCtrl = TextEditingController(text: existing?.tags.join(', ') ?? '');
 
-    final ok = await showDialog<bool>(
+    final action = await showDialog<String>(
       context: context,
       builder: (ctx) => ContentDialog(
         title: Text(existing == null ? '新建闪卡' : '编辑闪卡'),
@@ -110,12 +110,19 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
           ),
         ),
         actions: [
-          Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('保存')),
+          Button(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+          if (existing == null)
+            Button(onPressed: () => Navigator.of(ctx).pop('save'), child: const Text('仅保存')),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(existing == null ? 'save_and_review' : 'save'),
+            child: Text(existing == null ? '保存并立即复习' : '保存'),
+          ),
         ],
       ),
     );
-    if (ok == true && frontCtrl.text.trim().isNotEmpty && backCtrl.text.trim().isNotEmpty) {
+    if ((action == 'save' || action == 'save_and_review') &&
+        frontCtrl.text.trim().isNotEmpty &&
+        backCtrl.text.trim().isNotEmpty) {
       final tags = tagsCtrl.text
           .split(RegExp(r'[,，]'))
           .map((s) => s.trim())
@@ -128,7 +135,14 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
         back: backCtrl.text.trim(),
         tags: tags,
       );
+      ref.read(learningControllerProvider.notifier).refresh();
       setState(() {});
+      if (action == 'save_and_review' && mounted) {
+        ref.read(learningNavProvider.notifier).openReview(
+              deckId: chosenDeck,
+              includeDeckNew: true,
+            );
+      }
     }
   }
 
@@ -203,6 +217,7 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
     final extraTotal = stats?.extraTotal ?? 0;
     final extraLearned = stats?.extraLearned ?? 0;
     final oldDue = stats?.oldDue ?? 0;
+    final manualNew = stats?.manualNew ?? 0;
 
     return ColoredBox(
       color: pageBg,
@@ -230,6 +245,7 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                         Text(
                           '今日新卡：$newLearned / $newTotal${stats?.batchReady == true ? '（已准备）' : '（等待准备）'}'
                           '${extraTotal > 0 ? ' · 追加卡：$extraLearned / $extraTotal' : ''}'
+                          '${manualNew > 0 ? ' · 自建待学：$manualNew 张' : ''}'
                           ' · 旧卡到期：$oldDue 张',
                           style: theme.typography.body?.copyWith(fontSize: 13, color: muted),
                         ),

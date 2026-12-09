@@ -223,16 +223,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ),
           Expanded(
-            child: AnimatedSwitcher(
-              duration: const Duration(milliseconds: 160),
-              switchInCurve: Curves.easeOutCubic,
-              switchOutCurve: Curves.easeIn,
-              transitionBuilder: (child, animation) => FadeTransition(
-                opacity: animation,
-                child: child,
-              ),
-              child: content,
-            ),
+            child: RepaintBoundary(child: content),
           ),
         ],
       ),
@@ -503,6 +494,32 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           trailing: ToggleSwitch(
             checked: s.rewriteQuery,
             onChanged: (v) => ctl.set('ai.chat.rewriteQuery', v),
+          ),
+        ),
+        const SizedBox(height: 18),
+        const _SectionTitle('联网搜索模型（DeepSeek 等内置联网 API）'),
+        _SettingTile(
+          title: '启用 AI 联网能力',
+          subtitle: '主模型需要搜集闪卡素材或查阅最新网络资料时，自动委托给此联网接口完成',
+          trailing: ToggleSwitch(
+            checked: s.webSearchEnabled,
+            onChanged: (v) => ctl.set('ai.webSearch.enabled', v),
+          ),
+        ),
+        const SizedBox(height: 8),
+        const Card(
+          child: AiModelForm(
+            key: ValueKey('ai-form-web-search'),
+            kind: AiModelFormKind.webSearch,
+          ),
+        ),
+        const SizedBox(height: 8),
+        _SettingTile(
+          title: '请求附带 enable_search 参数',
+          subtitle: '若所用 DeepSeek 接口本身默认联网请保持关闭；如使用百炼/中转网关需显式传参开启联网时打开',
+          trailing: ToggleSwitch(
+            checked: s.webSearchEnableParam,
+            onChanged: (v) => ctl.set('ai.webSearch.enableSearchParam', v),
           ),
         ),
         const SizedBox(height: 18),

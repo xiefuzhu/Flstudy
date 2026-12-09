@@ -10,14 +10,26 @@ import '../../ai/client/openai_client.dart';
 import '../../ai/index/embed_indexer.dart';
 import '../credential_store.dart';
 import '../settings_controller.dart';
+import '../settings_model.dart';
 
-/// Reusable OpenAI-compatible Chat or Embedding model config form.
+/// 模型配置表单角色：对话模型、嵌入模型或联网搜索模型（如 DeepSeek 联网 API）。
+enum AiModelFormKind { chat, embedding, webSearch }
+
+/// Reusable OpenAI-compatible Chat / Embedding / WebSearch model config form.
 /// Shared by Settings page, OOBE wizard, and Command Palette forms (FR-AI-05, FR-AI-06, FR-ST-03).
 class AiModelForm extends ConsumerStatefulWidget {
-  const AiModelForm({super.key, required this.isEmbedding, this.onSaved});
+  const AiModelForm({
+    super.key,
+    this.isEmbedding = false,
+    this.kind,
+    this.onSaved,
+  });
 
   final bool isEmbedding;
+  final AiModelFormKind? kind;
   final VoidCallback? onSaved;
+
+  AiModelFormKind get effectiveKind => kind ?? (isEmbedding ? AiModelFormKind.embedding : AiModelFormKind.chat);
 
   static bool isLocalBaseUrl(String baseUrl) => OpenAiClient.isLocalBaseUrl(baseUrl);
 
@@ -39,9 +51,49 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
   bool _statusError = false;
   String _maskedCurrent = '未配置';
 
-  String get _credTarget => widget.isEmbedding ? CredentialStore.embeddingTarget : CredentialStore.chatTarget;
-  String get _baseUrlPath => widget.isEmbedding ? 'ai.embedding.baseUrl' : 'ai.chat.baseUrl';
-  String get _modelPath => widget.isEmbedding ? 'ai.embedding.model' : 'ai.chat.model';
+  AiModelFormKind get _kind => widget.effectiveKind;
+
+  String get _credTarget => switch (_kind) {
+        AiModelFormKind.chat => CredentialStore.chatTarget,
+        AiModelFormKind.embedding => CredentialStore.embeddingTarget,
+        AiModelFormKind.webSearch => CredentialStore.webSearchTarget,
+      };
+
+  String get _baseUrlPath => switch (_kind) {
+        AiModelFormKind.chat => 'ai.chat.baseUrl',
+        AiModelFormKind.embedding => 'ai.embedding.baseUrl',
+        AiModelFormKind.webSearch => 'ai.webSearch.baseUrl',
+      };
+
+  String get _modelPath => switch (_kind) {
+        AiModelFormKind.chat => 'ai.chat.model',
+        AiModelFormKind.embedding => 'ai.embedding.model',
+        AiModelFormKind.webSearch => 'ai.webSearch.model',
+      };
+
+  String? get _modelsListPath => switch (_kind) {
+        AiModelFormKind.chat => 'ai.chat.models',
+        AiModelFormKind.webSearch => 'ai.webSearch.models',
+        AiModelFormKind.embedding => null,
+      };
+
+  String _readBaseUrl(AppSettings s) => switch (_kind) {
+        AiModelFormKind.chat => s.chatBaseUrl,
+        AiModelFormKind.embedding => s.embedBaseUrl,
+        AiModelFormKind.webSearch => s.webSearchBaseUrl,
+      };
+
+  String _readModel(AppSettings s) => switch (_kind) {
+        AiModelFormKind.chat => s.chatModel,
+        AiModelFormKind.embedding => s.embedModel,
+        AiModelFormKind.webSearch => s.webSearchModel,
+      };
+
+  List<String> _readModels(AppSettings s) => switch (_kind) {
+        AiModelFormKind.chat => s.chatModels,
+        AiModelFormKind.webSearch => s.webSearchModels,
+        AiModelFormKind.embedding => const [],
+      };
 
   static String _credentialStorageLabel() {
     if (Platform.isWindows) return 'Windows 凭据管理器';
@@ -59,7 +111,7 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
   @override
   void didUpdateWidget(covariant AiModelForm oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.isEmbedding != widget.isEmbedding) {
+    if (oldWidget.effectiveKind != widget.effectiveKind) {
       _statusMsg = null;
       _statusError = false;
       _apiKeyCtrl.clear();
@@ -69,9 +121,9 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
 
   void _loadFromSettings() {
     final s = ref.read(settingsProvider);
-    _baseUrlCtrl.text = widget.isEmbedding ? s.embedBaseUrl : s.chatBaseUrl;
-    _modelCtrl.text = widget.isEmbedding ? s.embedModel : s.chatModel;
-    _fetchedModels = widget.isEmbedding ? const [] : _mergeModels([s.chatModels]);
+    _baseUrlCtrl.text = _readBaseUrl(s);
+    _modelCtrl.text = _readModel(s);
+    _fetchedModels = _modelsListPath == null ? const [] : _mergeModels([_readModels(s)]);
     final existingKey = ref.read(credentialStoreProvider).read(_credTarget);
     _maskedCurrent = maskSecret(existingKey);
   }
@@ -115,15 +167,16 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
         _baseUrlPath: baseUrl,
         _modelPath: model,
       };
-      if (!widget.isEmbedding) {
-        final existing = ref.read(settingsProvider).chatModels;
+      final listPath = _modelsListPath;
+      if (listPath != null) {
+        final existing = _readModels(ref.read(settingsProvider));
         final merged = _mergeModels([
           if (model.isNotEmpty) [model],
           _fetchedModels,
           existing,
         ]);
         _fetchedModels = merged;
-        updates['ai.chat.models'] = merged;
+        updates[listPath] = merged;
       }
       ctl.setMany(updates);
 
@@ -141,23 +194,26 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
       }
 
       final saved = ref.read(settingsProvider);
-      final savedBase = widget.isEmbedding ? saved.embedBaseUrl : saved.chatBaseUrl;
-      final savedModel = widget.isEmbedding ? saved.embedModel : saved.chatModel;
-      if (savedBase != baseUrl || savedModel != model) {
+      if (_readBaseUrl(saved) != baseUrl || _readModel(saved) != model) {
         throw StateError('配置持久化校验失败');
       }
 
-      if (widget.isEmbedding) {
+      if (_kind == AiModelFormKind.embedding) {
         ref.read(embedIndexerProvider.notifier).refreshStatuses();
       }
       setState(() {
         _statusMsg = '配置已保存';
         _statusError = false;
       });
-      ref.read(noticeProvider.notifier).show(widget.isEmbedding ? '嵌入模型配置已保存' : '对话模型配置已保存');
+      final savedNotice = switch (_kind) {
+        AiModelFormKind.chat => '对话模型配置已保存',
+        AiModelFormKind.embedding => '嵌入模型配置已保存',
+        AiModelFormKind.webSearch => '联网搜索模型配置已保存',
+      };
+      ref.read(noticeProvider.notifier).show(savedNotice);
       widget.onSaved?.call();
     } catch (e, st) {
-      Log.error('save AI config failed (embedding=${widget.isEmbedding})', e, st);
+      Log.error('save AI config failed (kind=$_kind)', e, st);
       if (mounted) {
         setState(() {
           _statusMsg = '保存配置失败：$e';
@@ -177,7 +233,7 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
         _statusMsg = '已清除保存的 API Key';
         _statusError = false;
       });
-      if (widget.isEmbedding) {
+      if (_kind == AiModelFormKind.embedding) {
         ref.read(embedIndexerProvider.notifier).refreshStatuses();
       }
     } catch (e, st) {
@@ -197,13 +253,14 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
     try {
       final list = await _client.listModels(baseUrl: _baseUrlCtrl.text, apiKey: _effectiveApiKey());
       if (!mounted) return;
-      if (!widget.isEmbedding && list.isNotEmpty) {
+      final listPath = _modelsListPath;
+      if (listPath != null && list.isNotEmpty) {
         final merged = _mergeModels([
           if (_modelCtrl.text.trim().isNotEmpty) [_modelCtrl.text.trim()],
           list,
-          ref.read(settingsProvider).chatModels,
+          _readModels(ref.read(settingsProvider)),
         ]);
-        ref.read(settingsProvider.notifier).set('ai.chat.models', merged);
+        ref.read(settingsProvider.notifier).set(listPath, merged);
       }
       setState(() {
         _fetchedModels = list;
@@ -238,7 +295,7 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
       _statusMsg = null;
     });
     try {
-      if (widget.isEmbedding) {
+      if (_kind == AiModelFormKind.embedding) {
         final r = await _client.testEmbedding(baseUrl: base, apiKey: key, model: model);
         if (!mounted) return;
         setState(() {
@@ -247,7 +304,10 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
           _statusError = false;
         });
       } else {
-        final ms = await _client.testChat(baseUrl: base, apiKey: key, model: model);
+        final extraBody = _kind == AiModelFormKind.webSearch && ref.read(settingsProvider).webSearchEnableParam
+            ? const <String, dynamic>{'enable_search': true}
+            : null;
+        final ms = await _client.testChat(baseUrl: base, apiKey: key, model: model, extraBody: extraBody);
         if (!mounted) return;
         setState(() {
           _testing = false;
@@ -269,24 +329,35 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
   Widget build(BuildContext context) {
     ref.listen(settingsProvider, (prev, next) {
       if (prev == null) return;
-      final prevBase = widget.isEmbedding ? prev.embedBaseUrl : prev.chatBaseUrl;
-      final nextBase = widget.isEmbedding ? next.embedBaseUrl : next.chatBaseUrl;
+      final prevBase = _readBaseUrl(prev);
+      final nextBase = _readBaseUrl(next);
       if (prevBase != nextBase && _baseUrlCtrl.text.trim() == prevBase) {
         _baseUrlCtrl.text = nextBase;
       }
-      final prevModel = widget.isEmbedding ? prev.embedModel : prev.chatModel;
-      final nextModel = widget.isEmbedding ? next.embedModel : next.chatModel;
+      final prevModel = _readModel(prev);
+      final nextModel = _readModel(next);
       if (prevModel != nextModel && _modelCtrl.text.trim() == prevModel) {
         _modelCtrl.text = nextModel;
       }
-      if (!widget.isEmbedding && prev.chatModels != next.chatModels && mounted) {
+      if (_modelsListPath != null && _readModels(prev) != _readModels(next) && mounted) {
         setState(() {
-          _fetchedModels = _mergeModels([_fetchedModels, next.chatModels]);
+          _fetchedModels = _mergeModels([_fetchedModels, _readModels(next)]);
         });
       }
     });
 
     final theme = FluentTheme.of(context);
+    final basePlaceholder = switch (_kind) {
+      AiModelFormKind.chat => 'https://api.openai.com/v1',
+      AiModelFormKind.embedding => 'https://api.siliconflow.cn/v1',
+      AiModelFormKind.webSearch => 'https://api.deepseek.com/v1',
+    };
+    final modelPlaceholder = switch (_kind) {
+      AiModelFormKind.chat => 'gpt-4o-mini / deepseek-chat / ...',
+      AiModelFormKind.embedding => 'BAAI/bge-m3',
+      AiModelFormKind.webSearch => 'deepseek-chat / deepseek-reasoner / ...',
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -296,7 +367,7 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
         TextBox(
           controller: _baseUrlCtrl,
           contextMenuBuilder: platformTextContextMenuBuilder,
-          placeholder: widget.isEmbedding ? 'https://api.siliconflow.cn/v1' : 'https://api.openai.com/v1',
+          placeholder: basePlaceholder,
         ),
         const SizedBox(height: 10),
         Row(
@@ -340,7 +411,7 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
               child: TextBox(
                 controller: _modelCtrl,
                 contextMenuBuilder: platformTextContextMenuBuilder,
-                placeholder: widget.isEmbedding ? 'BAAI/bge-m3' : 'gpt-4o-mini / deepseek-chat / ...',
+                placeholder: modelPlaceholder,
               ),
             ),
             const SizedBox(width: 8),

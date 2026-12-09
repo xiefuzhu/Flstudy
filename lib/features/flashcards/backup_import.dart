@@ -192,7 +192,7 @@ BackupImportPlan planBackupImport(LearningDatabase db, String jsonText) {
     if (!cardIds.contains(cardId)) errors.add('$w 引用了不存在的卡片：$cardId');
     if (!sessionIds.contains(sessionId)) errors.add('$w 引用了不存在的会话：$sessionId');
     if (!tokens.add(token!)) errors.add('$w actionToken 重复：$token');
-    if (rating != 'remembered' && rating != 'forgot') errors.add('$w rating 无效：$rating');
+    if (Rating.tryParse(rating) == null) errors.add('$w rating 无效：$rating');
     logsByCard.putIfAbsent(cardId!, () => []).add(l);
     items.add(_Item('review_log', id!, {
       'session_id': sessionId,

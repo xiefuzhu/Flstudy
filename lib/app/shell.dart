@@ -42,6 +42,7 @@ class AppShell extends ConsumerStatefulWidget {
 
 class _AppShellState extends ConsumerState<AppShell> {
   Timer? _noticeTimer;
+  final Set<LearningTab> _mountedTabs = <LearningTab>{LearningTab.today};
 
   @override
   void dispose() {
@@ -122,6 +123,10 @@ class _AppShellState extends ConsumerState<AppShell> {
       }
     });
 
+    if (!lnav.settingsOpen && !lnav.reviewActive) {
+      _mountedTabs.add(lnav.tab);
+    }
+
     final knowledgeCenter = switch (nav.view) {
       AppView.reader => ReaderView(compact: android && !androidWide),
       AppView.home || AppView.settings => HomeView(
@@ -131,26 +136,53 @@ class _AppShellState extends ConsumerState<AppShell> {
         ),
     };
 
-    final Widget center;
-    if (lnav.settingsOpen) {
-      center = SettingsPage(
-        platform: widget.platform,
-        onRerunOobe: () => ref.read(paletteProvider.notifier).openOobe(),
-      );
-    } else if (lnav.reviewActive) {
-      center = ReviewPage(
-        deckId: lnav.reviewDeckId,
-        includeDeckNew: lnav.reviewIncludeDeckNew,
-      );
-    } else {
-      center = switch (lnav.tab) {
+    Widget buildTabPage(LearningTab tab) {
+      if (!_mountedTabs.contains(tab)) return const SizedBox.shrink();
+      final isCurrent = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == tab;
+      final page = switch (tab) {
         LearningTab.today => TodayPage(wide: !android || androidWide),
         LearningTab.flashcards => const FlashcardsPage(),
         LearningTab.knowledge => knowledgeCenter,
         LearningTab.route => const RoutePage(),
         LearningTab.growth => GrowthPage(showSettingsAction: android && !androidWide),
       };
+      return RepaintBoundary(
+        child: TickerMode(
+          enabled: isCurrent,
+          child: page,
+        ),
+      );
     }
+
+    final hasOverlayPage = lnav.settingsOpen || lnav.reviewActive;
+    final Widget tabsStack = Offstage(
+      offstage: hasOverlayPage,
+      child: IndexedStack(
+        index: lnav.tab.index,
+        children: [for (final tab in LearningTab.values) buildTabPage(tab)],
+      ),
+    );
+
+    final Widget center = Stack(
+      fit: StackFit.expand,
+      children: [
+        tabsStack,
+        if (lnav.settingsOpen)
+          RepaintBoundary(
+            child: SettingsPage(
+              platform: widget.platform,
+              onRerunOobe: () => ref.read(paletteProvider.notifier).openOobe(),
+            ),
+          )
+        else if (lnav.reviewActive)
+          RepaintBoundary(
+            child: ReviewPage(
+              deckId: lnav.reviewDeckId,
+              includeDeckNew: lnav.reviewIncludeDeckNew,
+            ),
+          ),
+      ],
+    );
 
     final Widget body;
     if (android) {

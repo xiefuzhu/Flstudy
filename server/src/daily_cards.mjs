@@ -81,7 +81,7 @@ async function readCardContext(db, accountId) {
   const existingFronts = cards.map((c) => c.data?.front).filter(Boolean).slice(-300);
   const forgot = await db.query(
     `SELECT data->>'card_id' AS card_id FROM records
-     WHERE account_id=$1 AND entity='review_log' AND data->>'rating'='forgot' ORDER BY seq DESC LIMIT 50`,
+     WHERE account_id=$1 AND entity='review_log' AND data->>'rating' IN ('forgot', 'fuzzy') ORDER BY seq DESC LIMIT 50`,
     [accountId],
   );
   const weakPoints = [...new Set(forgot.rows.map((r) => fronts.get(r.card_id)).filter(Boolean))].slice(0, 10);

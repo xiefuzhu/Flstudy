@@ -369,10 +369,10 @@ void main() {
     await tester.tap(find.text('开始今日复习'));
     await tester.pumpAndSettle();
     expect(find.text('什么是学习日换日规则？'), findsOneWidget);
-    await tester.tap(find.text('显示答案'));
+    await tester.tap(find.text('翻转查看答案'));
     await tester.pumpAndSettle();
     expect(find.text('固定 UTC+8，每天上海时间 04:00 换日。'), findsOneWidget);
-    await tester.tap(find.text('记住'));
+    await tester.tap(find.text('熟悉'));
     await tester.pumpAndSettle();
     expect(container.read(reviewRepositoryProvider).state('c-test')?.totalReviews, 1);
 

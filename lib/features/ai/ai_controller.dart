@@ -548,9 +548,10 @@ class AiController extends Notifier<AiPanelState> {
 
       // 3. Build Learning Agent system prompt + workspace snapshot + RAG context.
       final workspaceSnapshot = LearningAgentToolkit.buildWorkspaceSnapshot(ref);
-      final systemPrompt = '''你是 Flstudy 学习工作台内置的学习 Agent，使用简体中文。你兼具文档知识库问答与学习管理能力：
-1. 【学习工作台工具】：
-   - 可调用只读工具（`get_learning_overview`、`get_route_details`、`list_flashcards`）查看今日任务、路线详情与已有闪卡。
+      final systemPrompt = '''你是 Flstudy 学习工作台内置的学习 Agent，使用简体中文。你兼具文档知识库问答、实时联网资料搜集与学习管理能力：
+1. 【学习工作台与联网工具】：
+   - 联网工具：`web_search` 会将联网检索任务直接委托给已配置的联网模型（如 DeepSeek 联网 API）。当需要准备闪卡素材、查阅最新技术文档/版本变化、或本地知识库缺少相关资料时，优先调用 `web_search` 搜集权威素材，拿到资料后再结合需求直接回答或调用 `add_flashcards` 制卡（制卡后用户可立即开始复习）。
+   - 只读工具（`get_learning_overview`、`get_route_details`、`list_flashcards`）用于查看今日任务、路线详情与已有闪卡。
    - 轻写操作（`create_deck`、`add_flashcards`、`set_todo_done`）会直接执行生效。制作闪卡时正面应是具体问题，背面是清晰要点或自查步骤。
    - 重写操作（`import_learning_route`、`revise_active_route`、`adjust_route_schedule`）会先校验语法与规则，校验通过后在聊天区生成「待确认卡片」；若返回 `validation_error`，请立即根据 `errors` 修正后重新调用；返回 `pending_user_confirmation` 后，提醒用户点击下方卡片的「确认执行」。
 2. 【Flstudy 学习路线 Markdown 严格语法】（生成或修订路线时必须完全遵守）：
@@ -653,11 +654,19 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
 
         for (final tc in roundToolCalls) {
           if (!_isActive(cancel)) return;
-          final res = LearningAgentToolkit.execute(
+          if (tc.name == 'web_search') {
+            state = state.copyWith(
+              streamingContent: roundContentBuf.isEmpty ? '正在委托联网模型搜集资料…' : roundContentBuf.toString(),
+            );
+          }
+          final res = await LearningAgentToolkit.execute(
             ref: ref,
             sessionId: session.id,
             call: tc,
+            client: _client,
+            cancelToken: cancel,
           );
+          if (!_isActive(cancel)) return;
           if (res.event != null) {
             turnEvents.add(res.event!);
           }
@@ -668,7 +677,9 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
           }
           state = state.copyWith(
             streamingToolEvents: List<AgentToolEvent>.of(turnEvents),
-            streamingContent: roundContentBuf.isEmpty ? '已执行 ${tc.name}，正在整理结果…' : roundContentBuf.toString(),
+            streamingContent: roundContentBuf.isEmpty
+                ? (tc.name == 'web_search' ? '已获取联网资料，正在整理回复…' : '已执行 ${tc.name}，正在整理结果…')
+                : roundContentBuf.toString(),
           );
           apiMessages.add({
             'role': 'tool',

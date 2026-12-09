@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
@@ -11,10 +13,14 @@ class ReviewSessionState {
     this.queue = const [],
     this.currentCard,
     this.currentState,
-    this.revealed = false,
+    this.previews = const {},
+    this.isFlipped = false,
+    this.hasRevealed = false,
     this.currentActionToken = '',
+    this.lastRating,
     this.completedCount = 0,
-    this.rememberedCount = 0,
+    this.familiarCount = 0,
+    this.fuzzyCount = 0,
     this.forgotCount = 0,
     this.finished = false,
   });
@@ -24,12 +30,25 @@ class ReviewSessionState {
   final List<String> queue;
   final Flashcard? currentCard;
   final CardReviewState? currentState;
-  final bool revealed;
+  final Map<Rating, SchedulerDecision> previews;
+
+  /// 当前卡片是否翻转到背面（可反复来回翻转）。
+  final bool isFlipped;
+
+  /// 当前卡片是否至少翻看过一次背面（翻回正面后仍保持三档评分可用）。
+  final bool hasRevealed;
   final String currentActionToken;
+
+  /// 上一次提交的评分，用于切卡过渡动画方向。
+  final Rating? lastRating;
   final int completedCount;
-  final int rememberedCount;
+  final int familiarCount;
+  final int fuzzyCount;
   final int forgotCount;
   final bool finished;
+
+  /// 兼容旧名：当前是否处于背面展示态。
+  bool get revealed => isFlipped;
 
   int get remainingCount => queue.length;
 
@@ -41,10 +60,15 @@ class ReviewSessionState {
     bool clearCurrentCard = false,
     CardReviewState? currentState,
     bool clearCurrentState = false,
-    bool? revealed,
+    Map<Rating, SchedulerDecision>? previews,
+    bool? isFlipped,
+    bool? hasRevealed,
     String? currentActionToken,
+    Rating? lastRating,
+    bool clearLastRating = false,
     int? completedCount,
-    int? rememberedCount,
+    int? familiarCount,
+    int? fuzzyCount,
     int? forgotCount,
     bool? finished,
   }) =>
@@ -54,10 +78,14 @@ class ReviewSessionState {
         queue: queue ?? this.queue,
         currentCard: clearCurrentCard ? null : (currentCard ?? this.currentCard),
         currentState: clearCurrentState ? null : (currentState ?? this.currentState),
-        revealed: revealed ?? this.revealed,
+        previews: previews ?? this.previews,
+        isFlipped: isFlipped ?? this.isFlipped,
+        hasRevealed: hasRevealed ?? this.hasRevealed,
         currentActionToken: currentActionToken ?? this.currentActionToken,
+        lastRating: clearLastRating ? null : (lastRating ?? this.lastRating),
         completedCount: completedCount ?? this.completedCount,
-        rememberedCount: rememberedCount ?? this.rememberedCount,
+        familiarCount: familiarCount ?? this.familiarCount,
+        fuzzyCount: fuzzyCount ?? this.fuzzyCount,
         forgotCount: forgotCount ?? this.forgotCount,
         finished: finished ?? this.finished,
       );
@@ -85,14 +113,27 @@ class ReviewController extends Notifier<ReviewSessionState> {
       queue: queue,
       currentCard: deckRepo.card(firstId),
       currentState: reviewRepo.state(firstId),
-      revealed: false,
+      previews: reviewRepo.previewRatings(firstId),
+      isFlipped: false,
+      hasRevealed: false,
       currentActionToken: newId('act'),
     );
   }
 
+  /// 在正反面之间自由翻转。首次翻到背面时解锁三档评分按钮。
+  void toggleFlip() {
+    if (state.currentCard == null || state.finished) return;
+    final nextFlipped = !state.isFlipped;
+    state = state.copyWith(
+      isFlipped: nextFlipped,
+      hasRevealed: state.hasRevealed || nextFlipped,
+    );
+  }
+
+  /// 翻到背面查看答案。
   void reveal() {
-    if (!state.revealed && state.currentCard != null) {
-      state = state.copyWith(revealed: true);
+    if (!state.isFlipped && state.currentCard != null && !state.finished) {
+      state = state.copyWith(isFlipped: true, hasRevealed: true);
     }
   }
 
@@ -113,13 +154,19 @@ class ReviewController extends Notifier<ReviewSessionState> {
 
     final nextQueue = List<String>.of(state.queue)..removeAt(0);
     if (outcome.decision!.reinsertInSession) {
-      // 学习中卡片按旧版逻辑插回队列稍后位置继续巩固
-      final insertPos = nextQueue.length <= 2 ? nextQueue.length : 2;
+      // 忘记更早重现（2张后），模糊/未毕业巩固稍晚重现（3-4张后）
+      final gap = switch (rating) {
+        Rating.forgot => 2,
+        Rating.fuzzy => 4,
+        Rating.familiar => 3,
+      };
+      final insertPos = math.min(nextQueue.length, gap);
       nextQueue.insert(insertPos, card.id);
     }
 
     final completed = state.completedCount + 1;
-    final remembered = state.rememberedCount + (rating == Rating.remembered ? 1 : 0);
+    final familiar = state.familiarCount + (rating == Rating.familiar ? 1 : 0);
+    final fuzzy = state.fuzzyCount + (rating == Rating.fuzzy ? 1 : 0);
     final forgot = state.forgotCount + (rating == Rating.forgot ? 1 : 0);
 
     if (nextQueue.isEmpty) {
@@ -128,9 +175,13 @@ class ReviewController extends Notifier<ReviewSessionState> {
         queue: const [],
         clearCurrentCard: true,
         clearCurrentState: true,
-        revealed: false,
+        previews: const {},
+        isFlipped: false,
+        hasRevealed: false,
+        lastRating: rating,
         completedCount: completed,
-        rememberedCount: remembered,
+        familiarCount: familiar,
+        fuzzyCount: fuzzy,
         forgotCount: forgot,
         finished: true,
       );
@@ -142,10 +193,14 @@ class ReviewController extends Notifier<ReviewSessionState> {
       queue: nextQueue,
       currentCard: deckRepo.card(nextId),
       currentState: reviewRepo.state(nextId),
-      revealed: false,
+      previews: reviewRepo.previewRatings(nextId),
+      isFlipped: false,
+      hasRevealed: false,
       currentActionToken: newId('act'),
+      lastRating: rating,
       completedCount: completed,
-      rememberedCount: remembered,
+      familiarCount: familiar,
+      fuzzyCount: fuzzy,
       forgotCount: forgot,
       finished: false,
     );

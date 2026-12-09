@@ -63,6 +63,13 @@ class AppSettings {
             'batchSize': 32,
             'autoIndex': false,
           },
+          'webSearch': {
+            'enabled': true,
+            'baseUrl': 'https://api.deepseek.com/v1',
+            'model': 'deepseek-chat',
+            'models': <String>[],
+            'enableSearchParam': false,
+          },
           'rag': {
             'topK': 8,
             'maxContextChars': 12000,
@@ -211,6 +218,11 @@ class AppSettings {
   String get embedModel => _s('ai.embedding.model');
   int get embedBatchSize => _i('ai.embedding.batchSize');
   bool get autoIndex => _b('ai.embedding.autoIndex');
+  bool get webSearchEnabled => _b('ai.webSearch.enabled');
+  String get webSearchBaseUrl => _s('ai.webSearch.baseUrl');
+  String get webSearchModel => _s('ai.webSearch.model');
+  List<String> get webSearchModels => (get('ai.webSearch.models') as List?)?.whereType<String>().toList() ?? const [];
+  bool get webSearchEnableParam => _b('ai.webSearch.enableSearchParam');
   int get ragTopK => _i('ai.rag.topK');
   int get ragMaxContextChars => _i('ai.rag.maxContextChars');
   bool get saveHistory => _b('ai.rag.saveHistory');

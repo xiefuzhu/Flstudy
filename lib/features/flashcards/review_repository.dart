@@ -13,6 +13,7 @@ class TodayCardStats {
     required this.extraTotal,
     required this.extraLearned,
     required this.oldDue,
+    this.manualNew = 0,
   });
 
   final int dayKey;
@@ -30,6 +31,9 @@ class TodayCardStats {
 
   /// 到期旧卡（含学习中卡片）。
   final int oldDue;
+
+  /// 尚未初次学习的手动/AI 自建新卡（可立即复习，不影响每日 10 张验收判定）。
+  final int manualNew;
 
   /// 「闪卡学习与抽背」类 Todo 是否自动完成：当天新卡学完且到期旧卡清零。
   /// 推迟当天不生成新卡，只要求旧卡清零；批次未到时不判定完成。
@@ -63,6 +67,10 @@ class ReviewRepository {
     return r == null ? null : CardReviewState.fromRow(r);
   }
 
+  /// 预览指定卡片在三种档位（忘记 / 模糊 / 熟悉）下的 FSRS 排程结果。
+  Map<Rating, SchedulerDecision> previewRatings(String cardId) =>
+      scheduler.previewRatings(cardId: cardId, currentState: state(cardId), now: _now());
+
   /// 今日统计，参照旧 `getTodayProgress()`，按上海学习日计算。
   TodayCardStats todayStats() {
     final t = _now();
@@ -84,6 +92,10 @@ class ReviewRepository {
     )) {
       if (!todayIds.contains(r['id'])) oldDue++;
     }
+    final manualNew = db.db.select(
+      "SELECT COUNT(*) AS n FROM card c LEFT JOIN review_state s ON s.id=c.id AND s.deleted=0 "
+      "WHERE c.deleted=0 AND s.id IS NULL AND c.source='manual'",
+    ).first['n'] as int;
     return TodayCardStats(
       dayKey: key,
       batchReady: batch != null,
@@ -92,13 +104,14 @@ class ReviewRepository {
       extraTotal: extra.length,
       extraLearned: learned(extra),
       oldDue: oldDue,
+      manualNew: manualNew,
     );
   }
 
   static String batchId(int dayKey) => 'batch-$dayKey';
 
-  /// 构建复习队列：学习中 → 到期复习 → 今日新卡 → 今日追加卡。
-  /// [deckId] 不为空时只取该卡组，并附带该卡组从未学过的卡片（自选学习）。
+  /// 构建复习队列：学习/重学中 → 到期旧卡 → 今日每日新卡 → 今日追加卡 → 待学习自建新卡。
+  /// [deckId] 不为空时只取该卡组；[includeDeckNew] 为 true 时附带该卡组所有从未学过的卡片（含旧库迁入）。
   List<String> buildQueue({String? deckId, bool includeDeckNew = false}) {
     final t = _now();
     final key = learningDayKey(t);
@@ -118,12 +131,13 @@ class ReviewRepository {
     final fresh = <String>[];
     final newWhere = includeDeckNew && deckId != null
         ? 'c.deck_id=?'
-        : "c.source IN ('daily','code_review') AND c.batch_day_key=?${deckId == null ? '' : ' AND c.deck_id=?'}";
+        : "((c.source IN ('daily','code_review') AND c.batch_day_key=?) OR c.source='manual')"
+            "${deckId == null ? '' : ' AND c.deck_id=?'}";
     final newArgs = includeDeckNew && deckId != null ? [deckId] : [key, ?deckId];
     for (final r in db.db.select(
       'SELECT c.id FROM card c LEFT JOIN review_state s ON s.id=c.id AND s.deleted=0 '
       "WHERE c.deleted=0 AND s.id IS NULL AND $newWhere "
-      "ORDER BY CASE c.source WHEN 'daily' THEN 0 ELSE 1 END, c.sort_order, c.created_at",
+      "ORDER BY CASE c.source WHEN 'daily' THEN 0 WHEN 'code_review' THEN 1 ELSE 2 END, c.sort_order, c.created_at",
       newArgs,
     )) {
       fresh.add(r['id'] as String);
@@ -180,6 +194,13 @@ class ReviewRepository {
         'is_practice': 0,
         'reviewed_at_ms': t.millisecondsSinceEpoch,
         'schedule_applied': 1,
+        'fsrs_state_before': decision.fsrsStateBefore.code,
+        'fsrs_stability_before': decision.prevStability,
+        'fsrs_difficulty_before': decision.prevDifficulty,
+        'fsrs_stability_after': decision.nextStability,
+        'fsrs_difficulty_after': decision.nextDifficulty,
+        'fsrs_elapsed_days': decision.elapsedDays,
+        'fsrs_scheduled_days': decision.scheduledDays,
       };
       db.upsertRecord('review_log', {'id': logId, ...log}, enqueue: false);
       db.enqueueOp(entity: 'review_log', recordId: logId, kind: 'review', payload: {...log, 'state': stateRow});
@@ -210,4 +231,5 @@ String phaseDbValue(ReviewPhase p) => switch (p) {
       ReviewPhase.newCard => 'new',
       ReviewPhase.learning => 'learning',
       ReviewPhase.review => 'review',
+      ReviewPhase.relearning => 'relearning',
     };

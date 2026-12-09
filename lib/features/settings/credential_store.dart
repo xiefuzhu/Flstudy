@@ -26,6 +26,7 @@ abstract class CredentialStore {
 
   static const chatTarget = 'flDoc/chat';
   static const embeddingTarget = 'flDoc/embedding';
+  static const webSearchTarget = 'flDoc/web_search';
 
   factory CredentialStore.platform() {
     if (Platform.isWindows) return WindowsCredentialStore();
@@ -758,7 +759,11 @@ class AndroidCredentialStore implements CredentialStore {
 
   @override
   Future<void> warmUp() async {
-    for (final target in const [CredentialStore.chatTarget, CredentialStore.embeddingTarget]) {
+    for (final target in const [
+      CredentialStore.chatTarget,
+      CredentialStore.embeddingTarget,
+      CredentialStore.webSearchTarget,
+    ]) {
       final v = _vault.read(target);
       if (v != null && v.isNotEmpty) _cache[target] = v;
     }

@@ -50,8 +50,7 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
     with SingleTickerProviderStateMixin {
   late final AnimationController _drawerCtrl;
   bool _draggingDrawer = false;
-
-  bool get _drawerOpen => _drawerCtrl.value > 0.001;
+  bool _drawerVisible = false;
 
   @override
   void initState() {
@@ -60,7 +59,14 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
       vsync: this,
       duration: const Duration(milliseconds: 220),
       reverseDuration: const Duration(milliseconds: 190),
-    );
+    )..addListener(_onDrawerTick);
+  }
+
+  void _onDrawerTick() {
+    final visible = _drawerCtrl.value > 0.001;
+    if (visible != _drawerVisible && mounted) {
+      setState(() => _drawerVisible = visible);
+    }
   }
 
   @override
@@ -73,7 +79,9 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
 
   @override
   void dispose() {
-    _drawerCtrl.dispose();
+    _drawerCtrl
+      ..removeListener(_onDrawerTick)
+      ..dispose();
     super.dispose();
   }
 
@@ -203,27 +211,21 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: overlayStyle,
-      child: AnimatedBuilder(
-        animation: _drawerCtrl,
-        builder: (context, child) {
-          return PopScope(
-            canPop: !_drawerOpen && !palette && !ai && !findOpen && isRootHome,
-            onPopInvokedWithResult: (didPop, _) {
-              if (didPop) return;
-              if (_drawerOpen) {
-                _closeDrawer();
-              } else if (palette) {
-                commands.close();
-              } else if (ai) {
-                chat.setVisible(false);
-              } else if (findOpen) {
-                ref.read(findProvider.notifier).close();
-              } else {
-                back();
-              }
-            },
-            child: child!,
-          );
+      child: PopScope(
+        canPop: !_drawerVisible && !palette && !ai && !findOpen && isRootHome,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) return;
+          if (_drawerVisible) {
+            _closeDrawer();
+          } else if (palette) {
+            commands.close();
+          } else if (ai) {
+            chat.setVisible(false);
+          } else if (findOpen) {
+            ref.read(findProvider.notifier).close();
+          } else {
+            back();
+          }
         },
         child: Padding(
           padding: EdgeInsets.only(
@@ -235,9 +237,10 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
               final showSidebar = wide && sidebar && (!ai || fitsThreePanes);
               final drawerWidth = (constraints.maxWidth * 0.76).clamp(236.0, 276.0);
 
-              final mainColumn = SafeArea(
-                child: Column(
-                  children: [
+              final mainColumn = RepaintBoundary(
+                child: SafeArea(
+                  child: Column(
+                    children: [
                   if (showTopBar)
                     Container(
                       constraints: const BoxConstraints(minHeight: 54),
@@ -420,7 +423,51 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
                   ),
                 ],
                 ),
+                ),
               );
+
+              final Widget? drawerPanel = (!wide && _drawerVisible)
+                  ? RepaintBoundary(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onHorizontalDragStart: _onDragStart,
+                        onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
+                        onHorizontalDragEnd: _onDragEnd,
+                        child: Container(
+                          key: const ValueKey('android-nav-drawer'),
+                          decoration: BoxDecoration(
+                            color: chrome,
+                            borderRadius: const BorderRadius.horizontal(
+                              right: Radius.circular(8),
+                            ),
+                            border: Border(right: border),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x47000000),
+                                blurRadius: 20,
+                                offset: Offset(4, 0),
+                              ),
+                            ],
+                          ),
+                          child: SafeArea(
+                            right: false,
+                            child: _AndroidNavPane(
+                              activeNavKey: activeNavKey,
+                              currentTab: lnav.tab,
+                              settingsOpen: lnav.settingsOpen,
+                              showOutline: false,
+                              showHeader: true,
+                              syncStatus: syncStatus,
+                              settingsBtnKey: const ValueKey('android-drawer-settings-btn'),
+                              onCloseHeader: _closeDrawer,
+                              onSelectTab: selectTab,
+                              onOpenSettings: openSettings,
+                            ),
+                          ),
+                        ),
+                      ),
+                    )
+                  : null;
 
               // 保持宽窄屏共享同一棵 GestureDetector -> Stack 父树结构，确保横竖屏/分屏切换时 ReaderView 等页面状态不重建
               return GestureDetector(
@@ -435,117 +482,70 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
                   children: [
                     mainColumn,
                     // 极克制的左侧边缘滑动把手提示（不占空间、不遮挡标题或正文）
-                    if (allowDrawerGesture)
-                      AnimatedBuilder(
-                        animation: _drawerCtrl,
-                        builder: (context, _) {
-                          if (_drawerCtrl.value > 0.05) {
-                            return const SizedBox.shrink();
-                          }
-                          final handleColor = theme.resources.textFillColorTertiary;
-                          return Positioned(
-                            left: 0,
-                            top: (constraints.maxHeight * 0.42).clamp(96.0, constraints.maxHeight - 80.0),
-                            child: Semantics(
-                              button: true,
-                              label: '打开导航菜单',
-                              child: GestureDetector(
-                                key: const ValueKey('android-drawer-edge-handle'),
-                                behavior: HitTestBehavior.opaque,
-                                onTap: _openDrawer,
-                                onHorizontalDragStart: _onDragStart,
-                                onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
-                                onHorizontalDragEnd: _onDragEnd,
-                                child: SizedBox(
-                                  width: 18,
-                                  height: 56,
-                                  child: Align(
-                                    alignment: Alignment.centerLeft,
-                                    child: Container(
-                                      margin: const EdgeInsets.only(left: 2),
-                                      width: 3.5,
-                                      height: 40,
-                                      decoration: BoxDecoration(
-                                        color: handleColor.withValues(alpha: 0.55),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                    ),
+                    if (allowDrawerGesture && !_drawerVisible)
+                      Positioned(
+                        left: 0,
+                        top: (constraints.maxHeight * 0.42).clamp(96.0, constraints.maxHeight - 80.0),
+                        child: Semantics(
+                          button: true,
+                          label: '打开导航菜单',
+                          child: GestureDetector(
+                            key: const ValueKey('android-drawer-edge-handle'),
+                            behavior: HitTestBehavior.opaque,
+                            onTap: _openDrawer,
+                            onHorizontalDragStart: _onDragStart,
+                            onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
+                            onHorizontalDragEnd: _onDragEnd,
+                            child: SizedBox(
+                              width: 18,
+                              height: 56,
+                              child: Align(
+                                alignment: Alignment.centerLeft,
+                                child: Container(
+                                  margin: const EdgeInsets.only(left: 2),
+                                  width: 3.5,
+                                  height: 40,
+                                  decoration: BoxDecoration(
+                                    color: theme.resources.textFillColorTertiary.withValues(alpha: 0.55),
+                                    borderRadius: BorderRadius.circular(4),
                                   ),
                                 ),
                               ),
                             ),
-                          );
-                        },
+                          ),
+                        ),
                       ),
-                    // 手机端滑出式电脑风格左侧导航抽屉
-                    if (!wide)
-                      AnimatedBuilder(
-                        animation: _drawerCtrl,
-                        builder: (context, _) {
-                          final v = _drawerCtrl.value;
-                          if (v <= 0.001) return const SizedBox.shrink();
-                          return Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              GestureDetector(
-                                key: const ValueKey('android-drawer-scrim'),
-                                behavior: HitTestBehavior.opaque,
-                                onTap: _closeDrawer,
-                                onHorizontalDragStart: _onDragStart,
-                                onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
-                                onHorizontalDragEnd: _onDragEnd,
-                                child: ColoredBox(
-                                  color: Colors.black.withValues(alpha: 0.42 * v),
-                                ),
-                              ),
-                              Positioned(
-                                top: 0,
-                                bottom: 0,
-                                left: -drawerWidth * (1.0 - v),
-                                width: drawerWidth,
-                                child: GestureDetector(
-                                  behavior: HitTestBehavior.translucent,
-                                  onHorizontalDragStart: _onDragStart,
-                                  onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
-                                  onHorizontalDragEnd: _onDragEnd,
-                                  child: Container(
-                                    key: const ValueKey('android-nav-drawer'),
-                                    decoration: BoxDecoration(
-                                      color: chrome,
-                                      borderRadius: const BorderRadius.horizontal(
-                                        right: Radius.circular(8),
-                                      ),
-                                      border: Border(right: border),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(alpha: 0.28 * v),
-                                          blurRadius: 20,
-                                          offset: const Offset(4, 0),
-                                        ),
-                                      ],
-                                    ),
-                                    child: SafeArea(
-                                      right: false,
-                                      child: _AndroidNavPane(
-                                        activeNavKey: activeNavKey,
-                                        currentTab: lnav.tab,
-                                        settingsOpen: lnav.settingsOpen,
-                                        showOutline: false,
-                                        showHeader: true,
-                                        syncStatus: syncStatus,
-                                        settingsBtnKey: const ValueKey('android-drawer-settings-btn'),
-                                        onCloseHeader: _closeDrawer,
-                                        onSelectTab: selectTab,
-                                        onOpenSettings: openSettings,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          );
-                        },
+                    // 手机端滑出式电脑风格左侧导航抽屉：纯 GPU FadeTransition + Transform.translate（0 重排、0 子树重建）
+                    if (drawerPanel != null) ...[
+                      Positioned.fill(
+                        child: GestureDetector(
+                          key: const ValueKey('android-drawer-scrim'),
+                          behavior: HitTestBehavior.opaque,
+                          onTap: _closeDrawer,
+                          onHorizontalDragStart: _onDragStart,
+                          onHorizontalDragUpdate: (d) => _onDragUpdate(d, drawerWidth),
+                          onHorizontalDragEnd: _onDragEnd,
+                          child: FadeTransition(
+                            opacity: _drawerCtrl,
+                            child: const ColoredBox(color: Color(0x6B000000)),
+                          ),
+                        ),
                       ),
+                      Positioned(
+                        top: 0,
+                        bottom: 0,
+                        left: 0,
+                        width: drawerWidth,
+                        child: AnimatedBuilder(
+                          animation: _drawerCtrl,
+                          builder: (context, child) => Transform.translate(
+                            offset: Offset(-drawerWidth * (1.0 - _drawerCtrl.value), 0),
+                            child: child,
+                          ),
+                          child: drawerPanel,
+                        ),
+                      ),
+                    ],
                   ],
                 ),
               );

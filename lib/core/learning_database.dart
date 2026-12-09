@@ -32,12 +32,16 @@ const kSyncEntities = <SyncEntity>[
   SyncEntity('review_state', [
     'streak', 'interval_days', 'due_at_ms', 'learning_remaining', 'learning_day_key', //
     'last_reviewed_at_ms', 'total_reviews', 'lapse_count',
+    'fsrs_state', 'fsrs_stability', 'fsrs_difficulty', 'fsrs_step', 'fsrs_reps', //
+    'fsrs_elapsed_days', 'fsrs_scheduled_days',
   ]),
   SyncEntity('review_session', ['scope_type', 'deck_id', 'logical_day_key', 'status', 'started_at_ms']),
   SyncEntity('review_log', [
     'session_id', 'card_id', 'action_token', 'rating', 'phase', 'prev_streak', 'new_streak', //
     'prev_learning_remaining', 'new_learning_remaining', 'scheduled_due_at_ms', 'is_practice',
     'reviewed_at_ms', 'schedule_applied',
+    'fsrs_state_before', 'fsrs_stability_before', 'fsrs_difficulty_before', //
+    'fsrs_stability_after', 'fsrs_difficulty_after', 'fsrs_elapsed_days', 'fsrs_scheduled_days',
   ]),
   SyncEntity('card_batch', ['day_key', 'card_ids_json', 'status', 'created_at', 'instance_id', 'route_version_id', 'route_revision', 'plan_state_version', 'task_id', 'instance_revision', 'carried_from']),
 ];
@@ -78,7 +82,7 @@ class LearningDatabase {
 
   final Database db;
 
-  static const int schemaVersion = 3;
+  static const int schemaVersion = 4;
 
   static const _instanceColumns = {
     'plan_state': ['instance_id', 'pauses_json', 'revision_from', 'revision_mapping'],
@@ -91,6 +95,28 @@ class LearningDatabase {
     'interview_record': ['instance_id', 'task_id'],
     'study_time': ['instance_id', 'task_id'],
     'card_batch': ['instance_id', 'route_version_id', 'route_revision', 'plan_state_version', 'task_id', 'instance_revision', 'carried_from'],
+  };
+
+  /// V4 升级为 FSRS 排程模型时新增的可空列；仅增量添加，不破坏历史记录与同步游标。
+  static const _fsrsColumns = {
+    'review_state': [
+      'fsrs_state',
+      'fsrs_stability',
+      'fsrs_difficulty',
+      'fsrs_step',
+      'fsrs_reps',
+      'fsrs_elapsed_days',
+      'fsrs_scheduled_days',
+    ],
+    'review_log': [
+      'fsrs_state_before',
+      'fsrs_stability_before',
+      'fsrs_difficulty_before',
+      'fsrs_stability_after',
+      'fsrs_difficulty_after',
+      'fsrs_elapsed_days',
+      'fsrs_scheduled_days',
+    ],
   };
 
   static LearningDatabase open(String path) => LearningDatabase._(sqlite3.open(path)).._migrate(wal: true);
@@ -152,11 +178,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
       // 只增加可空列；不改写旧主键、版本、游标、待同步操作或冲突数据。
       for (final entry in _instanceColumns.entries) {
         final entity = entry.key;
+        if (!_tableExists(entity)) continue;
         final existing = db.select('PRAGMA table_info($entity)').map((r) => r['name']).toSet();
         for (final column in entry.value) {
           if (!existing.contains(column)) db.execute('ALTER TABLE $entity ADD COLUMN $column');
         }
         db.execute('CREATE INDEX IF NOT EXISTS idx_${entity}_instance ON $entity(instance_id)');
+      }
+      for (final entry in _fsrsColumns.entries) {
+        final entity = entry.key;
+        if (!_tableExists(entity)) continue;
+        final existing = db.select('PRAGMA table_info($entity)').map((r) => r['name']).toSet();
+        for (final column in entry.value) {
+          if (!existing.contains(column)) db.execute('ALTER TABLE $entity ADD COLUMN $column');
+        }
       }
       db.execute(
         "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)",
@@ -257,11 +292,16 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
     final e = _entity(entity);
     final r = getRecord(entity, id, includeDeleted: true);
     if (r == null) return null;
+    bool isOptionalAdded(String col) =>
+        (_instanceColumns[entity]?.contains(col) ?? false) || (_fsrsColumns[entity]?.contains(col) ?? false);
     return {
       for (final c in e.columns)
-        if (r[c] != null || !(_instanceColumns[entity]?.contains(c) ?? false)) c: r[c],
+        if (r[c] != null || !isOptionalAdded(c)) c: r[c],
     };
   }
+
+  bool _tableExists(String name) =>
+      db.select("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", [name]).isNotEmpty;
 
   /// 应用服务端版本（拉取或回执），不登记待同步操作。
   void applyServerRecord(String entity, String id, int version, bool deleted, Map<String, Object?>? data) {
