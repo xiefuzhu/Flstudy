@@ -312,6 +312,7 @@ class DocumentOutline extends ConsumerWidget {
         caption('本地文档库'),
         for (final item in libraries)
           _row(
+            theme: theme,
             icon: touch ? FluentIcons.library : m.Icons.book_outlined,
             label: item.name,
             selected: nav.view == AppView.reader && lib?.key == item.key,
@@ -343,7 +344,8 @@ class DocumentOutline extends ConsumerWidget {
             )
           else
             _row(
-              icon: touch ? FluentIcons.document : m.Icons.description_outlined,
+              theme: theme,
+              icon: touch ? FluentIcons.text_document : m.Icons.description_outlined,
               label: node.title,
               indent: depth.clamp(0, 5) * 9.0,
               selected: node.page == location?.page,
@@ -370,6 +372,7 @@ class DocumentOutline extends ConsumerWidget {
   }
 
   Widget _row({
+    required FluentThemeData theme,
     required IconData icon,
     required String label,
     double indent = 0,
@@ -385,10 +388,15 @@ class DocumentOutline extends ConsumerWidget {
         onTap: onTap,
       );
     }
+    final accent = theme.accentColor.defaultBrushFor(theme.brightness);
     return ListTile.selectable(
       selected: selected,
       contentPadding: EdgeInsets.fromLTRB(10 + indent, 12, 8, 12),
-      leading: Icon(icon, size: 16),
+      leading: Icon(
+        icon,
+        size: 16,
+        color: selected ? accent : theme.resources.textFillColorSecondary,
+      ),
       title: Text(label, maxLines: 2, overflow: TextOverflow.ellipsis),
       onPressed: onTap,
     );
