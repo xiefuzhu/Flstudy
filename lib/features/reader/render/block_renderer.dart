@@ -9,6 +9,7 @@ import 'package:flutter_math_fork/flutter_math.dart';
 import 'package:flutter_svg/flutter_svg.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../app/platform_text_menu.dart';
 import '../../../app/theme.dart';
 import '../markdown/md_model.dart';
 import 'code_highlighter.dart';
@@ -293,6 +294,7 @@ class _Renderer {
 
   Widget _mathError(String tex, String message) => Tooltip(
         message: '公式解析失败：$message',
+        triggerMode: isMobileSelectionPlatform() ? TooltipTriggerMode.manual : null,
         child: Text(tex, style: s.code.copyWith(color: Colors.red)),
       );
 
@@ -322,7 +324,14 @@ class _Renderer {
         img = Image.file(File(abs), errorBuilder: (_, _, _) => placeholder());
       }
     }
-    Widget wrapped = Semantics(label: alt, child: Tooltip(message: alt, child: img));
+    Widget wrapped = Semantics(
+      label: alt,
+      child: Tooltip(
+        message: alt,
+        triggerMode: isMobileSelectionPlatform() ? TooltipTriggerMode.manual : null,
+        child: img,
+      ),
+    );
     if (href != null && href.isNotEmpty) {
       wrapped = MouseRegion(
         cursor: SystemMouseCursors.click,

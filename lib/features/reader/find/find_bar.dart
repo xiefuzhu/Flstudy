@@ -98,6 +98,8 @@ class _FindBarState extends ConsumerState<FindBar> {
               child: TextBox(
                 controller: _ctrl,
                 focusNode: _focus,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 autofocus: true,
                 textInputAction: TextInputAction.none,

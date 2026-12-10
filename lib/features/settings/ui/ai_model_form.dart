@@ -366,6 +366,8 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
         const SizedBox(height: 4),
         TextBox(
           controller: _baseUrlCtrl,
+          selectionControls: platformTextSelectionControls(),
+          magnifierConfiguration: platformTextMagnifierConfiguration(),
           contextMenuBuilder: platformTextContextMenuBuilder,
           placeholder: basePlaceholder,
         ),
@@ -393,6 +395,8 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
         TextBox(
           controller: _apiKeyCtrl,
           obscureText: !_revealApiKey,
+          selectionControls: platformTextSelectionControls(),
+          magnifierConfiguration: platformTextMagnifierConfiguration(),
           contextMenuBuilder: platformTextContextMenuBuilder,
           placeholder: _maskedCurrent == '未配置'
               ? '输入 API Key（存入${_credentialStorageLabel()}）'
@@ -410,6 +414,8 @@ class _AiModelFormState extends ConsumerState<AiModelForm> {
             Expanded(
               child: TextBox(
                 controller: _modelCtrl,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 placeholder: modelPlaceholder,
               ),

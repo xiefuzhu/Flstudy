@@ -65,8 +65,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
       final confirmed = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => ContentDialog(
           title: Text('预览 ${next.title}'),
-          content: SelectionArea(
-            contextMenuBuilder: platformSelectionContextMenuBuilder,
+          content: PlatformSelectionArea(
             child: SizedBox(width: 520, height: 400, child: ListView(children: [
             const Text('内容相同的任务会继承进度。勾选后，改动任务也可继承验收；原结果和原路线仍可查阅。'),
             const SizedBox(height: 6),
@@ -141,8 +140,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
       context: context,
       builder: (ctx) => ContentDialog(
         title: const Text('切换学习路线'),
-        content: SelectionArea(
-          contextMenuBuilder: platformSelectionContextMenuBuilder,
+        content: PlatformSelectionArea(
           child: SizedBox(
             width: 440,
             height: 340,
@@ -208,6 +206,8 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                 const SizedBox(height: 8),
                 TextBox(
                   controller: ctrl,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
                   contextMenuBuilder: platformTextContextMenuBuilder,
                   placeholder: '2026-12-01',
                 ),
@@ -279,8 +279,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
 
     return ColoredBox(
       color: pageBg,
-      child: SelectionArea(
-        contextMenuBuilder: platformSelectionContextMenuBuilder,
+      child: PlatformSelectionArea(
         child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [

@@ -64,8 +64,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       context: context,
       builder: (ctx) => ContentDialog(
         title: const Text('学习日历与进度概览'),
-        content: SelectionArea(
-          contextMenuBuilder: platformSelectionContextMenuBuilder,
+        content: PlatformSelectionArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -119,8 +118,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     if (!st.hasPlan || st.currentDay == null || st.progress == null || st.plan == null) {
       return ColoredBox(
         color: pageBg,
-        child: SelectionArea(
-          contextMenuBuilder: platformSelectionContextMenuBuilder,
+        child: PlatformSelectionArea(
           child: _EmptyPlanView(
           onChatGenerate: () {
             ref.read(aiControllerProvider.notifier).openWithDraft(
@@ -269,8 +267,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                 SizedBox(
                   key: const ValueKey('today-main-pane'),
                   width: leftWidth,
-                  child: SelectionArea(
-                    contextMenuBuilder: platformSelectionContextMenuBuilder,
+                  child: PlatformSelectionArea(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(24, 20, 12, 28),
                       child: Column(
@@ -301,8 +298,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                 ),
                 Expanded(
                   key: const ValueKey('today-side-pane'),
-                  child: SelectionArea(
-                    contextMenuBuilder: platformSelectionContextMenuBuilder,
+                  child: PlatformSelectionArea(
                     child: SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(12, 20, 24, 28),
                       child: Column(
@@ -320,8 +316,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
             );
           }
 
-          return SelectionArea(
-            contextMenuBuilder: platformSelectionContextMenuBuilder,
+          return PlatformSelectionArea(
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
               child: Center(

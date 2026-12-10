@@ -161,8 +161,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       _ => const SizedBox.shrink(),
     };
 
-    final content = SelectionArea(
-      contextMenuBuilder: platformSelectionContextMenuBuilder,
+    final content = PlatformSelectionArea(
       child: SingleChildScrollView(
         key: ValueKey('settings-scroll-$_section'),
         padding: _mobile ? const EdgeInsets.fromLTRB(16, 14, 16, 28) : const EdgeInsets.fromLTRB(28, 22, 28, 40),
@@ -488,6 +487,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           bottom: TextBox(
             controller: _rgPathCtrl,
             focusNode: _rgPathFocus,
+            selectionControls: platformTextSelectionControls(),
+            magnifierConfiguration: platformTextMagnifierConfiguration(),
             contextMenuBuilder: platformTextContextMenuBuilder,
             placeholder: _mac ? '留空使用内置 rg' : '留空使用内置 rg.exe',
             onSubmitted: (v) => ctl.set('search.rgPath', v.trim()),

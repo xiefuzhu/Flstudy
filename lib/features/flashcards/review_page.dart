@@ -124,8 +124,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                 ),
               ),
               Expanded(
-                child: SelectionArea(
-                  contextMenuBuilder: platformSelectionContextMenuBuilder,
+                child: PlatformSelectionArea(
                   child: st.finished || st.currentCard == null
                     ? Center(
                         child: ConstrainedBox(

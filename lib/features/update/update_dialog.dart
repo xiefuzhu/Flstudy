@@ -1,6 +1,7 @@
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/platform_text_menu.dart';
 import '../../core/app_info.dart';
 import 'update_controller.dart';
 import 'update_service.dart';
@@ -168,6 +169,9 @@ class _UpdateDialog extends ConsumerWidget {
               child: SingleChildScrollView(
                 child: SelectableText(
                   notesText,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
+                  contextMenuBuilder: platformTextContextMenuBuilder,
                   style: const TextStyle(fontSize: 12.5, height: 1.45),
                 ),
               ),

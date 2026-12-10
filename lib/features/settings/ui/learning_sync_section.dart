@@ -329,6 +329,8 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                 TextBox(
                   key: const ValueKey('sync-server-url-field'),
                   controller: _urlCtrl,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
                   contextMenuBuilder: platformTextContextMenuBuilder,
                   placeholder: 'https://learning.example.com',
                 ),
@@ -338,6 +340,8 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                 TextBox(
                   key: const ValueKey('sync-pair-code-field'),
                   controller: _codeCtrl,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
                   contextMenuBuilder: platformTextContextMenuBuilder,
                   placeholder: '输入 8 位配对码',
                 ),
@@ -346,6 +350,8 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                 const SizedBox(height: 4),
                 TextBox(
                   controller: _deviceCtrl,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
                   contextMenuBuilder: platformTextContextMenuBuilder,
                 ),
                 const SizedBox(height: 12),

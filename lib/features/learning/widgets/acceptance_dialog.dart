@@ -13,8 +13,7 @@ Future<String?> showAcceptanceDialog(BuildContext context, {required PlanDay day
       return StatefulBuilder(
         builder: (ctx, setState) => ContentDialog(
           title: Text('确认验收 · Day ${day.day}'),
-          content: SelectionArea(
-            contextMenuBuilder: platformSelectionContextMenuBuilder,
+          content: PlatformSelectionArea(
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -52,6 +51,8 @@ Future<String?> showAcceptanceDialog(BuildContext context, {required PlanDay day
                   const SizedBox(height: 6),
                   TextBox(
                     controller: controller,
+                    selectionControls: platformTextSelectionControls(),
+                    magnifierConfiguration: platformTextMagnifierConfiguration(),
                     contextMenuBuilder: platformTextContextMenuBuilder,
                     maxLines: 4,
                     minLines: 2,

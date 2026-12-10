@@ -79,6 +79,8 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
           const SizedBox(height: 8),
           TextBox(
             controller: _codeCtrl,
+            selectionControls: platformTextSelectionControls(),
+            magnifierConfiguration: platformTextMagnifierConfiguration(),
             contextMenuBuilder: platformTextContextMenuBuilder,
             minLines: 4,
             maxLines: 8,

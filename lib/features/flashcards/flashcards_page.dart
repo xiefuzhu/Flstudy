@@ -36,6 +36,8 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
           children: [
             TextBox(
               controller: nameCtrl,
+              selectionControls: platformTextSelectionControls(),
+              magnifierConfiguration: platformTextMagnifierConfiguration(),
               contextMenuBuilder: platformTextContextMenuBuilder,
               placeholder: '卡组名称（如：Java 集合）',
               autofocus: true,
@@ -43,6 +45,8 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
             const SizedBox(height: 8),
             TextBox(
               controller: descCtrl,
+              selectionControls: platformTextSelectionControls(),
+              magnifierConfiguration: platformTextMagnifierConfiguration(),
               contextMenuBuilder: platformTextContextMenuBuilder,
               placeholder: '说明（可选）',
             ),
@@ -85,6 +89,8 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
               const SizedBox(height: 4),
               TextBox(
                 controller: frontCtrl,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 minLines: 2,
                 maxLines: 4,
@@ -95,6 +101,8 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
               const SizedBox(height: 4),
               TextBox(
                 controller: backCtrl,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 minLines: 3,
                 maxLines: 6,
@@ -104,6 +112,8 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
               const SizedBox(height: 4),
               TextBox(
                 controller: tagsCtrl,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 placeholder: '如：集合, ArrayList',
               ),
@@ -222,8 +232,7 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
 
     return ColoredBox(
       color: pageBg,
-      child: SelectionArea(
-        contextMenuBuilder: platformSelectionContextMenuBuilder,
+      child: PlatformSelectionArea(
         child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
         children: [
@@ -314,6 +323,8 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
           ),
           const SizedBox(height: 12),
           TextBox(
+            selectionControls: platformTextSelectionControls(),
+            magnifierConfiguration: platformTextMagnifierConfiguration(),
             contextMenuBuilder: platformTextContextMenuBuilder,
             placeholder: '搜索卡片正反面或标签…',
             prefix: const Padding(

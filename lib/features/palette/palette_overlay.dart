@@ -405,6 +405,8 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
                         key: const ValueKey('palette-input-field'),
                         controller: _inputCtrl,
                         focusNode: _inputFocus,
+                        selectionControls: platformTextSelectionControls(),
+                        magnifierConfiguration: platformTextMagnifierConfiguration(),
                         contextMenuBuilder: platformTextContextMenuBuilder,
                         autofocus: true,
                         textInputAction: TextInputAction.none,
@@ -533,6 +535,8 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
                 key: const ValueKey('palette-input-field'),
                 controller: _inputCtrl,
                 focusNode: _inputFocus,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 textInputAction: mode is TextInputSubmode ? TextInputAction.done : TextInputAction.search,
                 placeholder: mode?.placeholder.isNotEmpty == true ? mode!.placeholder : '搜索命令',
@@ -1515,7 +1519,13 @@ class _AboutHelpState extends State<_AboutHelp> {
         const SizedBox(height: 4),
         if (Platform.isWindows) Text('WebView2：${_wv2 ?? '检测中…'}', style: const TextStyle(fontSize: 12.5)),
         const SizedBox(height: 4),
-        SelectableText('数据目录：${AppPaths.instance.supportDir}', style: const TextStyle(fontSize: 12)),
+        SelectableText(
+          '数据目录：${AppPaths.instance.supportDir}',
+          selectionControls: platformTextSelectionControls(),
+          magnifierConfiguration: platformTextMagnifierConfiguration(),
+          contextMenuBuilder: platformTextContextMenuBuilder,
+          style: const TextStyle(fontSize: 12),
+        ),
       ],
     );
   }

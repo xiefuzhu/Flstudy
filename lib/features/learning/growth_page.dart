@@ -37,6 +37,8 @@ class GrowthPage extends ConsumerWidget {
               const SizedBox(height: 4),
               TextBox(
                 controller: resultCtrl,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 placeholder: '如：通过 / 需复盘',
               ),
@@ -45,6 +47,8 @@ class GrowthPage extends ConsumerWidget {
               const SizedBox(height: 4),
               TextBox(
                 controller: scoreCtrl,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 placeholder: '0 - 100',
               ),
@@ -53,6 +57,8 @@ class GrowthPage extends ConsumerWidget {
               const SizedBox(height: 4),
               TextBox(
                 controller: noteCtrl,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 minLines: 2,
                 maxLines: 4,
@@ -115,8 +121,7 @@ class GrowthPage extends ConsumerWidget {
 
     return ColoredBox(
       color: pageBg,
-      child: SelectionArea(
-        contextMenuBuilder: platformSelectionContextMenuBuilder,
+      child: PlatformSelectionArea(
         child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
         children: [

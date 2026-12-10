@@ -119,6 +119,8 @@ class _ImportLibraryFormState extends ConsumerState<ImportLibraryForm> {
             label: '来源 URL *',
             child: TextBox(
               controller: _urlCtrl,
+              selectionControls: platformTextSelectionControls(),
+              magnifierConfiguration: platformTextMagnifierConfiguration(),
               contextMenuBuilder: platformTextContextMenuBuilder,
               placeholder: 'https://riverpod.dev/docs/introduction/getting_started',
               onChanged: _onUrlChanged,
@@ -128,6 +130,8 @@ class _ImportLibraryFormState extends ConsumerState<ImportLibraryForm> {
             label: '抓取范围（URL 前缀）',
             child: TextBox(
               controller: _scopeCtrl,
+              selectionControls: platformTextSelectionControls(),
+              magnifierConfiguration: platformTextMagnifierConfiguration(),
               contextMenuBuilder: platformTextContextMenuBuilder,
               placeholder: 'https://riverpod.dev/docs/',
               onChanged: (_) => setState(() => _scopeTouched = true),
@@ -143,6 +147,8 @@ class _ImportLibraryFormState extends ConsumerState<ImportLibraryForm> {
                       : Text('首次抓取', style: TextStyle(fontSize: 11, color: theme.resources.textFillColorSecondary)),
                   child: TextBox(
                     controller: _idCtrl,
+                    selectionControls: platformTextSelectionControls(),
+                    magnifierConfiguration: platformTextMagnifierConfiguration(),
                     contextMenuBuilder: platformTextContextMenuBuilder,
                     placeholder: 'riverpod',
                     onChanged: (_) => setState(() => _idTouched = true),
@@ -155,6 +161,8 @@ class _ImportLibraryFormState extends ConsumerState<ImportLibraryForm> {
                   label: '库名 *',
                   child: TextBox(
                     controller: _nameCtrl,
+                    selectionControls: platformTextSelectionControls(),
+                    magnifierConfiguration: platformTextMagnifierConfiguration(),
                     contextMenuBuilder: platformTextContextMenuBuilder,
                     placeholder: 'Riverpod',
                     onChanged: (_) => setState(() => _nameTouched = true),
@@ -170,6 +178,8 @@ class _ImportLibraryFormState extends ConsumerState<ImportLibraryForm> {
                   label: '版本 ID',
                   child: TextBox(
                     controller: _verIdCtrl,
+                    selectionControls: platformTextSelectionControls(),
+                    magnifierConfiguration: platformTextMagnifierConfiguration(),
                     contextMenuBuilder: platformTextContextMenuBuilder,
                     placeholder: 'latest',
                     onChanged: (v) {
@@ -185,6 +195,8 @@ class _ImportLibraryFormState extends ConsumerState<ImportLibraryForm> {
                   label: '版本显示名',
                   child: TextBox(
                     controller: _verLabelCtrl,
+                    selectionControls: platformTextSelectionControls(),
+                    magnifierConfiguration: platformTextMagnifierConfiguration(),
                     contextMenuBuilder: platformTextContextMenuBuilder,
                     placeholder: 'latest',
                     onChanged: (_) => _verLabelTouched = true,
@@ -198,6 +210,8 @@ class _ImportLibraryFormState extends ConsumerState<ImportLibraryForm> {
                   label: '最大页数',
                   child: TextBox(
                     controller: _maxPagesCtrl,
+                    selectionControls: platformTextSelectionControls(),
+                    magnifierConfiguration: platformTextMagnifierConfiguration(),
                     contextMenuBuilder: platformTextContextMenuBuilder,
                   ),
                 ),
@@ -281,6 +295,9 @@ class _ImportLibraryFormState extends ConsumerState<ImportLibraryForm> {
               child: SingleChildScrollView(
                 child: SelectableText(
                   _preview!,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
+                  contextMenuBuilder: platformTextContextMenuBuilder,
                   style: const TextStyle(fontSize: 11.5, fontFamily: 'Consolas', height: 1.45),
                 ),
               ),

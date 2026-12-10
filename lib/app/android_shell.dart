@@ -52,6 +52,7 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
   late final AnimationController _drawerCtrl;
   bool _draggingDrawer = false;
   bool _drawerVisible = false;
+  bool _hasActiveTextSelection = activeTextSelectionNotifier.value;
 
   @override
   void initState() {
@@ -61,6 +62,14 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
       duration: const Duration(milliseconds: 220),
       reverseDuration: const Duration(milliseconds: 190),
     )..addListener(_onDrawerTick);
+    activeTextSelectionNotifier.addListener(_onSelectionActiveChanged);
+  }
+
+  void _onSelectionActiveChanged() {
+    final active = activeTextSelectionNotifier.value;
+    if (active != _hasActiveTextSelection && mounted) {
+      setState(() => _hasActiveTextSelection = active);
+    }
   }
 
   void _onDrawerTick() {
@@ -80,6 +89,7 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
 
   @override
   void dispose() {
+    activeTextSelectionNotifier.removeListener(_onSelectionActiveChanged);
     _drawerCtrl
       ..removeListener(_onDrawerTick)
       ..dispose();
@@ -145,7 +155,8 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
 
     // 手机端：仅在知识库、设置或全屏文档问答时显示顶部栏；今日/闪卡/路线/成长全屏无冗余栏
     final showTopBar = wide || inKnowledge || lnav.settingsOpen || fullScreenChat;
-    final allowDrawerGesture = !wide && !fullScreenChat && !palette && !findOpen && !lnav.reviewActive;
+    final allowDrawerGesture =
+        !wide && !fullScreenChat && !palette && !findOpen && !lnav.reviewActive && !_hasActiveTextSelection;
     final activeNavKey = lnav.settingsOpen ? 'settings' : 'tab:${lnav.tab.name}';
 
     if (!wide) {
@@ -471,26 +482,27 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
                     )
                   : null;
 
-              // 保持宽窄屏共享同一棵 GestureDetector -> Stack 父树结构，确保横竖屏/分屏切换时 ReaderView 等页面状态不重建
+              // 保持宽窄屏共享同一棵 GestureDetector -> Stack 父树结构，确保横竖屏/分屏切换时 ReaderView 等页面状态不重建；
+              // 抽屉未展开时不在外层挂全屏水平拖拽手势，避免在 Android 真机 8dp 阈值下截断页内文本选区与水滴把手拖拽。
               return GestureDetector(
                 behavior: HitTestBehavior.translucent,
-                onHorizontalDragStart: allowDrawerGesture ? _onDragStart : null,
-                onHorizontalDragUpdate: allowDrawerGesture
+                onHorizontalDragStart: (allowDrawerGesture && _drawerVisible) ? _onDragStart : null,
+                onHorizontalDragUpdate: (allowDrawerGesture && _drawerVisible)
                     ? (d) => _onDragUpdate(d, drawerWidth)
                     : null,
-                onHorizontalDragEnd: allowDrawerGesture ? _onDragEnd : null,
+                onHorizontalDragEnd: (allowDrawerGesture && _drawerVisible) ? _onDragEnd : null,
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
                     mainColumn,
-                    // 左侧边缘全高透明滑动热区（优先级高于页内 SelectionArea，不影响点击/滚动/长按选字；
+                    // 左侧边缘全高透明滑动热区（仅在无激活文本选区时启用；
                     // 拖拽过程中不能因 _drawerVisible 变 true 而卸载，否则会中断本次拖拽手势）
                     if (allowDrawerGesture)
                       Positioned(
                         left: 0,
                         top: 0,
                         bottom: 0,
-                        width: 56 + MediaQuery.paddingOf(context).left,
+                        width: 40 + MediaQuery.paddingOf(context).left,
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
                           excludeFromSemantics: true,
@@ -906,8 +918,7 @@ class _AndroidLibrary extends ConsumerWidget {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 980),
-        child: SelectionArea(
-          contextMenuBuilder: platformSelectionContextMenuBuilder,
+        child: PlatformSelectionArea(
           child: ListView(
           padding: EdgeInsets.fromLTRB(inset, wide ? 24 : 16, inset, 24),
           children: [

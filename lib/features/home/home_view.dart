@@ -67,8 +67,7 @@ class HomeView extends ConsumerWidget {
     }
 
     if (libState.libraries.isEmpty) {
-      return SelectionArea(
-        contextMenuBuilder: platformSelectionContextMenuBuilder,
+      return PlatformSelectionArea(
         child: _EmptyHome(
           onAddRoot: () => _addRoot(context, ref),
           onImportPackage: transfer.importPackage,
@@ -78,8 +77,7 @@ class HomeView extends ConsumerWidget {
     }
 
     if (mac) {
-      return SelectionArea(
-        contextMenuBuilder: platformSelectionContextMenuBuilder,
+      return PlatformSelectionArea(
         child: ListView(
         padding: const EdgeInsets.fromLTRB(32, 32, 32, 36),
         children: [
@@ -140,8 +138,7 @@ class HomeView extends ConsumerWidget {
       );
     }
 
-    return SelectionArea(
-      contextMenuBuilder: platformSelectionContextMenuBuilder,
+    return PlatformSelectionArea(
       child: SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(28, 24, 28, 36),
       child: Column(
