@@ -137,28 +137,49 @@ class _ShareComposerState extends State<_ShareComposer> {
     _op = null;
   }
 
+  void _toggleFile(String lib, String file, bool select) {
+    setState(() {
+      if (select) {
+        _selected.add((lib, file));
+      } else {
+        _selected.remove((lib, file));
+      }
+      _changed();
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final route = _preview?['route'] as Map?;
     final references = (route?['references'] as List? ?? const []).cast<Map>();
     final ready = _preview != null && _confirmedBody != null;
+    final screen = MediaQuery.sizeOf(context);
+    final maxDialogWidth = (screen.width - 32).clamp(280.0, 560.0);
+    final maxDialogHeight = (screen.height - 48).clamp(320.0, 720.0);
     return ContentDialog(
+      constraints: BoxConstraints(
+        maxWidth: maxDialogWidth,
+        maxHeight: maxDialogHeight,
+      ),
       title: Text(widget.routeVersion == null ? '分享文档' : '分享路线'),
-      content: SizedBox(
-        width: 480,
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('接收账号 ID'),
-              const SizedBox(height: 4),
-              TextBox(
-                controller: _recipient,
-                contextMenuBuilder: platformTextContextMenuBuilder,
-                enabled: !_busy,
-                onChanged: (_) => setState(_changed),
-              ),
+      content: PlatformSelectionArea(
+        child: SizedBox(
+          width: double.infinity,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text('接收账号 ID'),
+                const SizedBox(height: 4),
+                TextBox(
+                  controller: _recipient,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
+                  contextMenuBuilder: platformTextContextMenuBuilder,
+                  enabled: !_busy,
+                  onChanged: (_) => setState(_changed),
+                ),
               const SizedBox(height: 12),
               if (widget.routeVersion != null && references.isEmpty)
                 const Text('先预览路线，查看可随路线发送的引用。'),
@@ -179,20 +200,35 @@ class _ShareComposerState extends State<_ShareComposer> {
                       '${entry['reference']}',
                     )
                   else
-                    Text('${entry['reference']} · 未随路线共享'),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 3),
+                      child: Text(
+                        '${entry['reference']} · 未随路线共享',
+                        softWrap: true,
+                      ),
+                    ),
               if (ready) ...[
                 const SizedBox(height: 10),
-                if (route != null) Text('路线 · ${route['title']}'),
+                if (route != null) Text('路线 · ${route['title']}', softWrap: true),
                 for (final lib in (_preview!['libraries'] as List).cast<Map>())
                   for (final file in (lib['files'] as List).cast<Map>())
                     Text(
                       '${file['kind'] == 'attachment' ? '附件' : '正文'} · ${lib['name']} / ${file['path']}',
+                      softWrap: true,
                     ),
                 Text('合计 ${_preview!['total_bytes']} 字节'),
               ],
-              if (_error != null)
-                Text(_error!, style: TextStyle(color: Colors.red)),
-            ],
+                if (_error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      _error!,
+                      style: TextStyle(color: Colors.red),
+                      softWrap: true,
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -218,23 +254,39 @@ class _ShareComposerState extends State<_ShareComposer> {
     );
   }
 
-  Widget _fileChoice(String lib, String file, String label) => Padding(
-    padding: const EdgeInsets.symmetric(vertical: 3),
-    child: Checkbox(
-      checked: _selected.contains((lib, file)),
-      onChanged: _busy
-          ? null
-          : (on) => setState(() {
-              if (on == true) {
-                _selected.add((lib, file));
-              } else {
-                _selected.remove((lib, file));
-              }
-              _changed();
-            }),
-      content: Text(label),
-    ),
-  );
+  Widget _fileChoice(String lib, String file, String label) {
+    final checked = _selected.contains((lib, file));
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Padding(
+            padding: const EdgeInsets.only(top: 1),
+            child: Checkbox(
+              checked: checked,
+              onChanged: _busy
+                  ? null
+                  : (on) => _toggleFile(lib, file, on == true),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: MouseRegion(
+              cursor: _busy
+                  ? SystemMouseCursors.basic
+                  : SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _busy ? null : () => _toggleFile(lib, file, !checked),
+                child: Text(label, softWrap: true),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
 }
 
 Future<void> showShareInbox(BuildContext context, WidgetRef ref) async {
@@ -262,57 +314,70 @@ Future<void> showShareInbox(BuildContext context, WidgetRef ref) async {
         .toList();
     final id = await showDialog<String>(
       context: context,
-      builder: (ctx) => ContentDialog(
-        title: const Text('分享邀请'),
-        content: SizedBox(
-          width: 460,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              if (invites.isEmpty) const Text('暂无待接收的分享'),
-              if (invites.isNotEmpty)
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final invite in invites)
-                        Padding(
-                          padding: const EdgeInsets.only(bottom: 10),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Text('来自 ${invite['sender_id']}'),
-                              if (invite['route'] case final Map route)
-                                Text('路线 · ${route['title']}'),
-                              for (final lib
-                                  in (invite['libraries'] as List).cast<Map>())
-                                Text(
-                                  '${lib['name']} · ${(lib['files'] as List).length} 个文件',
-                                ),
-                              Text('${invite['total_bytes']} 字节'),
-                              Button(
-                                onPressed: () =>
-                                    Navigator.of(ctx)
-                                        .pop(invite['invite_id'] as String),
-                                child: const Text('接受副本'),
+      builder: (ctx) {
+        final screen = MediaQuery.sizeOf(ctx);
+        final maxDialogWidth = (screen.width - 32).clamp(280.0, 520.0);
+        final maxDialogHeight = (screen.height - 48).clamp(320.0, 680.0);
+        return ContentDialog(
+          constraints: BoxConstraints(
+            maxWidth: maxDialogWidth,
+            maxHeight: maxDialogHeight,
+          ),
+          title: const Text('分享邀请'),
+          content: PlatformSelectionArea(
+            child: SizedBox(
+              width: double.infinity,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (invites.isEmpty) const Text('暂无待接收的分享'),
+                  if (invites.isNotEmpty)
+                    Flexible(
+                      child: ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final invite in invites)
+                            Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text('来自 ${invite['sender_id']}', softWrap: true),
+                                  if (invite['route'] case final Map route)
+                                    Text('路线 · ${route['title']}', softWrap: true),
+                                  for (final lib
+                                      in (invite['libraries'] as List).cast<Map>())
+                                    Text(
+                                      '${lib['name']} · ${(lib['files'] as List).length} 个文件',
+                                      softWrap: true,
+                                    ),
+                                  Text('${invite['total_bytes']} 字节'),
+                                  const SizedBox(height: 4),
+                                  Button(
+                                    onPressed: () =>
+                                        Navigator.of(ctx)
+                                            .pop(invite['invite_id'] as String),
+                                    child: const Text('接受副本'),
+                                  ),
+                                ],
                               ),
-                            ],
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-            ],
+                            ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
+            ),
           ),
-        ),
-        actions: [
-          Button(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('关闭'),
-          ),
-        ],
-      ),
+          actions: [
+            Button(
+              onPressed: () => Navigator.of(ctx).pop(),
+              child: const Text('关闭'),
+            ),
+          ],
+        );
+      },
     );
     if (id == null || !context.mounted || !session.isActive) return;
     await request('POST', '/v1/shares/accept', body: {'invite_id': id});
