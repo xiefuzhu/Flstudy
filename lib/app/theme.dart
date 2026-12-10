@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:fluent_ui/fluent_ui.dart';
 
 import '../features/settings/settings_model.dart';
+import 'tablet_system_font.dart';
 
 Color parseHexColor(String hex, {Color fallback = const Color(0xFF0078D4)}) {
   var h = hex.trim().replaceFirst('#', '');
@@ -50,17 +51,79 @@ String _codeFont(String name) {
   return name.isEmpty ? 'Consolas' : name;
 }
 
-FluentThemeData buildTheme(AppSettings s, Brightness brightness, {Color? defaultAccent}) {
+const _desktopPresetBodyFonts = <String>{
+  '',
+  'Microsoft YaHei UI',
+  'Segoe UI',
+  'Microsoft YaHei',
+  'Sarasa UI SC',
+  'PingFang SC',
+  'SimSun',
+};
+
+({String? family, List<String>? fallback}) _resolveTabletBodyFont(
+  String name,
+  TabletSystemFont tabletFont,
+) {
+  final trimmed = name.trim();
+  final fallback =
+      tabletFont.fallbackFamilies.isEmpty ? null : tabletFont.fallbackFamilies;
+  if (_desktopPresetBodyFonts.contains(trimmed)) {
+    return (family: tabletFont.primaryFamily, fallback: fallback);
+  }
+  return (family: trimmed, fallback: fallback);
+}
+
+FluentThemeData buildTheme(
+  AppSettings s,
+  Brightness brightness, {
+  Color? defaultAccent,
+  TabletSystemFont? tabletSystemFont,
+}) {
   final accent = (defaultAccent != null && s.accentColor.toUpperCase() == '#0078D4'
           ? defaultAccent
           : parseHexColor(s.accentColor))
       .toAccentColor();
   final dark = brightness == Brightness.dark;
   final bg = dark ? const Color(0xFF202020) : const Color(0xFFF3F3F3);
+
+  String? fontFamily;
+  Typography? typography;
+  if (tabletSystemFont != null) {
+    final resolved = _resolveTabletBodyFont(s.bodyFont, tabletSystemFont);
+    fontFamily = resolved.family;
+    if (resolved.fallback != null) {
+      final resources =
+          dark ? const ResourceDictionary.dark() : const ResourceDictionary.light();
+      final base = Typography.fromBrightness(
+        brightness: brightness,
+        color: resources.textFillColorPrimary,
+      );
+      TextStyle? withFont(TextStyle? style) => style?.copyWith(
+            fontFamily: resolved.family,
+            fontFamilyFallback: resolved.fallback,
+          );
+      typography = Typography.raw(
+        display: withFont(base.display),
+        titleLarge: withFont(base.titleLarge),
+        title: withFont(base.title),
+        subtitle: withFont(base.subtitle),
+        bodyLarge: withFont(base.bodyLarge),
+        bodyStrong: withFont(base.bodyStrong),
+        body: withFont(base.body),
+        caption: withFont(base.caption),
+      );
+    }
+  } else {
+    fontFamily = _bodyFont(s.bodyFont);
+  }
+
   return FluentThemeData(
     brightness: brightness,
     accentColor: accent,
-    fontFamily: _bodyFont(s.bodyFont),
+    selectionColor: accent.normal.withValues(alpha: dark ? 0.36 : 0.28),
+    fontFamily: fontFamily,
+    typography: typography,
     visualDensity: VisualDensity.standard,
     scaffoldBackgroundColor: bg,
     micaBackgroundColor: bg,
@@ -80,6 +143,7 @@ class ReaderStyle {
     required this.bodyFont,
     required this.codeFont,
     required this.maxWidth,
+    this.tabletSystemFont,
   });
 
   final FluentThemeData theme;
@@ -89,6 +153,9 @@ class ReaderStyle {
 
   /// null = unlimited.
   final double? maxWidth;
+
+  /// 仅 Android 平板传入，其余端为 `null` 以保持原显示逻辑完全不变。
+  final TabletSystemFont? tabletSystemFont;
 
   bool get dark => theme.brightness == Brightness.dark;
   Color get text => dark ? const Color(0xFFE6E6E6) : const Color(0xFF1B1B1B);
@@ -102,15 +169,27 @@ class ReaderStyle {
   Color get findHit => dark ? const Color(0x66C8A600) : const Color(0x88FFE14D);
   Color get findCurrent => dark ? const Color(0xCCE07000) : const Color(0xFFFF9632);
 
-  TextStyle get body => TextStyle(
+  TextStyle get body {
+    if (tabletSystemFont != null) {
+      final resolved = _resolveTabletBodyFont(bodyFont, tabletSystemFont!);
+      return TextStyle(
         fontSize: fontSize,
         height: 1.7,
         color: text,
-        fontFamily: _bodyFont(bodyFont),
-        fontFamilyFallback: Platform.isMacOS
-            ? const ['PingFang SC']
-            : const ['Microsoft YaHei UI', 'Segoe UI', 'Microsoft YaHei'],
+        fontFamily: resolved.family,
+        fontFamilyFallback: resolved.fallback,
       );
+    }
+    return TextStyle(
+      fontSize: fontSize,
+      height: 1.7,
+      color: text,
+      fontFamily: _bodyFont(bodyFont),
+      fontFamilyFallback: Platform.isMacOS
+          ? const ['PingFang SC']
+          : const ['Microsoft YaHei UI', 'Segoe UI', 'Microsoft YaHei'],
+    );
+  }
 
   TextStyle get code => TextStyle(
         fontSize: fontSize * 0.88,

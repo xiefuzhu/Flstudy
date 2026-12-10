@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show AppExitResponse;
 
@@ -13,6 +14,7 @@ import '../features/window/window_service.dart';
 import 'providers.dart';
 import 'shell.dart';
 import 'shortcuts.dart';
+import 'tablet_system_font.dart';
 import 'theme.dart';
 
 /// Root Flutter application widget.
@@ -32,6 +34,10 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
   String? _cachedThemeKey;
   FluentThemeData? _cachedLightTheme;
   FluentThemeData? _cachedDarkTheme;
+  TabletSystemFont _tabletSystemFont = const TabletSystemFont();
+  String? _cachedTabletThemeKey;
+  FluentThemeData? _cachedTabletLightTheme;
+  FluentThemeData? _cachedTabletDarkTheme;
 
   @override
   void initState() {
@@ -54,6 +60,18 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _bindWindow();
+    });
+    if (Platform.isAndroid) {
+      unawaited(_refreshTabletSystemFont());
+    }
+  }
+
+  Future<void> _refreshTabletSystemFont() async {
+    final loaded = await TabletSystemFontLoader.loadIfNeeded();
+    if (!mounted || loaded == _tabletSystemFont) return;
+    setState(() {
+      _tabletSystemFont = loaded;
+      _cachedTabletThemeKey = null;
     });
   }
 
@@ -92,6 +110,7 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
       ref.read(syncControllerProvider).onAppResume();
     } catch (_) {}
     if (!Platform.isAndroid) return;
+    unawaited(_refreshTabletSystemFont());
     final now = DateTime.now();
     if (_lastAndroidResumeReload != null &&
         now.difference(_lastAndroidResumeReload!) < const Duration(seconds: 5)) {
@@ -178,9 +197,42 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
       builder: (context, child) {
         final mq = MediaQuery.of(context);
         final combinedScale = mq.textScaler.scale(1.0) * appScale;
+        Widget content = child ?? const SizedBox.shrink();
+        if (platform == TargetPlatform.android && isAndroidTabletSize(mq.size)) {
+          final tabletKey = '$themeKey|${_tabletSystemFont.cacheKey}';
+          if (_cachedTabletThemeKey != tabletKey ||
+              _cachedTabletLightTheme == null ||
+              _cachedTabletDarkTheme == null) {
+            final current = ref.read(settingsProvider);
+            _cachedTabletThemeKey = tabletKey;
+            _cachedTabletLightTheme = buildTheme(
+              current,
+              Brightness.light,
+              tabletSystemFont: _tabletSystemFont,
+            );
+            _cachedTabletDarkTheme = buildTheme(
+              current,
+              Brightness.dark,
+              tabletSystemFont: _tabletSystemFont,
+            );
+          }
+          final isDark = FluentTheme.of(context).brightness == Brightness.dark;
+          final tabletTheme =
+              isDark ? _cachedTabletDarkTheme! : _cachedTabletLightTheme!;
+          content = TabletSystemFontScope(
+            font: _tabletSystemFont,
+            child: FluentTheme(
+              data: tabletTheme,
+              child: DefaultTextStyle(
+                style: tabletTheme.typography.body!,
+                child: content,
+              ),
+            ),
+          );
+        }
         return MediaQuery(
           data: mq.copyWith(textScaler: TextScaler.linear(combinedScale)),
-          child: child ?? const SizedBox.shrink(),
+          child: content,
         );
       },
       home: AppShell(platform: platform),

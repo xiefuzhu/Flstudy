@@ -7,6 +7,7 @@ import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 
 import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
+import '../../../app/tablet_system_font.dart';
 import '../../../app/theme.dart';
 import '../../../core/external_link.dart';
 import '../../library/library_controller.dart';
@@ -197,8 +198,7 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: SelectionArea(
-            contextMenuBuilder: platformSelectionContextMenuBuilder,
+          child: PlatformSelectionArea(
             child: InfoBar(
               title: const Text('无法打开页面'),
               content: Text(nav.error!),
@@ -252,6 +252,7 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
       bodyFont: settings.bodyFont,
       codeFont: settings.codeFont,
       maxWidth: maxW,
+      tabletSystemFont: TabletSystemFontScope.maybeOf(context),
     );
 
     final renderCtx = RenderContext(
@@ -278,8 +279,7 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
 
     return Stack(
       children: [
-        SelectionArea(
-          contextMenuBuilder: platformSelectionContextMenuBuilder,
+        PlatformSelectionArea(
           onSelectionChanged: (SelectedContent? content) {
             ref.read(readerSelectionProvider.notifier).set(content?.plainText ?? '');
           },

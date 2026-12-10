@@ -9,6 +9,7 @@ import '../../../app/linkified_text.dart';
 import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../../app/resizable_divider.dart';
+import '../../../app/tablet_system_font.dart';
 import '../../../app/theme.dart';
 import '../../library/models.dart';
 import '../../reader/markdown/md_model.dart';
@@ -185,6 +186,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       bodyFont: settings.bodyFont,
       codeFont: settings.codeFont,
       maxWidth: null,
+      tabletSystemFont: TabletSystemFontScope.maybeOf(context),
     );
 
     final sessionActions = [
@@ -268,8 +270,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           ),
 
           Expanded(
-            child: SelectionArea(
-              contextMenuBuilder: platformSelectionContextMenuBuilder,
+            child: PlatformSelectionArea(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -462,6 +463,8 @@ class _AiPanelState extends ConsumerState<AiPanel> {
               child: TextBox(
                 controller: _inputCtrl,
                 focusNode: _inputFocus,
+                selectionControls: platformTextSelectionControls(),
+                magnifierConfiguration: platformTextMagnifierConfiguration(),
                 contextMenuBuilder: platformTextContextMenuBuilder,
                 placeholder: '提问、制闪卡或调整学习路线… (Enter 发送，Shift+Enter 换行)',
                 maxLines: 6,
@@ -823,6 +826,7 @@ class _MessageBubble extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 2),
             child: Tooltip(
               message: '${cit.libName} / ${cit.title} / ${cit.breadcrumb}\n${cit.snippet}',
+              triggerMode: isMobileSelectionPlatform() ? TooltipTriggerMode.manual : null,
               child: GestureDetector(
                 onTap: () => onCitationTap(cit),
                 child: MouseRegion(
@@ -954,6 +958,7 @@ class _MessageBubble extends StatelessWidget {
                 for (final c in message.citations)
                   Tooltip(
                     message: c.snippet,
+                    triggerMode: isMobileSelectionPlatform() ? TooltipTriggerMode.manual : null,
                     child: GestureDetector(
                       onTap: () => onCitationTap(c),
                       child: MouseRegion(
