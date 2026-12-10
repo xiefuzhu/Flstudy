@@ -2,8 +2,58 @@ import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart';
 import 'package:material_ui/material_ui.dart' as m;
+
+/// 仅接受向右滑动（或当 [allowLeft] 为真时接受双向滑动）的水平拖拽识别器：
+/// - 放在 `SelectionArea` 内部时优先级高于 `SelectableRegion` 空吞触控拖动的 `TapAndHorizontalDragGestureRecognizer`，
+///   同时低于其内部的 `Slider` / 横向滚动表格 / 纵向列表，从而支持手机端屏幕任意位置右滑唤出抽屉且不干扰页内手势。
+class AndroidDrawerDragRecognizer extends HorizontalDragGestureRecognizer {
+  AndroidDrawerDragRecognizer({
+    super.debugOwner,
+    this.allowLeft = false,
+  });
+
+  bool allowLeft;
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final slop = computeHitSlop(pointerDeviceKind, gestureSettings);
+    if (allowLeft) {
+      return globalDistanceMoved.abs() > slop;
+    }
+    return globalDistanceMoved > slop;
+  }
+}
+
+/// 由 `AndroidShell` 向下提供的手机端全屏右滑抽屉作用域。
+/// 宽屏平板与桌面端不会启用（[enabled] 为 `false` 或作用域为 `null`）。
+class AndroidDrawerDragScope extends InheritedWidget {
+  const AndroidDrawerDragScope({
+    super.key,
+    required this.enabled,
+    required this.onDragStart,
+    required this.onDragUpdate,
+    required this.onDragEnd,
+    required super.child,
+  });
+
+  final bool enabled;
+  final GestureDragStartCallback onDragStart;
+  final GestureDragUpdateCallback onDragUpdate;
+  final GestureDragEndCallback onDragEnd;
+
+  static AndroidDrawerDragScope? maybeOf(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<AndroidDrawerDragScope>();
+
+  @override
+  bool updateShouldNotify(AndroidDrawerDragScope oldWidget) =>
+      enabled != oldWidget.enabled;
+}
 
 /// 当前应用内是否存在非空文本选区（用于移动端在划选期间暂停边缘抽屉手势，避免抢占水滴把手拖拽）。
 final ValueNotifier<bool> activeTextSelectionNotifier = ValueNotifier<bool>(false);
@@ -56,12 +106,38 @@ class _PlatformSelectionAreaState extends State<PlatformSelectionArea> {
 
   @override
   Widget build(BuildContext context) {
+    final drawerDrag = AndroidDrawerDragScope.maybeOf(context);
+    Widget content = widget.child;
+    if (drawerDrag != null) {
+      // 始终保持 RawGestureDetector 节点位置稳定，仅切换 gestures 映射，
+      // 避免文本选区激活/取消或横竖屏切换时卸载重建子树导致选区或滚动状态丢失。
+      content = RawGestureDetector(
+        behavior: HitTestBehavior.translucent,
+        gestures: drawerDrag.enabled
+            ? <Type, GestureRecognizerFactory>{
+                AndroidDrawerDragRecognizer:
+                    GestureRecognizerFactoryWithHandlers<
+                        AndroidDrawerDragRecognizer>(
+                  () => AndroidDrawerDragRecognizer(debugOwner: this),
+                  (AndroidDrawerDragRecognizer instance) {
+                    instance
+                      ..allowLeft = false
+                      ..onStart = drawerDrag.onDragStart
+                      ..onUpdate = drawerDrag.onDragUpdate
+                      ..onEnd = drawerDrag.onDragEnd;
+                  },
+                ),
+              }
+            : const <Type, GestureRecognizerFactory>{},
+        child: content,
+      );
+    }
     return SelectionArea(
       focusNode: widget.focusNode,
       selectionControls: platformTextSelectionControls(),
       contextMenuBuilder: platformSelectionContextMenuBuilder,
       onSelectionChanged: _handleSelectionChanged,
-      child: widget.child,
+      child: content,
     );
   }
 }

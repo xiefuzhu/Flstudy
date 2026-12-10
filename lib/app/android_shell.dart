@@ -52,6 +52,7 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
   late final AnimationController _drawerCtrl;
   bool _draggingDrawer = false;
   bool _drawerVisible = false;
+  double _currentDrawerWidth = 260.0;
   bool _hasActiveTextSelection = activeTextSelectionNotifier.value;
 
   @override
@@ -114,6 +115,9 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
     if (_drawerCtrl.value == 0 && dx <= 0) return;
     _drawerCtrl.value = (_drawerCtrl.value + dx / drawerWidth).clamp(0.0, 1.0);
   }
+
+  void _onScopedDragUpdate(DragUpdateDetails details) =>
+      _onDragUpdate(details, _currentDrawerWidth);
 
   void _onDragEnd(DragEndDetails details) {
     if (!_draggingDrawer) return;
@@ -248,6 +252,7 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
               final fitsThreePanes = constraints.maxWidth >= _threePaneWidth;
               final showSidebar = wide && sidebar && (!ai || fitsThreePanes);
               final drawerWidth = (constraints.maxWidth * 0.76).clamp(236.0, 276.0);
+              _currentDrawerWidth = drawerWidth;
 
               final mainColumn = RepaintBoundary(
                 child: SafeArea(
@@ -482,37 +487,38 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
                     )
                   : null;
 
-              // 保持宽窄屏共享同一棵 GestureDetector -> Stack 父树结构，确保横竖屏/分屏切换时 ReaderView 等页面状态不重建；
-              // 抽屉未展开时不在外层挂全屏水平拖拽手势，避免在 Android 真机 8dp 阈值下截断页内文本选区与水滴把手拖拽。
-              return GestureDetector(
+              // 保持宽窄屏共享同一棵 RawGestureDetector -> Stack -> AndroidDrawerDragScope 父树结构，
+              // 确保横竖屏/分屏切换或选区激活时 ReaderView 等页面状态不重建；
+              // 抽屉未展开时仅接受右滑（配合 PlatformSelectionArea 内的同类识别器实现屏幕任意位置右滑唤出），
+              // 文本选中期间 allowDrawerGesture 自动关闭，避免干扰 48x48 不透明水滴把手拖拽。
+              return RawGestureDetector(
                 behavior: HitTestBehavior.translucent,
-                onHorizontalDragStart: (allowDrawerGesture && _drawerVisible) ? _onDragStart : null,
-                onHorizontalDragUpdate: (allowDrawerGesture && _drawerVisible)
-                    ? (d) => _onDragUpdate(d, drawerWidth)
-                    : null,
-                onHorizontalDragEnd: (allowDrawerGesture && _drawerVisible) ? _onDragEnd : null,
+                gestures: allowDrawerGesture
+                    ? <Type, GestureRecognizerFactory>{
+                        AndroidDrawerDragRecognizer:
+                            GestureRecognizerFactoryWithHandlers<
+                                AndroidDrawerDragRecognizer>(
+                          () => AndroidDrawerDragRecognizer(debugOwner: this),
+                          (AndroidDrawerDragRecognizer instance) {
+                            instance
+                              ..allowLeft = _drawerVisible
+                              ..onStart = _onDragStart
+                              ..onUpdate = _onScopedDragUpdate
+                              ..onEnd = _onDragEnd;
+                          },
+                        ),
+                      }
+                    : const <Type, GestureRecognizerFactory>{},
                 child: Stack(
                   fit: StackFit.expand,
                   children: [
-                    mainColumn,
-                    // 左侧边缘全高透明滑动热区（仅在无激活文本选区时启用；
-                    // 拖拽过程中不能因 _drawerVisible 变 true 而卸载，否则会中断本次拖拽手势）
-                    if (allowDrawerGesture)
-                      Positioned(
-                        left: 0,
-                        top: 0,
-                        bottom: 0,
-                        width: 40 + MediaQuery.paddingOf(context).left,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.translucent,
-                          excludeFromSemantics: true,
-                          onHorizontalDragStart: _onDragStart,
-                          onHorizontalDragUpdate: (d) =>
-                              _onDragUpdate(d, drawerWidth),
-                          onHorizontalDragEnd: _onDragEnd,
-                          child: const SizedBox.expand(),
-                        ),
-                      ),
+                    AndroidDrawerDragScope(
+                      enabled: allowDrawerGesture,
+                      onDragStart: _onDragStart,
+                      onDragUpdate: _onScopedDragUpdate,
+                      onDragEnd: _onDragEnd,
+                      child: mainColumn,
+                    ),
                     // 极克制的左侧边缘滑动把手提示（不占空间、不遮挡标题或正文）
                     if (allowDrawerGesture && !_drawerVisible)
                       Positioned(
