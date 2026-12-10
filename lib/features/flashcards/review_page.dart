@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../sync/sync_controller.dart';
 import 'models.dart';
@@ -122,7 +123,9 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                 ),
               ),
               Expanded(
-                child: st.finished || st.currentCard == null
+                child: SelectionArea(
+                  contextMenuBuilder: platformSelectionContextMenuBuilder,
+                  child: st.finished || st.currentCard == null
                     ? Center(
                         child: ConstrainedBox(
                           constraints: const BoxConstraints(maxWidth: 440),
@@ -286,6 +289,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                           ),
                         ),
                       ),
+                ),
               ),
             ],
           ),

@@ -114,7 +114,9 @@ class GrowthPage extends ConsumerWidget {
 
     return ColoredBox(
       color: pageBg,
-      child: ListView(
+      child: SelectionArea(
+        contextMenuBuilder: platformSelectionContextMenuBuilder,
+        child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
         children: [
           // 页头：手机端设置入口固定在「成长」页右上角
@@ -389,6 +391,7 @@ class GrowthPage extends ConsumerWidget {
             trailing: '显示最近 ${recentLogs.take(10).length} 条',
           ),
         ],
+        ),
       ),
     );
   }

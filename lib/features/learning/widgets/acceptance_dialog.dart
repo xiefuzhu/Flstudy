@@ -13,54 +13,57 @@ Future<String?> showAcceptanceDialog(BuildContext context, {required PlanDay day
       return StatefulBuilder(
         builder: (ctx, setState) => ContentDialog(
           title: Text('确认验收 · Day ${day.day}'),
-          content: SingleChildScrollView(
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Text(
-                  day.title,
-                  style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: FluentTheme.of(ctx).resources.cardBackgroundFillColorSecondary,
-                    borderRadius: BorderRadius.circular(8),
+          content: SelectionArea(
+            contextMenuBuilder: platformSelectionContextMenuBuilder,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    day.title,
+                    style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
                   ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        '验收条件',
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: FluentTheme.of(ctx).resources.textFillColorSecondary,
+                  const SizedBox(height: 8),
+                  Container(
+                    padding: const EdgeInsets.all(10),
+                    decoration: BoxDecoration(
+                      color: FluentTheme.of(ctx).resources.cardBackgroundFillColorSecondary,
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '验收条件',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: FluentTheme.of(ctx).resources.textFillColorSecondary,
+                          ),
                         ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(day.acceptance, style: const TextStyle(fontSize: 13)),
-                    ],
+                        const SizedBox(height: 4),
+                        Text(day.acceptance, style: const TextStyle(fontSize: 13)),
+                      ],
+                    ),
                   ),
-                ),
-                const SizedBox(height: 12),
-                const Text('验收结果摘要', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
-                const SizedBox(height: 6),
-                TextBox(
-                  controller: controller,
-                  contextMenuBuilder: platformTextContextMenuBuilder,
-                  maxLines: 4,
-                  minLines: 2,
-                  placeholder: '简述运行结果、测试通过情况或自查结论…',
-                  autofocus: true,
-                ),
-                if (err != null) ...[
+                  const SizedBox(height: 12),
+                  const Text('验收结果摘要', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w500)),
                   const SizedBox(height: 6),
-                  Text(err!, style: TextStyle(fontSize: 12, color: Colors.red)),
+                  TextBox(
+                    controller: controller,
+                    contextMenuBuilder: platformTextContextMenuBuilder,
+                    maxLines: 4,
+                    minLines: 2,
+                    placeholder: '简述运行结果、测试通过情况或自查结论…',
+                    autofocus: true,
+                  ),
+                  if (err != null) ...[
+                    const SizedBox(height: 6),
+                    Text(err!, style: TextStyle(fontSize: 12, color: Colors.red)),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
           actions: [

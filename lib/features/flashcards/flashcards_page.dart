@@ -221,7 +221,9 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
 
     return ColoredBox(
       color: pageBg,
-      child: ListView(
+      child: SelectionArea(
+        contextMenuBuilder: platformSelectionContextMenuBuilder,
+        child: ListView(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 28),
         children: [
           // 顶部汇总卡片：区分今日新卡、追加卡与旧卡到期
@@ -396,6 +398,7 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                 ),
               ),
         ],
+        ),
       ),
     );
   }

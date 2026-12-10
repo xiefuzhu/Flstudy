@@ -33,12 +33,56 @@ Widget platformTextContextMenuBuilder(
   );
 }
 
+/// 根据当前运行平台构建 [SelectionArea] / [SelectableRegion] 文本选择上下文菜单：
+/// - Windows / Linux：使用 Fluent UI 原生右键菜单（与 TextBox 视觉统一）；
+/// - macOS：使用平台原生桌面右键菜单；
+/// - Android / iOS：使用平台原生横向浮动工具条并同步当前亮暗主题。
+Widget platformSelectionContextMenuBuilder(
+  BuildContext context,
+  SelectableRegionState selectableRegionState,
+) {
+  final items = selectableRegionState.contextMenuButtonItems;
+  if (items.isEmpty) return const SizedBox.shrink();
+
+  if (_isMobilePlatform()) {
+    final targetPlatform = _mobileTargetPlatform();
+    final brightness = FluentTheme.maybeOf(context)?.brightness ?? Brightness.light;
+    final themeData = (brightness == Brightness.dark
+            ? m.ThemeData.dark(useMaterial3: true)
+            : m.ThemeData.light(useMaterial3: true))
+        .copyWith(platform: targetPlatform);
+    return m.Theme(
+      data: themeData,
+      child: m.AdaptiveTextSelectionToolbar.buttonItems(
+        anchors: selectableRegionState.contextMenuAnchors,
+        buttonItems: items,
+      ),
+    );
+  }
+
+  if (_isMacPlatform()) {
+    return m.AdaptiveTextSelectionToolbar.selectableRegion(
+      selectableRegionState: selectableRegionState,
+    );
+  }
+
+  return WindowsTextSelectionToolbar(
+    anchors: selectableRegionState.contextMenuAnchors,
+    buttonItems: items,
+  );
+}
+
 bool _isMobilePlatform() {
   if (defaultTargetPlatform == TargetPlatform.android ||
       defaultTargetPlatform == TargetPlatform.iOS) {
     return true;
   }
   return !kIsWeb && (Platform.isAndroid || Platform.isIOS);
+}
+
+bool _isMacPlatform() {
+  if (defaultTargetPlatform == TargetPlatform.macOS) return true;
+  return !kIsWeb && Platform.isMacOS;
 }
 
 TargetPlatform _mobileTargetPlatform() {

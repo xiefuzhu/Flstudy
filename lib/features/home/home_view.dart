@@ -6,6 +6,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../ai/index/embed_indexer.dart';
 import '../library/library_controller.dart';
@@ -66,15 +67,20 @@ class HomeView extends ConsumerWidget {
     }
 
     if (libState.libraries.isEmpty) {
-      return _EmptyHome(
-        onAddRoot: () => _addRoot(context, ref),
-        onImportPackage: transfer.importPackage,
-        onImport: onImportLibrary,
+      return SelectionArea(
+        contextMenuBuilder: platformSelectionContextMenuBuilder,
+        child: _EmptyHome(
+          onAddRoot: () => _addRoot(context, ref),
+          onImportPackage: transfer.importPackage,
+          onImport: onImportLibrary,
+        ),
       );
     }
 
     if (mac) {
-      return ListView(
+      return SelectionArea(
+        contextMenuBuilder: platformSelectionContextMenuBuilder,
+        child: ListView(
         padding: const EdgeInsets.fromLTRB(32, 32, 32, 36),
         children: [
           Text('文档库', style: theme.typography.titleLarge),
@@ -130,10 +136,13 @@ class HomeView extends ConsumerWidget {
               ),
             ),
         ],
+        ),
       );
     }
 
-    return SingleChildScrollView(
+    return SelectionArea(
+      contextMenuBuilder: platformSelectionContextMenuBuilder,
+      child: SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(28, 24, 28, 36),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -178,6 +187,7 @@ class HomeView extends ConsumerWidget {
             ],
           ),
         ],
+      ),
       ),
     );
   }

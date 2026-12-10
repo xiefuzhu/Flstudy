@@ -14,6 +14,7 @@ import '../features/sync/sync_controller.dart';
 import 'fluent_nav_indicator.dart';
 import 'learning_navigation.dart';
 import 'platform_shells.dart';
+import 'platform_text_menu.dart';
 import 'providers.dart';
 
 const androidWideLayoutWidth = 720.0;
@@ -481,6 +482,24 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
                   fit: StackFit.expand,
                   children: [
                     mainColumn,
+                    // 左侧边缘全高透明滑动热区（优先级高于页内 SelectionArea，不影响点击/滚动/长按选字；
+                    // 拖拽过程中不能因 _drawerVisible 变 true 而卸载，否则会中断本次拖拽手势）
+                    if (allowDrawerGesture)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 28 + MediaQuery.paddingOf(context).left,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          excludeFromSemantics: true,
+                          onHorizontalDragStart: _onDragStart,
+                          onHorizontalDragUpdate: (d) =>
+                              _onDragUpdate(d, drawerWidth),
+                          onHorizontalDragEnd: _onDragEnd,
+                          child: const SizedBox.expand(),
+                        ),
+                      ),
                     // 极克制的左侧边缘滑动把手提示（不占空间、不遮挡标题或正文）
                     if (allowDrawerGesture && !_drawerVisible)
                       Positioned(
@@ -886,7 +905,9 @@ class _AndroidLibrary extends ConsumerWidget {
     return Center(
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 980),
-        child: ListView(
+        child: SelectionArea(
+          contextMenuBuilder: platformSelectionContextMenuBuilder,
+          child: ListView(
           padding: EdgeInsets.fromLTRB(inset, wide ? 24 : 16, inset, 24),
           children: [
             Text('文档库', style: theme.typography.title),
@@ -1000,6 +1021,7 @@ class _AndroidLibrary extends ConsumerWidget {
                 },
               ),
           ],
+          ),
         ),
       ),
     );

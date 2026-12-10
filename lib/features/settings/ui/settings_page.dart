@@ -161,14 +161,17 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       _ => const SizedBox.shrink(),
     };
 
-    final content = SingleChildScrollView(
-      key: ValueKey('settings-scroll-$_section'),
-      padding: _mobile ? const EdgeInsets.fromLTRB(16, 14, 16, 28) : const EdgeInsets.fromLTRB(28, 22, 28, 40),
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 740),
-          child: sectionBody,
+    final content = SelectionArea(
+      contextMenuBuilder: platformSelectionContextMenuBuilder,
+      child: SingleChildScrollView(
+        key: ValueKey('settings-scroll-$_section'),
+        padding: _mobile ? const EdgeInsets.fromLTRB(16, 14, 16, 28) : const EdgeInsets.fromLTRB(28, 22, 28, 40),
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 740),
+            child: sectionBody,
+          ),
         ),
       ),
     );

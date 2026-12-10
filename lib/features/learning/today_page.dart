@@ -6,6 +6,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../../app/resizable_divider.dart';
 import '../../core/learning_day.dart';
@@ -63,19 +64,22 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       context: context,
       builder: (ctx) => ContentDialog(
         title: const Text('学习日历与进度概览'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            _kv('今日上海学习日', formatDayKey(p.todayKey)),
-            _kv('路线开始日', formatDayKey(p.startDayKey)),
-            _kv('预计结束日', formatDayKey(p.endDayKey)),
-            _kv('计划进度', 'Day ${p.plannedDay} / ${plan.totalDays}'),
-            _kv('实际任务', p.actualDay == null ? '今日已验收' : 'Day ${p.actualDay}'),
-            _kv('落后天数', '${p.behindDays} 天'),
-            _kv('推迟状态', '累计 ${p.postponesUsed} 天 · 当前连续 ${p.consecutivePostpones}/$kMaxPostponeDays 天（余 ${p.postponesRemaining} 天）'),
-            _kv('今日已记录用时', '${st.totalStudyMinutesToday} 分钟（预算 $kDailyBudgetMinutes 分钟，超出仅统计）'),
-          ],
+        content: SelectionArea(
+          contextMenuBuilder: platformSelectionContextMenuBuilder,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              _kv('今日上海学习日', formatDayKey(p.todayKey)),
+              _kv('路线开始日', formatDayKey(p.startDayKey)),
+              _kv('预计结束日', formatDayKey(p.endDayKey)),
+              _kv('计划进度', 'Day ${p.plannedDay} / ${plan.totalDays}'),
+              _kv('实际任务', p.actualDay == null ? '今日已验收' : 'Day ${p.actualDay}'),
+              _kv('落后天数', '${p.behindDays} 天'),
+              _kv('推迟状态', '累计 ${p.postponesUsed} 天 · 当前连续 ${p.consecutivePostpones}/$kMaxPostponeDays 天（余 ${p.postponesRemaining} 天）'),
+              _kv('今日已记录用时', '${st.totalStudyMinutesToday} 分钟（预算 $kDailyBudgetMinutes 分钟，超出仅统计）'),
+            ],
+          ),
         ),
         actions: [
           Button(
@@ -115,7 +119,9 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     if (!st.hasPlan || st.currentDay == null || st.progress == null || st.plan == null) {
       return ColoredBox(
         color: pageBg,
-        child: _EmptyPlanView(
+        child: SelectionArea(
+          contextMenuBuilder: platformSelectionContextMenuBuilder,
+          child: _EmptyPlanView(
           onChatGenerate: () {
             ref.read(aiControllerProvider.notifier).openWithDraft(
                   '请帮我生成并导入一条学习路线（告诉我你的学习主题、总天数和每天可用时长即可）：',
@@ -142,6 +148,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
           },
           onGoRoute: () => ref.read(learningNavProvider.notifier).selectTab(LearningTab.route),
           onGoSettings: () => ref.read(learningNavProvider.notifier).openSettings(section: 'sync'),
+        ),
         ),
       );
     }
@@ -262,17 +269,20 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                 SizedBox(
                   key: const ValueKey('today-main-pane'),
                   width: leftWidth,
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(24, 20, 12, 28),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        header,
-                        const SizedBox(height: 16),
-                        coreCard,
-                        const SizedBox(height: 14),
-                        codingTools,
-                      ],
+                  child: SelectionArea(
+                    contextMenuBuilder: platformSelectionContextMenuBuilder,
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(24, 20, 12, 28),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          header,
+                          const SizedBox(height: 16),
+                          coreCard,
+                          const SizedBox(height: 14),
+                          codingTools,
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -291,15 +301,18 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                 ),
                 Expanded(
                   key: const ValueKey('today-side-pane'),
-                  child: SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(12, 20, 24, 28),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        statsGrid,
-                        const SizedBox(height: 14),
-                        assistantCard,
-                      ],
+                  child: SelectionArea(
+                    contextMenuBuilder: platformSelectionContextMenuBuilder,
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(12, 20, 24, 28),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          statsGrid,
+                          const SizedBox(height: 14),
+                          assistantCard,
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -307,39 +320,42 @@ class _TodayPageState extends ConsumerState<TodayPage> {
             );
           }
 
-          return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
-            child: Center(
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 680),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    header,
-                    const SizedBox(height: 14),
-                    coreCard,
-                    const SizedBox(height: 14),
-                    statsGrid,
-                    if (_showCodingTools || st.timerRunning || st.timerElapsedSeconds > 0) ...[
+          return SelectionArea(
+            contextMenuBuilder: platformSelectionContextMenuBuilder,
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 14, 16, 24),
+              child: Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 680),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      header,
                       const SizedBox(height: 14),
-                      codingTools,
-                    ] else ...[
-                      const SizedBox(height: 10),
-                      Button(
-                        onPressed: () => setState(() => _showCodingTools = true),
-                        child: const Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(FluentIcons.code, size: 14),
-                            SizedBox(width: 8),
-                            Text('展开编码计时与代码提交审查'),
-                          ],
+                      coreCard,
+                      const SizedBox(height: 14),
+                      statsGrid,
+                      if (_showCodingTools || st.timerRunning || st.timerElapsedSeconds > 0) ...[
+                        const SizedBox(height: 14),
+                        codingTools,
+                      ] else ...[
+                        const SizedBox(height: 10),
+                        Button(
+                          onPressed: () => setState(() => _showCodingTools = true),
+                          child: const Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(FluentIcons.code, size: 14),
+                              SizedBox(width: 8),
+                              Text('展开编码计时与代码提交审查'),
+                            ],
+                          ),
                         ),
-                      ),
+                      ],
+                      const SizedBox(height: 14),
+                      assistantCard,
                     ],
-                    const SizedBox(height: 14),
-                    assistantCard,
-                  ],
+                  ),
                 ),
               ),
             ),

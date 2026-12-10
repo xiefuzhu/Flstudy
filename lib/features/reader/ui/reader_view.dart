@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../../app/theme.dart';
 import '../../library/library_controller.dart';
@@ -172,10 +173,13 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
       return Center(
         child: Padding(
           padding: const EdgeInsets.all(24),
-          child: InfoBar(
-            title: const Text('无法打开页面'),
-            content: Text(nav.error!),
-            severity: InfoBarSeverity.error,
+          child: SelectionArea(
+            contextMenuBuilder: platformSelectionContextMenuBuilder,
+            child: InfoBar(
+              title: const Text('无法打开页面'),
+              content: Text(nav.error!),
+              severity: InfoBarSeverity.error,
+            ),
           ),
         ),
       );
@@ -251,6 +255,7 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
     return Stack(
       children: [
         SelectionArea(
+          contextMenuBuilder: platformSelectionContextMenuBuilder,
           onSelectionChanged: (SelectedContent? content) {
             ref.read(readerSelectionProvider.notifier).set(content?.plainText ?? '');
           },

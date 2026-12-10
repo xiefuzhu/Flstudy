@@ -64,7 +64,9 @@ class _RoutePageState extends ConsumerState<RoutePage> {
       final confirmed = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => ContentDialog(
           title: Text('预览 ${next.title}'),
-          content: SizedBox(width: 520, height: 400, child: ListView(children: [
+          content: SelectionArea(
+            contextMenuBuilder: platformSelectionContextMenuBuilder,
+            child: SizedBox(width: 520, height: 400, child: ListView(children: [
             const Text('内容相同的任务会继承进度。勾选后，改动任务也可继承验收；原结果和原路线仍可查阅。'),
             const SizedBox(height: 6),
             for (final entry in preview.matches.entries)
@@ -92,8 +94,9 @@ class _RoutePageState extends ConsumerState<RoutePage> {
             ],
             for (final day in preview.removed)
               if (!manual.containsValue(day.day)) Text('删除或待对应 · Day ${day.day} · ${day.title}'),
-            if (advice != null) Padding(padding: const EdgeInsets.only(top: 8), child: SelectableText(advice!)),
+            if (advice != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(advice!)),
           ])),
+          ),
           actions: [
             if (sync.status.isBound && (preview.changed.isNotEmpty || (preview.added.isNotEmpty && preview.removed.isNotEmpty)))
               Button(
@@ -137,10 +140,12 @@ class _RoutePageState extends ConsumerState<RoutePage> {
       context: context,
       builder: (ctx) => ContentDialog(
         title: const Text('切换学习路线'),
-        content: SizedBox(
-          width: 440,
-          height: 340,
-          child: ListView(
+        content: SelectionArea(
+          contextMenuBuilder: platformSelectionContextMenuBuilder,
+          child: SizedBox(
+            width: 440,
+            height: 340,
+            child: ListView(
             children: [
               for (final v in st.versions) ...[
                 Text('${v.title}${v.isSample ? '（样例）' : ''}', style: const TextStyle(fontWeight: FontWeight.w600)),
@@ -168,6 +173,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                 const SizedBox(height: 14),
               ],
             ],
+          ),
           ),
         ),
         actions: [Button(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭'))],
@@ -272,7 +278,9 @@ class _RoutePageState extends ConsumerState<RoutePage> {
 
     return ColoredBox(
       color: pageBg,
-      child: Column(
+      child: SelectionArea(
+        contextMenuBuilder: platformSelectionContextMenuBuilder,
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
@@ -559,6 +567,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                   ),
           ),
         ],
+        ),
       ),
     );
   }

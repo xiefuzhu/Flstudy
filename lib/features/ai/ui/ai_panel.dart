@@ -237,90 +237,100 @@ class _AiPanelState extends ConsumerState<AiPanel> {
             ),
           ),
 
-          if (ai.vectorNotice != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-              child: InfoBar(
-                title: const Text('向量检索提示'),
-                content: Text(ai.vectorNotice!),
-                severity: InfoBarSeverity.warning,
-                isLong: true,
-                action: HyperlinkButton(
-                  onPressed: _openAiSettings,
-                  child: const Text('配置嵌入模型', style: TextStyle(fontSize: 11.5)),
-                ),
-              ),
-            ),
-
-          // Message list + Pending confirmation cards
           Expanded(
-            child: ai.messages.isEmpty && !ai.streaming && sessionActions.isEmpty
-                ? _EmptyChat(
-                    focusPage: ai.focusPage,
-                    onQuickDraft: _applyDraft,
-                  )
-                : ListView(
-                    controller: _scrollCtrl,
-                    padding: const EdgeInsets.all(12),
-                    children: [
-                      for (final m in ai.messages)
-                        _MessageBubble(
-                          message: m,
-                          toolEvents: m.stableId == null
-                              ? const []
-                              : (ai.messageToolEvents[m.stableId!] ?? const []),
-                          style: style,
-                          onCitationTap: _jumpCitation,
+            child: SelectionArea(
+              contextMenuBuilder: platformSelectionContextMenuBuilder,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (ai.vectorNotice != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                      child: InfoBar(
+                        title: const Text('向量检索提示'),
+                        content: Text(ai.vectorNotice!),
+                        severity: InfoBarSeverity.warning,
+                        isLong: true,
+                        action: HyperlinkButton(
+                          onPressed: _openAiSettings,
+                          child: const Text('配置嵌入模型', style: TextStyle(fontSize: 11.5)),
                         ),
-                      if (ai.streaming)
-                        _MessageBubble(
-                          message: ChatMessageModel(
-                            sessionId: ai.session?.id ?? '',
-                            role: 'assistant',
-                            content: ai.streamingContent.isEmpty ? '正在思考并处理…' : ai.streamingContent,
-                            reasoning: ai.streamingReasoning,
-                            citations: ai.streamingCitations,
-                            createdAt: 0,
-                          ),
-                          toolEvents: ai.streamingToolEvents,
-                          style: style,
-                          streaming: true,
-                          onCitationTap: _jumpCitation,
-                        ),
-                      for (final act in sessionActions)
-                        _PendingActionCard(
-                          action: act,
-                          accent: accent,
-                          dark: dark,
-                          borderColor: borderColor,
-                          onConfirm: () => ctl.confirmPendingAction(act.id),
-                          onCancel: () => ctl.cancelPendingAction(act.id),
-                        ),
-                    ],
-                  ),
-          ),
-
-          // Error banner
-          if (ai.error != null)
-            Padding(
-              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-              child: InfoBar(
-                title: const Text('请求失败'),
-                content: Text(ai.error!),
-                severity: InfoBarSeverity.error,
-                action: Wrap(
-                  spacing: 6,
-                  children: [
-                    Button(onPressed: ctl.retryLast, child: const Text('重试')),
-                    if (ai.errorKind == AiErrorKind.unauthorized)
-                      FilledButton(
-                        onPressed: _openAiSettings,
-                        child: const Text('打开对话模型配置'),
                       ),
-                  ],
-                ),
+                    ),
+
+                  // Message list + Pending confirmation cards
+                  Expanded(
+                    child: ai.messages.isEmpty && !ai.streaming && sessionActions.isEmpty
+                        ? _EmptyChat(
+                            focusPage: ai.focusPage,
+                            onQuickDraft: _applyDraft,
+                          )
+                        : ListView(
+                            controller: _scrollCtrl,
+                            padding: const EdgeInsets.all(12),
+                            children: [
+                              for (final m in ai.messages)
+                                _MessageBubble(
+                                  message: m,
+                                  toolEvents: m.stableId == null
+                                      ? const []
+                                      : (ai.messageToolEvents[m.stableId!] ?? const []),
+                                  style: style,
+                                  onCitationTap: _jumpCitation,
+                                ),
+                              if (ai.streaming)
+                                _MessageBubble(
+                                  message: ChatMessageModel(
+                                    sessionId: ai.session?.id ?? '',
+                                    role: 'assistant',
+                                    content: ai.streamingContent.isEmpty ? '正在思考并处理…' : ai.streamingContent,
+                                    reasoning: ai.streamingReasoning,
+                                    citations: ai.streamingCitations,
+                                    createdAt: 0,
+                                  ),
+                                  toolEvents: ai.streamingToolEvents,
+                                  style: style,
+                                  streaming: true,
+                                  onCitationTap: _jumpCitation,
+                                ),
+                              for (final act in sessionActions)
+                                _PendingActionCard(
+                                  action: act,
+                                  accent: accent,
+                                  dark: dark,
+                                  borderColor: borderColor,
+                                  onConfirm: () => ctl.confirmPendingAction(act.id),
+                                  onCancel: () => ctl.cancelPendingAction(act.id),
+                                ),
+                            ],
+                          ),
+                  ),
+
+                  // Error banner
+                  if (ai.error != null)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                      child: InfoBar(
+                        title: const Text('请求失败'),
+                        content: Text(ai.error!),
+                        severity: InfoBarSeverity.error,
+                        action: Wrap(
+                          spacing: 6,
+                          children: [
+                            Button(onPressed: ctl.retryLast, child: const Text('重试')),
+                            if (ai.errorKind == AiErrorKind.unauthorized)
+                              FilledButton(
+                                onPressed: _openAiSettings,
+                                child: const Text('打开对话模型配置'),
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
+          ),
 
           // Copilot-style composer card (input + model / reasoning / context controls)
           _buildComposerCard(
@@ -622,7 +632,7 @@ class _PendingActionCard extends StatelessWidget {
               content: ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 200),
                 child: SingleChildScrollView(
-                  child: SelectableText(
+                  child: Text(
                     action.previewMarkdown!,
                     style: const TextStyle(fontSize: 11.5, fontFamily: 'Consolas', height: 1.4),
                   ),
@@ -748,7 +758,7 @@ class _MessageBubble extends StatelessWidget {
             color: s.accent.withValues(alpha: s.dark ? 0.28 : 0.14),
             borderRadius: BorderRadius.circular(8),
           ),
-          child: SelectableText(message.content, style: s.body.copyWith(fontSize: 13.5)),
+          child: Text(message.content, style: s.body.copyWith(fontSize: 13.5)),
         ),
       );
     }
@@ -866,7 +876,7 @@ class _MessageBubble extends StatelessWidget {
                   Text('思考过程', style: TextStyle(fontSize: 12, color: s.muted)),
                 ],
               ),
-              content: SelectableText(
+              content: Text(
                 message.reasoning,
                 style: TextStyle(fontSize: 12, color: s.muted, height: 1.5),
               ),
@@ -874,13 +884,11 @@ class _MessageBubble extends StatelessWidget {
             const SizedBox(height: 8),
           ],
           ClipRect(
-            child: SelectionArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  for (final block in doc.blocks) BlockView(block: block, ctx: renderCtx),
-                ],
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                for (final block in doc.blocks) BlockView(block: block, ctx: renderCtx),
+              ],
             ),
           ),
           if (streaming)
