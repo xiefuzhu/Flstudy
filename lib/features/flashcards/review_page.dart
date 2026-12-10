@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/linkified_text.dart';
 import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../sync/sync_controller.dart';
@@ -325,7 +326,7 @@ class _CardFrontFace extends StatelessWidget {
               ],
             ),
             const SizedBox(height: 18),
-            Text(
+            LinkifiedText(
               card.front,
               style: theme.typography.subtitle?.copyWith(height: 1.45),
             ),
@@ -368,7 +369,7 @@ class _CardBackFace extends StatelessWidget {
           ],
         ),
         const SizedBox(height: 14),
-        Text(
+        LinkifiedText(
           card.back,
           style: theme.typography.bodyLarge?.copyWith(fontSize: 15.5, height: 1.65),
         ),

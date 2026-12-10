@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../app/learning_navigation.dart';
 import '../../app/providers.dart';
 import '../../core/log.dart';
 import '../library/library_activity.dart';
@@ -280,13 +281,15 @@ class AiController extends Notifier<AiPanelState> {
     }
   }
 
-  Future<void> openCitation(ChatCitation citation) async {
+  Future<bool> openCitation(ChatCitation citation) async {
     final location = citation.location(ref.read(libraryDocumentResolverProvider));
     if (location == null) {
       ref.read(noticeProvider.notifier).show('来源文档在本机不可用，请先下载对应资料');
-      return;
+      return false;
     }
+    ref.read(learningNavProvider.notifier).selectTab(LearningTab.knowledge);
     await ref.read(navigationProvider.notifier).open(location);
+    return true;
   }
 
   void stop() {

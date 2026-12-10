@@ -61,23 +61,31 @@ class BlockView extends StatefulWidget {
 }
 
 class _BlockViewState extends State<BlockView> {
-  final List<GestureRecognizer> _recognizers = [];
+  final List<TapGestureRecognizer> _recognizers = [];
 
   @override
   void dispose() {
     for (final r in _recognizers) {
       r.dispose();
     }
+    _recognizers.clear();
     super.dispose();
+  }
+
+  TapGestureRecognizer _acquireTapRecognizer(int index, VoidCallback onTap) {
+    if (index < _recognizers.length) {
+      return _recognizers[index]..onTap = onTap;
+    }
+    final rec = TapGestureRecognizer()..onTap = onTap;
+    _recognizers.add(rec);
+    return rec;
   }
 
   @override
   Widget build(BuildContext context) {
-    for (final r in _recognizers) {
-      r.dispose();
-    }
-    _recognizers.clear();
-    final r = _Renderer(widget.ctx, widget.highlights, _recognizers);
+    var nextRec = 0;
+    TapGestureRecognizer acquire(VoidCallback onTap) => _acquireTapRecognizer(nextRec++, onTap);
+    final r = _Renderer(widget.ctx, widget.highlights, acquire);
     final nodes = widget.block.nodes;
     final children = [for (final n in nodes) r.node(n, 0)];
     final top = widget.block.kind == BlockKind.heading ? widget.ctx.style.fontSize * 0.9 : 0.0;
@@ -91,11 +99,11 @@ class _BlockViewState extends State<BlockView> {
 }
 
 class _Renderer {
-  _Renderer(this.ctx, this.highlights, this.recognizers);
+  _Renderer(this.ctx, this.highlights, this.acquireTapRecognizer);
 
   final RenderContext ctx;
   final List<TextHighlight> highlights;
-  final List<GestureRecognizer> recognizers;
+  final TapGestureRecognizer Function(VoidCallback onTap) acquireTapRecognizer;
 
   static final LinkedHashMap<String, bool> _fileExistsCache = LinkedHashMap();
 
@@ -120,7 +128,7 @@ class _Renderer {
       case ParaNode(:final run):
         if (run.isSoleImage) {
           final seg = run.segs.firstWhere((e) => e.imageSrc != null);
-          return _image(seg.imageSrc!, seg.text, block: true);
+          return _image(seg.imageSrc!, seg.text, block: true, href: seg.href);
         }
         return Text.rich(TextSpan(children: spans(run, s.body)));
       case HeadingNode(:final level, :final run):
@@ -288,7 +296,7 @@ class _Renderer {
         child: Text(tex, style: s.code.copyWith(color: Colors.red)),
       );
 
-  Widget _image(String src, String alt, {bool block = false}) {
+  Widget _image(String src, String alt, {bool block = false, String? href}) {
     Widget placeholder() => Container(
           padding: const EdgeInsets.all(10),
           decoration: BoxDecoration(border: Border.all(color: s.border), borderRadius: BorderRadius.circular(4)),
@@ -314,7 +322,18 @@ class _Renderer {
         img = Image.file(File(abs), errorBuilder: (_, _, _) => placeholder());
       }
     }
-    final wrapped = Semantics(label: alt, child: Tooltip(message: alt, child: img));
+    Widget wrapped = Semantics(label: alt, child: Tooltip(message: alt, child: img));
+    if (href != null && href.isNotEmpty) {
+      wrapped = MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => ctx.onHover(href),
+        onExit: (_) => ctx.onHover(null),
+        child: GestureDetector(
+          onTap: () => ctx.onLink(href),
+          child: wrapped,
+        ),
+      );
+    }
     if (!block) return ConstrainedBox(constraints: BoxConstraints(maxHeight: s.fontSize * 1.6), child: wrapped);
     return Align(alignment: Alignment.centerLeft, child: wrapped);
   }
@@ -375,7 +394,10 @@ class _Renderer {
       final segStart = offset;
       offset += seg.text.length;
       if (seg.imageSrc != null) {
-        out.add(WidgetSpan(alignment: PlaceholderAlignment.middle, child: _image(seg.imageSrc!, seg.text)));
+        out.add(WidgetSpan(
+          alignment: PlaceholderAlignment.middle,
+          child: _image(seg.imageSrc!, seg.text, href: seg.href),
+        ));
         continue;
       }
       if (seg.mathTex != null) {
@@ -396,8 +418,7 @@ class _Renderer {
       GestureRecognizer? rec;
       final href = seg.href;
       if (href != null) {
-        rec = TapGestureRecognizer()..onTap = () => ctx.onLink(href);
-        recognizers.add(rec);
+        rec = acquireTapRecognizer(() => ctx.onLink(href));
       }
       // Citation markers in AI answers.
       final cb = ctx.citationBuilder;

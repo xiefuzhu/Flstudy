@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/linkified_text.dart';
 import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../flashcards/backup_import.dart';
@@ -378,7 +379,7 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                Text('服务地址：${st.serverUrl}', style: TextStyle(fontSize: 12.5, color: muted)),
+                LinkifiedText('服务地址：${st.serverUrl}', style: TextStyle(fontSize: 12.5, color: muted)),
                 Text('设备标识：${st.deviceName ?? ''} (${st.deviceId ?? '-'})', style: TextStyle(fontSize: 12.5, color: muted)),
                 Text(
                   '最近成功同步：${st.lastSyncedAt == null ? '尚未同步' : st.lastSyncedAt!.toLocal().toString().substring(0, 19)}',

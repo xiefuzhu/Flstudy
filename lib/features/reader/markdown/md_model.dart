@@ -6,6 +6,8 @@
 /// the same text the renderer shows.
 library;
 
+import '../../../core/slug.dart';
+
 enum SegStyle { bold, italic, code, strike, kbd, sub, sup }
 
 class Seg {
@@ -175,7 +177,10 @@ class MdDocument {
   /// `<a id="x">` anchors found in HTML.
   final Map<String, int> extraAnchors = {};
 
-  int? blockForAnchor(String anchor) => anchorToBlock[anchor] ?? anchorToBlock[anchor.toLowerCase()];
+  int? blockForAnchor(String anchor) =>
+      anchorToBlock[anchor] ??
+      anchorToBlock[anchor.toLowerCase()] ??
+      anchorToBlock[githubSlug(anchor)];
 
   /// Block containing 1-based [line] (nearest following block if between blocks).
   int blockForLine(int line) {

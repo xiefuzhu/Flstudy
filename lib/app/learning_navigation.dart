@@ -108,14 +108,14 @@ class LearningNavNotifier extends Notifier<LearningNavState> {
 
 /// 跳转到今日任务关联的知识库文档（格式：`库/版本/页面#章节` 或 `库/页面`）。
 /// 若本地缺少对应文档库或页面，切回知识库页并提示导入资料包。
-Future<void> openLearningReference(WidgetRef ref, String reference, {PlanVersion? plan}) async {
+Future<bool> openLearningReference(WidgetRef ref, String reference, {PlanVersion? plan}) async {
   final shared = plan?.sharedReferences[reference];
   if (shared != null) {
     final libId = shared.libraryId;
     final fileId = shared.fileId;
     if (libId == null || fileId == null) {
       ref.read(noticeProvider.notifier).show('未随路线共享');
-      return;
+      return false;
     }
     final space = ref.read(accountSpaceProvider);
     final store = space == null ? null : LibrarySyncStore(directory: space.directory, accountId: space.accountId);
@@ -129,18 +129,18 @@ Future<void> openLearningReference(WidgetRef ref, String reference, {PlanVersion
           final page = p.split(p.relative(target, from: root)).join('/');
           ref.read(learningNavProvider.notifier).selectTab(LearningTab.knowledge);
           await ref.read(navigationProvider.notifier).open(DocLocation(libKey: library.key, versionId: version.id, page: page, anchor: shared.anchor));
-          return;
+          return true;
         }
       }
     }
     ref.read(syncControllerProvider).onLibraryChanged();
     ref.read(noticeProvider.notifier).show('共享资料尚未下载，请同步后再打开');
-    return;
+    return false;
   }
   final raw = reference.trim();
   if (raw.isEmpty) {
     ref.read(learningNavProvider.notifier).selectTab(LearningTab.knowledge);
-    return;
+    return true;
   }
 
   String pathPart = raw;
@@ -155,7 +155,7 @@ Future<void> openLearningReference(WidgetRef ref, String reference, {PlanVersion
   final libs = ref.read(libraryProvider);
 
   ref.read(learningNavProvider.notifier).selectTab(LearningTab.knowledge);
-  if (segments.isEmpty) return;
+  if (segments.isEmpty) return true;
 
   final libKey = segments.first;
   final lib = libs.byKey(libKey) ??
@@ -166,7 +166,7 @@ Future<void> openLearningReference(WidgetRef ref, String reference, {PlanVersion
           '本机尚未导入文档库「$libKey」，可在知识库导入 .fldoc.zip 资料包',
           title: '缺少关联资料',
         );
-    return;
+    return true;
   }
 
   LibraryVersion? ver;
@@ -182,10 +182,11 @@ Future<void> openLearningReference(WidgetRef ref, String reference, {PlanVersion
 
   if (page == null || page.isEmpty) {
     await ref.read(navigationProvider.notifier).openLibrary(lib);
-    return;
+    return true;
   }
 
   await ref.read(navigationProvider.notifier).open(
         DocLocation(libKey: lib.key, versionId: ver.id, page: page, anchor: anchor),
       );
+  return true;
 }

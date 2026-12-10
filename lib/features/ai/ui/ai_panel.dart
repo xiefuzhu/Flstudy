@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../app/linkified_text.dart';
 import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../../app/resizable_divider.dart';
@@ -24,10 +26,16 @@ import 'ai_config_guard.dart';
 
 /// Right-hand collapsible, resizable Learning Agent & RAG AI chat panel.
 class AiPanel extends ConsumerStatefulWidget {
-  const AiPanel({super.key, required this.onOpenHistory, this.embedded = false});
+  const AiPanel({
+    super.key,
+    required this.onOpenHistory,
+    this.embedded = false,
+    this.onNavigateToDocument,
+  });
 
   final VoidCallback onOpenHistory;
   final bool embedded;
+  final VoidCallback? onNavigateToDocument;
 
   @override
   ConsumerState<AiPanel> createState() => _AiPanelState();
@@ -116,7 +124,29 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   }
 
   void _jumpCitation(ChatCitation citation) {
-    ref.read(aiControllerProvider.notifier).openCitation(citation);
+    unawaited(_openCitation(citation));
+  }
+
+  Future<void> _openCitation(ChatCitation citation) async {
+    final opened = await ref.read(aiControllerProvider.notifier).openCitation(citation);
+    if (opened && mounted) {
+      widget.onNavigateToDocument?.call();
+    }
+  }
+
+  void _handleLink(String href) {
+    unawaited(_openLink(href));
+  }
+
+  Future<void> _openLink(String href) async {
+    final navigated = await openAppLink(ref, href);
+    if (navigated && mounted) {
+      widget.onNavigateToDocument?.call();
+    }
+  }
+
+  void _handleHover(String? href) {
+    ref.read(statusTextProvider.notifier).set(href);
   }
 
   void _openAiSettings() {
@@ -277,6 +307,8 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                       : (ai.messageToolEvents[m.stableId!] ?? const []),
                                   style: style,
                                   onCitationTap: _jumpCitation,
+                                  onLinkTap: _handleLink,
+                                  onLinkHover: _handleHover,
                                 ),
                               if (ai.streaming)
                                 _MessageBubble(
@@ -292,6 +324,8 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                   style: style,
                                   streaming: true,
                                   onCitationTap: _jumpCitation,
+                                  onLinkTap: _handleLink,
+                                  onLinkHover: _handleHover,
                                 ),
                               for (final act in sessionActions)
                                 _PendingActionCard(
@@ -716,6 +750,8 @@ class _MessageBubble extends StatelessWidget {
     required this.message,
     required this.style,
     required this.onCitationTap,
+    required this.onLinkTap,
+    required this.onLinkHover,
     this.toolEvents = const [],
     this.streaming = false,
   });
@@ -724,6 +760,8 @@ class _MessageBubble extends StatelessWidget {
   final List<AgentToolEvent> toolEvents;
   final ReaderStyle style;
   final void Function(ChatCitation) onCitationTap;
+  final void Function(String href) onLinkTap;
+  final void Function(String? href) onLinkHover;
   final bool streaming;
 
   static final LinkedHashMap<String, MdDocument> _mdCache = LinkedHashMap();
@@ -758,7 +796,11 @@ class _MessageBubble extends StatelessWidget {
             color: s.accent.withValues(alpha: s.dark ? 0.28 : 0.14),
             borderRadius: BorderRadius.circular(8),
           ),
-          child: Text(message.content, style: s.body.copyWith(fontSize: 13.5)),
+          child: LinkifiedText(
+            message.content,
+            style: s.body.copyWith(fontSize: 13.5),
+            onLinkTap: onLinkTap,
+          ),
         ),
       );
     }
@@ -768,8 +810,8 @@ class _MessageBubble extends StatelessWidget {
 
     final renderCtx = RenderContext(
       style: s,
-      onLink: (_) {},
-      onHover: (_) {},
+      onLink: onLinkTap,
+      onHover: onLinkHover,
       pageFile: '',
       libDir: '',
       citationBuilder: (token, textStyle) {

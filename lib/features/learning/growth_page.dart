@@ -2,6 +2,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/linkified_text.dart';
 import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../../core/learning_day.dart';
@@ -192,7 +193,7 @@ class GrowthPage extends ConsumerWidget {
                                   children: [
                                     Text('Day ${a['day']} · ${plan?.dayAt(a['day'] as int)?.title ?? ''}',
                                         style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                                    Text(a['summary'] as String? ?? '', style: TextStyle(fontSize: 12.5, color: muted)),
+                                    LinkifiedText(a['summary'] as String? ?? '', style: TextStyle(fontSize: 12.5, color: muted)),
                                   ],
                                 ),
                               ),
@@ -311,7 +312,7 @@ class GrowthPage extends ConsumerWidget {
                                   children: [
                                     Text('Day ${d.day} · ${d.interview}',
                                         style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
-                                    Text(
+                                    LinkifiedText(
                                       rec == null
                                           ? '计划日期：$dateStr · 未登记'
                                           : '结果：${rec['result']}${rec['score'] != null ? '（${rec['score']} 分）' : ''}'

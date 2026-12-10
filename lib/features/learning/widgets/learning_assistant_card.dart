@@ -1,5 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
 
+import '../../../app/linkified_text.dart';
 import '../../../app/platform_text_menu.dart';
 import '../learning_ai_client.dart';
 import '../plan_import.dart';
@@ -76,7 +77,7 @@ class _LearningAssistantCardState extends State<LearningAssistantCard> {
             ],
           ),
           const SizedBox(height: 10),
-          Text(
+          LinkifiedText(
             widget.reply ?? defaultSummary,
             style: theme.typography.body?.copyWith(height: 1.55, color: bodyText),
           ),

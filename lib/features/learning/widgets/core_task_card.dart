@@ -1,5 +1,6 @@
 import 'package:fluent_ui/fluent_ui.dart';
 
+import '../../../app/linkified_text.dart';
 import '../plan_import.dart';
 import '../postpone_rules.dart';
 
@@ -68,7 +69,7 @@ class CoreTaskCard extends StatelessWidget {
             ),
           ),
           const SizedBox(height: 8),
-          Text(
+          LinkifiedText(
             day.description,
             style: theme.typography.body?.copyWith(height: 1.5, color: secondaryText),
           ),
@@ -81,7 +82,7 @@ class CoreTaskCard extends StatelessWidget {
               borderRadius: BorderRadius.circular(6),
               border: Border.all(color: res.cardStrokeColorDefault),
             ),
-            child: Text(
+            child: LinkifiedText(
               '验收条件：${day.acceptance}',
               style: theme.typography.caption?.copyWith(
                 fontSize: 12.5,
@@ -208,7 +209,7 @@ class _TodoRow extends StatelessWidget {
         runSpacing: 2,
         crossAxisAlignment: WrapCrossAlignment.center,
         children: [
-          Text(
+          LinkifiedText(
             todo.title,
             textAlign: TextAlign.start,
             style: theme.typography.body?.copyWith(

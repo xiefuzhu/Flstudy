@@ -93,7 +93,6 @@ class _AppShellState extends ConsumerState<AppShell> {
   Widget build(BuildContext context) {
     final nav = ref.watch(navigationProvider);
     final lnav = ref.watch(learningNavProvider);
-    final statusText = ref.watch(statusTextProvider);
     final notice = ref.watch(noticeProvider);
     final settingsErr = ref.watch(settingsErrorProvider);
     final pal = ref.watch(paletteProvider);
@@ -248,29 +247,8 @@ class _AppShellState extends ConsumerState<AppShell> {
             ],
           ),
 
-          // Hover link status pill (FR-LK-04)
-          if (!android && statusText != null && statusText.isNotEmpty)
-            Positioned(
-              left: 12,
-              bottom: 10,
-              child: IgnorePointer(
-                child: Container(
-                  constraints: const BoxConstraints(maxWidth: 520),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                  decoration: BoxDecoration(
-                    color: theme.menuColor.withValues(alpha: 0.95),
-                    borderRadius: BorderRadius.circular(4),
-                    border: Border.all(color: theme.resources.surfaceStrokeColorDefault),
-                  ),
-                  child: Text(
-                    statusText,
-                    style: TextStyle(fontSize: 11.5, color: theme.resources.textFillColorSecondary),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                ),
-              ),
-            ),
+          // Hover link status pill (FR-LK-04) — isolated Consumer so hovering links never rebuilds AppShell/ReaderView.
+          if (!android) const _HoverStatusPill(),
 
           // Toast notification（手机窄屏放在底部安全区上方，避免遮挡右上角日历和成长页设置按钮）
           if (notice != null)
@@ -314,6 +292,41 @@ class _AppShellState extends ConsumerState<AppShell> {
               },
             ),
         ],
+      ),
+    );
+  }
+}
+
+/// Isolated link hover status pill so updating [statusTextProvider] never rebuilds [AppShell] or [ReaderView].
+class _HoverStatusPill extends ConsumerWidget {
+  const _HoverStatusPill();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final statusText = ref.watch(statusTextProvider);
+    if (statusText == null || statusText.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final theme = FluentTheme.of(context);
+    return Positioned(
+      left: 12,
+      bottom: 10,
+      child: IgnorePointer(
+        child: Container(
+          constraints: const BoxConstraints(maxWidth: 520),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+          decoration: BoxDecoration(
+            color: theme.menuColor.withValues(alpha: 0.95),
+            borderRadius: BorderRadius.circular(4),
+            border: Border.all(color: theme.resources.surfaceStrokeColorDefault),
+          ),
+          child: Text(
+            statusText,
+            style: TextStyle(fontSize: 11.5, color: theme.resources.textFillColorSecondary),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+        ),
       ),
     );
   }

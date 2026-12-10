@@ -5,6 +5,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/linkified_text.dart';
 import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../learning/learning_controller.dart';
@@ -349,9 +350,9 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(c.front, style: theme.typography.bodyStrong),
+                            LinkifiedText(c.front, style: theme.typography.bodyStrong),
                             const SizedBox(height: 4),
-                            Text(
+                            LinkifiedText(
                               c.back,
                               maxLines: 3,
                               overflow: TextOverflow.ellipsis,

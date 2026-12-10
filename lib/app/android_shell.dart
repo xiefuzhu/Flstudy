@@ -417,6 +417,7 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
                             child: AiPanel(
                               onOpenHistory: widget.onOpenChatHistory,
                               embedded: true,
+                              onNavigateToDocument: wide ? null : () => chat.setVisible(false),
                             ),
                           ),
                       ],
@@ -489,7 +490,7 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
                         left: 0,
                         top: 0,
                         bottom: 0,
-                        width: 28 + MediaQuery.paddingOf(context).left,
+                        width: 56 + MediaQuery.paddingOf(context).left,
                         child: GestureDetector(
                           behavior: HitTestBehavior.translucent,
                           excludeFromSemantics: true,

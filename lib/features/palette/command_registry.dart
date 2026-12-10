@@ -5,11 +5,11 @@ import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../app/providers.dart';
 import '../../app/learning_navigation.dart';
 import '../../app/theme.dart';
+import '../../core/external_link.dart';
 import '../../core/paths.dart';
 import '../ai/ai_controller.dart';
 import '../ai/index/embed_indexer.dart';
@@ -437,7 +437,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
         if (url != null) {
           final uri = Uri.tryParse(url);
           if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
-            launchUrl(uri, mode: LaunchMode.externalApplication);
+            openExternalUri(uri);
           }
         }
       },

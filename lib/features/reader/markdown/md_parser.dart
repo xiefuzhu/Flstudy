@@ -313,10 +313,12 @@ class MdParser {
         _DisplayMathInlineSyntax(),
         _InlineMathSyntax(),
         _AnchorTagSyntax(),
+        _HtmlLinkSyntax(),
         _WhitelistTagSyntax(),
         _BrSyntax(),
         md.StrikethroughSyntax(),
         md.AutolinkExtensionSyntax(),
+        _LooseUrlAutolinkSyntax(),
       ],
     );
     d.linkReferences.addAll(_refs);
@@ -491,7 +493,7 @@ class MdParser {
           case 'sup':
             out.add(Seg(n.textContent, styles: {...styles, SegStyle.sup}, href: href));
           case 'a':
-            out.addAll(_inlineSegs(n.children ?? const [], styles, n.attributes['href'] ?? href, blockIndex: blockIndex));
+            out.addAll(_inlineSegs(n.children ?? const [], styles, href ?? n.attributes['href'], blockIndex: blockIndex));
           case 'img':
             out.add(Seg(n.attributes['alt'] ?? '', imageSrc: n.attributes['src'] ?? '', href: href));
           case 'br':
@@ -606,4 +608,79 @@ class _AnchorTagSyntax extends md.InlineSyntax {
     parser.addNode(md.Element.empty('anchor')..attributes['id'] = match.group(1)!);
     return true;
   }
+}
+
+/// Inline HTML `<a href="...">label</a>` links found in crawled Markdown docs.
+class _HtmlLinkSyntax extends md.InlineSyntax {
+  _HtmlLinkSyntax()
+      : super(
+          r'''<a\s+[^>]*?href=["']([^"']+)["'][^>]*>([\s\S]*?)</a>''',
+          caseSensitive: false,
+          startCharacter: 0x3c,
+        );
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final href = match.group(1)!.trim();
+    final inner = match.group(2)!.replaceAll(RegExp(r'<[^>]+>'), '').trim();
+    if (href.isEmpty) return false;
+    final el = md.Element.text('a', inner.isEmpty ? href : inner)..attributes['href'] = href;
+    parser.addNode(el);
+    return true;
+  }
+}
+
+/// Matches bare `http://` / `https://` URLs even when preceded by CJK text or Chinese punctuation
+/// (where strict GFM [md.AutolinkExtensionSyntax] does not trigger).
+class _LooseUrlAutolinkSyntax extends md.InlineSyntax {
+  _LooseUrlAutolinkSyntax()
+      : super(
+          r'''https?://[^\s<>"'`\u3000-\u303F\uFF00-\uFFEF\u4E00-\u9FFF]+''',
+          caseSensitive: false,
+        );
+
+  static final _asciiWord = RegExp(r'[A-Za-z0-9_]');
+
+  @override
+  bool tryMatch(md.InlineParser parser, [int? startMatchPos]) {
+    final pos = startMatchPos ?? parser.pos;
+    if (pos > 0 && _asciiWord.hasMatch(parser.source[pos - 1])) return false;
+    return super.tryMatch(parser, pos);
+  }
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    final url = trimTrailingUrlPunctuation(match.group(0)!);
+    if (url.length <= 8) return false;
+    final el = md.Element.text('a', url)..attributes['href'] = url;
+    parser.addNode(el);
+    parser.consume(url.length);
+    return false;
+  }
+}
+
+/// Trims trailing sentence punctuation and unmatched closing brackets from a raw URL.
+String trimTrailingUrlPunctuation(String raw) {
+  var url = raw;
+  while (url.isNotEmpty) {
+    final last = url[url.length - 1];
+    if ('.,;:!?'.contains(last)) {
+      url = url.substring(0, url.length - 1);
+      continue;
+    }
+    if (last == ')' && '('.allMatches(url).length < ')'.allMatches(url).length) {
+      url = url.substring(0, url.length - 1);
+      continue;
+    }
+    if (last == ']' && '['.allMatches(url).length < ']'.allMatches(url).length) {
+      url = url.substring(0, url.length - 1);
+      continue;
+    }
+    if (last == '}' && '{'.allMatches(url).length < '}'.allMatches(url).length) {
+      url = url.substring(0, url.length - 1);
+      continue;
+    }
+    break;
+  }
+  return url;
 }

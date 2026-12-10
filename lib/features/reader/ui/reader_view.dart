@@ -1,12 +1,14 @@
+import 'dart:async';
+
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:scrollable_positioned_list/scrollable_positioned_list.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import '../../../app/platform_text_menu.dart';
 import '../../../app/providers.dart';
 import '../../../app/theme.dart';
+import '../../../core/external_link.dart';
 import '../../library/library_controller.dart';
 import '../../settings/settings_controller.dart';
 import '../find/find_bar.dart';
@@ -127,17 +129,39 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
     final loc = ref.read(navigationProvider).location;
     if (loc == null) return;
     final urls = ref.read(libraryProvider).urls;
-    final target = resolveLink(href, loc, page.version, urls);
+    final target = resolveLink(href, loc, page.version, urls, pageSourceUrl: page.sourceUrl);
     switch (target) {
       case InternalLink(:final location):
         ref.read(navigationProvider.notifier).open(location);
       case AnchorLink(:final anchor):
         ref.read(navigationProvider.notifier).open(loc.copyWith(anchor: anchor));
       case ExternalLink(:final uri):
-        launchUrl(uri, mode: LaunchMode.externalApplication);
+        unawaited(_openExternal(uri));
       case InvalidLink(:final reason):
         ref.read(noticeProvider.notifier).show('无法打开链接：$reason', isError: true);
     }
+  }
+
+  Future<void> _openExternal(Uri uri) async {
+    final ok = await openExternalUri(uri);
+    if (!ok && mounted) {
+      ref.read(noticeProvider.notifier).show('无法打开外部链接：$uri', isError: true);
+    }
+  }
+
+  void _openSourceUrl(String rawUrl) {
+    var href = rawUrl.trim();
+    if (href.startsWith('//')) {
+      href = 'https:$href';
+    } else if (RegExp(r'^www\.[^\s/]+', caseSensitive: false).hasMatch(href)) {
+      href = 'https://$href';
+    }
+    final uri = Uri.tryParse(href) ?? Uri.tryParse(Uri.encodeFull(href));
+    if (uri == null || !allowedExternalSchemes.contains(uri.scheme.toLowerCase())) {
+      ref.read(noticeProvider.notifier).show('无法打开原网页链接：$rawUrl', isError: true);
+      return;
+    }
+    unawaited(_openExternal(uri));
   }
 
   void _handleHover(String? href, PageData page) {
@@ -148,7 +172,7 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
     final loc = ref.read(navigationProvider).location;
     if (loc == null) return;
     final libs = ref.read(libraryProvider);
-    final target = resolveLink(href, loc, page.version, libs.urls);
+    final target = resolveLink(href, loc, page.version, libs.urls, pageSourceUrl: page.sourceUrl);
     final label = switch (target) {
       InternalLink(:final location) =>
         '${libs.byKey(location.libKey)?.name ?? location.libKey} · ${libs.version(location.libKey, location.versionId)?.titleOf(location.page) ?? location.page}${location.anchor != null ? ' #${location.anchor}' : ''}',
@@ -270,7 +294,7 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
                 return wrapWidth(_PageHeader(
                   page: page,
                   style: style,
-                  onOpenSource: page.sourceUrl != null ? () => _handleLink(page.sourceUrl!, page) : null,
+                  onOpenSource: page.sourceUrl != null ? () => _openSourceUrl(page.sourceUrl!) : null,
                   onToggleLang: () {
                     final next = settings.language == 'zh' ? 'original' : 'zh';
                     ref.read(settingsProvider.notifier).set('reading.language', next);

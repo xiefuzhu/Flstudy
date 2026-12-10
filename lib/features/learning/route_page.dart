@@ -5,6 +5,7 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
+import '../../app/linkified_text.dart';
 import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
 import '../../core/learning_day.dart';
@@ -523,14 +524,14 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                         content: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(d.description, style: theme.typography.body?.copyWith(height: 1.5)),
+                            LinkifiedText(d.description, style: theme.typography.body?.copyWith(height: 1.5)),
                             const SizedBox(height: 8),
-                            Text('验收条件：${d.acceptance}', style: theme.typography.caption?.copyWith(fontSize: 12.5, color: muted)),
+                            LinkifiedText('验收条件：${d.acceptance}', style: theme.typography.caption?.copyWith(fontSize: 12.5, color: muted)),
                             const SizedBox(height: 8),
                             for (final t in d.todos)
                               Padding(
                                 padding: const EdgeInsets.symmetric(vertical: 2),
-                                child: Text(
+                                child: LinkifiedText(
                                   '- ${t.title}（${t.minutes} min · ${t.category.label}）',
                                   style: theme.typography.body?.copyWith(fontSize: 13),
                                 ),
