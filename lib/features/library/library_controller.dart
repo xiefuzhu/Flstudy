@@ -82,6 +82,17 @@ class LibraryController extends Notifier<LibraryState> {
 
   List<String> get roots => _roots;
 
+  /// Stops filesystem watchers and waits for any active scan before mutating library directories on disk.
+  Future<void> pauseWatcherForMutation() async {
+    _watcher?.stop();
+    final prev = _inFlight;
+    if (prev != null) {
+      try {
+        await prev;
+      } catch (_) {}
+    }
+  }
+
   Future<void> reload() async {
     final prev = _inFlight;
     if (prev != null) await prev;

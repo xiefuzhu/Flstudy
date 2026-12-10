@@ -280,6 +280,69 @@ class LibrarySyncStore {
     return resolvedId;
   }
 
+  /// 解除本机目录与同步清单的绑定；若该条目尚未发布到云端（version == 0），直接移除该条目并清理未发布的本地缓存。
+  Future<void> detachLocalDirectory(
+    String libraryDir, {
+    bool Function()? isCurrent,
+  }) => _serial(() async {
+    _check(isCurrent);
+    final root = p.normalize(p.absolute(libraryDir));
+    final state = _load();
+    final libs = _libraries(state);
+    final toRemove = <String>[];
+    final unpublishedToDelete = <String>[];
+    var changed = false;
+    for (final entry in libs.entries) {
+      final row = _object(entry.value);
+      var matched = false;
+      if (row['external'] case final String ext
+          when p.equals(p.normalize(p.absolute(ext)), root)) {
+        row.remove('external');
+        matched = true;
+        changed = true;
+      }
+      if (row['managed'] case final String rel
+          when p.equals(p.normalize(p.absolute(_display(rel))), root)) {
+        row.remove('managed');
+        matched = true;
+        changed = true;
+      }
+      if (row['published'] case final String rel
+          when p.equals(p.normalize(p.absolute(_display(rel))), root)) {
+        if (_number(row['version']) == 0) {
+          row.remove('published');
+          unpublishedToDelete.add(_target(rel));
+          matched = true;
+          changed = true;
+        }
+      }
+      if (matched &&
+          _number(row['version']) == 0 &&
+          row['managed'] == null &&
+          row['external'] == null &&
+          row['published'] == null) {
+        toRemove.add(entry.key);
+      }
+    }
+    for (final id in toRemove) {
+      libs.remove(id);
+      changed = true;
+    }
+    if (changed) _save(state, isCurrent);
+    for (final dirPath in unpublishedToDelete) {
+      try {
+        final dir = Directory(dirPath);
+        if (dir.existsSync()) dir.deleteSync(recursive: true);
+        final parent = dir.parent;
+        if (parent.existsSync() &&
+            p.isWithin(_target('$_private/versions'), parent.path) &&
+            parent.listSync(followLinks: false).isEmpty) {
+          parent.deleteSync();
+        }
+      } catch (_) {}
+    }
+  });
+
   Future<void> sync({
     required String serverUrl,
     required String token,

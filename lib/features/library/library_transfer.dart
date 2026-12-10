@@ -12,11 +12,13 @@ import '../../app/providers.dart';
 import '../../core/atomic_file.dart';
 import '../../core/log.dart';
 import '../../core/paths.dart';
+import '../reader/navigation/navigation_controller.dart';
 import '../settings/settings_controller.dart';
 import '../sync/account_scope.dart';
 import 'library_cloud.dart';
 import 'library_controller.dart';
 import 'library_package.dart';
+import 'library_sync_store.dart';
 import 'models.dart';
 import 'scanner.dart';
 
@@ -211,6 +213,273 @@ class LibraryTransfer {
       }
     },
   );
+
+  /// 弹窗确认并删除文档库（兼容 Windows / macOS / Android 手机与平板、本机外部目录与云同步库）。
+  Future<bool> deleteLibrary(BuildContext context, Library lib) async {
+    if (_busy) {
+      _notice('正在处理文档库，请稍候');
+      return false;
+    }
+
+    final normDir = p.normalize(p.absolute(lib.dir));
+    final normRoot = p.normalize(p.absolute(lib.root));
+    final space = _ref.read(accountSpaceProvider);
+    final spaces = _ref.read(accountSpacesProvider);
+    final supportDir = AppPaths.instanceOrNull == null
+        ? null
+        : p.normalize(p.absolute(AppPaths.instance.supportDir));
+
+    final cloudCacheDir = space == null
+        ? null
+        : p.normalize(p.absolute(p.join(space.directory, 'library_sync')));
+    final importContainers = <String>[
+      if (space != null) p.normalize(p.absolute(space.packageDir)),
+      if (space != null)
+        p.normalize(p.absolute(p.join(space.directory, 'imported_folders'))),
+      if (supportDir != null)
+        p.normalize(p.absolute(p.join(supportDir, 'imported_packages'))),
+      if (supportDir != null)
+        p.normalize(p.absolute(p.join(supportDir, 'imported_libraries'))),
+    ];
+    final managedMultiRoots = <String>[
+      if (space != null) p.normalize(p.absolute(space.libraryDir)),
+      p.normalize(p.absolute(AppPaths.defaultLibraryRoot)),
+    ];
+
+    final isCloudCache =
+        cloudCacheDir != null && p.isWithin(cloudCacheDir, normDir);
+    final matchedImportContainer = importContainers
+        .where((c) => p.isWithin(c, normDir))
+        .firstOrNull;
+    final isImportedCopy = matchedImportContainer != null;
+    final isManagedSubfolder = managedMultiRoots.any(
+      (r) => p.isWithin(r, normDir),
+    );
+
+    final settingsRoots = _ref.read(settingsProvider).libraryRoots;
+    final isDirectRoot = settingsRoots.any(
+      (r) => p.equals(p.normalize(p.absolute(r)), normDir),
+    );
+    final isExternalDirectRoot =
+        !isCloudCache && !isImportedCopy && !isManagedSubfolder && isDirectRoot;
+
+    final LibrarySyncItem? cloudItem = _ref
+        .read(libraryCloudProvider)
+        .items
+        .where((it) {
+          final local = it.localRoot;
+          return local != null &&
+              p.equals(p.normalize(p.absolute(local)), normDir);
+        })
+        .firstOrNull;
+    final isCloudSynced =
+        cloudItem != null && cloudItem.version > 0 && !cloudItem.deleted;
+
+    var deleteExternalFiles = false;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, update) {
+          final theme = FluentTheme.of(ctx);
+          final muted = theme.resources.textFillColorSecondary;
+          final title = isExternalDirectRoot && !deleteExternalFiles
+              ? '移除文档库「${lib.name}」？'
+              : '删除文档库「${lib.name}」？';
+          final String body;
+          if (isExternalDirectRoot) {
+            body = isCloudSynced
+                ? '将从文档库列表移除，并将当前账号云端副本移入回收站（30 天内可在「设置 → 学习同步」恢复）。默认保留磁盘上的原始文件夹。'
+                : '将从文档库列表移除该文件夹，默认保留磁盘上的原始文件。';
+          } else if (isCloudCache) {
+            body = isCloudSynced
+                ? '该文档库已同步到当前账号，删除后将移入账号回收站（30 天内可在「设置 → 学习同步」恢复），并清理本机索引。'
+                : '将删除该文档库的本机缓存副本与向量索引，此操作不可恢复。';
+          } else if (isCloudSynced) {
+            body =
+                '将把云端副本移入账号回收站（30 天内可在「设置 → 学习同步」恢复），并删除本机文件夹与向量索引。';
+          } else {
+            body = '将永久删除该文档库的本机文件及向量索引，此操作不可恢复。';
+          }
+          final actionLabel = isExternalDirectRoot && !deleteExternalFiles
+              ? '移除'
+              : '删除文档库';
+          return ContentDialog(
+            title: Text(title),
+            content: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(body),
+                  const SizedBox(height: 8),
+                  Text(
+                    normDir,
+                    style: TextStyle(fontSize: 12, color: muted),
+                  ),
+                  if (isExternalDirectRoot) ...[
+                    const SizedBox(height: 12),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Checkbox(
+                          checked: deleteExternalFiles,
+                          onChanged: (v) =>
+                              update(() => deleteExternalFiles = v == true),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: GestureDetector(
+                            onTap: () => update(
+                              () => deleteExternalFiles = !deleteExternalFiles,
+                            ),
+                            child: Text(
+                              '同时永久删除磁盘上的本地文件夹（不可恢复）',
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: deleteExternalFiles
+                                    ? theme.resources.systemFillColorCritical
+                                    : null,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              Button(
+                onPressed: () => Navigator.of(ctx).pop(false),
+                child: const Text('取消'),
+              ),
+              FilledButton(
+                style: ButtonStyle(
+                  backgroundColor: WidgetStatePropertyAll(
+                    theme.resources.systemFillColorCritical,
+                  ),
+                ),
+                onPressed: () => Navigator.of(ctx).pop(true),
+                child: Text(actionLabel),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (confirmed != true || !_ref.mounted) return false;
+
+    final shouldDeleteLocalFiles =
+        !isCloudCache && (!isExternalDirectRoot || deleteExternalFiles);
+
+    _busy = true;
+    try {
+      var deleted = false;
+      await _ref.read(accountTransfersProvider).run(() async {
+        bool current() =>
+            _ref.mounted &&
+            (spaces == null || (space != null && spaces.isCurrent(space)));
+        if (!current()) return;
+
+        if (isCloudSynced) {
+          final session = _ref.read(syncControllerProvider);
+          final token = session.activeToken;
+          if (token == null) {
+            throw StateError('同步会话未就绪，请先在「设置 → 学习同步」恢复连接后再删除');
+          }
+          await _ref
+              .read(libraryCloudProvider.notifier)
+              .changeLibrary(
+                cloudItem,
+                restore: false,
+                url: session.status.serverUrl,
+                token: token,
+                current: current,
+              );
+        }
+
+        if (!current()) return;
+        await _ref
+            .read(libraryCloudProvider.notifier)
+            .detachLocalDirectory(normDir, current: current);
+
+        if (!current()) return;
+        await _ref.read(libraryProvider.notifier).pauseWatcherForMutation();
+
+        if (shouldDeleteLocalFiles) {
+          final target = Directory(normDir);
+          if (target.existsSync()) {
+            await target.delete(recursive: true);
+          }
+          if (isImportedCopy &&
+              p.equals(p.dirname(normRoot), matchedImportContainer)) {
+            final container = Directory(normRoot);
+            if (container.existsSync() &&
+                container.listSync(followLinks: false).isEmpty) {
+              await container.delete();
+            }
+          }
+        }
+
+        if (isImportedCopy || isDirectRoot) {
+          final currentRoots = _ref.read(settingsProvider).libraryRoots;
+          final nextRoots = currentRoots.where((r) {
+            final nr = p.normalize(p.absolute(r));
+            if (p.equals(nr, normDir)) return false;
+            if (isImportedCopy && p.equals(nr, normRoot)) return false;
+            return true;
+          }).toList();
+          if (nextRoots.length != currentRoots.length) {
+            _ref.read(settingsProvider.notifier).set('libraryRoots', nextRoots);
+          }
+        }
+
+        try {
+          final db = _ref.read(databaseProvider).db;
+          db.execute('DELETE FROM chunk WHERE lib_id = ?', [lib.key]);
+          db.execute('DELETE FROM reading_position WHERE lib_id = ?', [
+            lib.key,
+          ]);
+        } catch (e) {
+          Log.warn('cleanup db for deleted library failed: $e');
+        }
+
+        final readingState = _ref.read(readingUiStateProvider);
+        if (readingState.lastLibraryId == lib.key) {
+          readingState.lastLibraryId = null;
+        }
+        if (readingState.lastLocation?['lib'] == lib.key) {
+          readingState.lastLocation = null;
+        }
+        final nav = _ref.read(navigationProvider);
+        if (nav.view == AppView.reader &&
+            (nav.location?.libKey == lib.key || nav.page?.lib.dir == lib.dir)) {
+          _ref.read(navigationProvider.notifier).goHome(push: false);
+        }
+
+        await _ref.read(libraryProvider.notifier).reload();
+        deleted = true;
+      });
+      if (deleted) {
+        _notice(
+          isExternalDirectRoot && !deleteExternalFiles
+              ? '已移除文档库「${lib.name}」'
+              : '已删除文档库「${lib.name}」',
+        );
+      }
+      return deleted;
+    } catch (error, stack) {
+      Log.error('delete library failed', error, stack);
+      if (_ref.mounted) {
+        await _ref.read(libraryProvider.notifier).reload();
+      }
+      _notice('删除文档库失败：$error', isError: true);
+      return false;
+    } finally {
+      _busy = false;
+    }
+  }
 
   Future<Directory> _newCacheDirectory() async {
     final space = _ref.read(accountSpaceProvider);

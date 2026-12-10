@@ -116,6 +116,12 @@ class HomeView extends ConsumerWidget {
                             MenuFlyoutItem(text: const Text('生成 manifest'), onPressed: () => _confirmGenerateManifest(context, ref, lib)),
                           MenuFlyoutItem(text: const Text('重建向量索引'), onPressed: () => _rebuildIndex(context, ref, lib)),
                           MenuFlyoutItem(text: const Text('在访达中显示'), onPressed: () => _revealInExplorer(lib.dir)),
+                          const MenuFlyoutSeparator(),
+                          MenuFlyoutItem(
+                            leading: Icon(FluentIcons.delete, size: 14, color: theme.resources.systemFillColorCritical),
+                            text: Text('删除文档库', style: TextStyle(color: theme.resources.systemFillColorCritical)),
+                            onPressed: () => transfer.deleteLibrary(context, lib),
+                          ),
                         ],
                       ),
                     ],
@@ -166,6 +172,7 @@ class HomeView extends ConsumerWidget {
                       : null,
                   onRebuildIndex: () => _rebuildIndex(context, ref, lib),
                   onReveal: () => _revealInExplorer(lib.dir),
+                  onDelete: () => transfer.deleteLibrary(context, lib),
                 ),
               _ImportLibraryCard(onTap: onImportLibrary),
             ],
@@ -249,6 +256,7 @@ class _LibraryCard extends StatefulWidget {
     this.onGenerateManifest,
     required this.onRebuildIndex,
     required this.onReveal,
+    required this.onDelete,
   });
 
   final Library lib;
@@ -262,6 +270,7 @@ class _LibraryCard extends StatefulWidget {
   final VoidCallback? onGenerateManifest;
   final VoidCallback onRebuildIndex;
   final VoidCallback onReveal;
+  final VoidCallback onDelete;
 
   @override
   State<_LibraryCard> createState() => _LibraryCardState();
@@ -307,6 +316,21 @@ class _LibraryCardState extends State<_LibraryCard> {
             leading: const Icon(FluentIcons.folder_open, size: 14),
             text: const Text('在资源管理器中打开'),
             onPressed: widget.onReveal,
+          ),
+          const MenuFlyoutSeparator(),
+          MenuFlyoutItem(
+            leading: Icon(
+              FluentIcons.delete,
+              size: 14,
+              color: FluentTheme.of(ctx).resources.systemFillColorCritical,
+            ),
+            text: Text(
+              '删除文档库',
+              style: TextStyle(
+                color: FluentTheme.of(ctx).resources.systemFillColorCritical,
+              ),
+            ),
+            onPressed: widget.onDelete,
           ),
         ],
       ),

@@ -970,6 +970,26 @@ class _AndroidLibrary extends ConsumerWidget {
                                     onPressed: () =>
                                         transfer.sharePackage(lib, null),
                                   ),
+                                  const MenuFlyoutSeparator(),
+                                  MenuFlyoutItem(
+                                    leading: Icon(
+                                      FluentIcons.delete,
+                                      size: 14,
+                                      color: theme
+                                          .resources
+                                          .systemFillColorCritical,
+                                    ),
+                                    text: Text(
+                                      '删除文档库',
+                                      style: TextStyle(
+                                        color: theme
+                                            .resources
+                                            .systemFillColorCritical,
+                                      ),
+                                    ),
+                                    onPressed: () =>
+                                        transfer.deleteLibrary(context, lib),
+                                  ),
                                 ],
                               ),
                             ),

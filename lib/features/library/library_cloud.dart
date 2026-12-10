@@ -277,4 +277,23 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
       );
     }
   }
+
+  Future<void> detachLocalDirectory(
+    String libraryDir, {
+    required bool Function() current,
+  }) async {
+    final store = _store;
+    if (store == null) return;
+    try {
+      await store.detachLocalDirectory(libraryDir, isCurrent: current);
+    } finally {
+      if (ref.mounted && current()) {
+        state = _snapshot(
+          store,
+          lastSuccess: state.lastSuccess,
+          hasShareInvites: state.hasShareInvites,
+        );
+      }
+    }
+  }
 }
