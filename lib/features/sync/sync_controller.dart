@@ -123,7 +123,7 @@ class SyncBindingChanged implements Exception {
 
 typedef _SyncBinding = ({int generation, String url, String token});
 
-/// 学习数据同步控制器：配对/解绑、推拉同步、SSE 实时通知、断线补拉、每日新卡兜底和冲突处理。
+/// 学习数据同步控制器：配对/解绑、推拉同步、SSE 实时通知、自动退避重试、独立每日新卡通道和冲突处理。
 class SyncController extends ChangeNotifier {
   SyncController({
     required this.db,
@@ -132,10 +132,27 @@ class SyncController extends ChangeNotifier {
     required this.aiClient,
     DateTime Function()? now,
     this.autoConnect = true,
+    bool? autoRetry,
     this.syncLibrary,
     this.syncLibraryChanges,
     this.debounceDuration = const Duration(milliseconds: 150),
-  }) : _now = now ?? DateTime.now {
+    this.retryDelays = const [
+      Duration(seconds: 2),
+      Duration(seconds: 5),
+      Duration(seconds: 10),
+      Duration(seconds: 20),
+      Duration(seconds: 30),
+    ],
+    this.dailyRetryDelays = const [
+      Duration(seconds: 5),
+      Duration(seconds: 10),
+      Duration(seconds: 15),
+      Duration(seconds: 25),
+      Duration(seconds: 30),
+      Duration(seconds: 30),
+    ],
+  })  : _now = now ?? DateTime.now,
+        _autoRetry = autoRetry ?? autoConnect {
     _status = _loadStatusFromDb();
     _dbSub = db.changes.listen(_onDbChanged);
     if (autoConnect && _status.isBound) {
@@ -149,9 +166,12 @@ class SyncController extends ChangeNotifier {
   final LearningAiClient aiClient;
   final DateTime Function() _now;
   final bool autoConnect;
+  final bool _autoRetry;
   final void Function(String url, String token, bool Function() isCurrent)? syncLibrary;
   final void Function(String url, String token, bool Function() isCurrent, {String kind, Set<String>? changedDirs})? syncLibraryChanges;
   final Duration debounceDuration;
+  final List<Duration> retryDelays;
+  final List<Duration> dailyRetryDelays;
 
   late SyncStatus _status;
   SyncStatus get status => _status;
@@ -161,15 +181,25 @@ class SyncController extends ChangeNotifier {
   SyncEventHandle? _sse;
   Timer? _debounce;
   Timer? _reconnectTimer;
+  Timer? _retryTimer;
+  Timer? _dailyRetryTimer;
   int _reconnectAttempt = 0;
+  int _retryAttempt = 0;
+  int _dailyRetryAttempt = 0;
 
   bool _syncing = false;
-  Completer<void>? _syncCompleter;
+  Completer<bool>? _syncCompleter;
+  Future<void>? _dailyCardsInflight;
+  int? _dailyCardsGeneration;
+  bool _pendingDailyCheckOnDebounce = false;
   bool _active = true;
   bool _foreground = true;
   int _bindingGeneration = 0;
   int _sseSerial = 0;
   bool _syncAgain = false;
+  bool _syncAgainNeedsPull = false;
+  bool _syncAgainResetHeld = false;
+  bool _syncAgainScheduleRetry = false;
   bool _disposed = false;
   bool _sseConnected = false;
   int? _ensuredBatchDayKey;
@@ -231,11 +261,27 @@ class SyncController extends ChangeNotifier {
     if (pending != _status.pendingCount || conflicts != _status.conflictCount) {
       _emit(_status.copyWith(pendingCount: pending, conflictCount: conflicts));
     }
+    if (entities.contains('card_batch')) {
+      final dayKey = learningDayKey(_now());
+      if (db.getRecord('card_batch', 'batch-$dayKey') != null) {
+        _ensuredBatchDayKey = dayKey;
+        _resetDailyRetry();
+        if (_status.dailyBatchStatus != 'ready' || _status.dailyBatchError != null) {
+          _emit(_status.copyWith(dailyBatchStatus: 'ready', clearDailyBatchError: true));
+        }
+      }
+    }
     if (entities.contains('sync_outbox') && _foreground && _captureBinding() != null) {
+      const dailyTriggers = {'plan_state', 'plan_version', 'postpone'};
+      if (entities.any(dailyTriggers.contains)) {
+        _pendingDailyCheckOnDebounce = true;
+      }
       _debounce?.cancel();
       _debounce = Timer(debounceDuration, () {
+        final ensureDaily = _pendingDailyCheckOnDebounce;
+        _pendingDailyCheckOnDebounce = false;
         if (_foreground && _captureBinding() != null && db.readyBatch(limit: 1).isNotEmpty) {
-          unawaited(syncNow(includeLibrary: false));
+          unawaited(syncNow(ensureDailyCards: ensureDaily, includeLibrary: false));
         }
       });
     }
@@ -254,21 +300,33 @@ class SyncController extends ChangeNotifier {
 
   void onAppPause() {
     if (!_active || !_foreground) return;
+    final binding = _captureBinding();
+    final hadPendingFlush = binding != null && db.readyBatch(limit: 1).isNotEmpty;
     _foreground = false;
     _debounce?.cancel();
     _reconnectTimer?.cancel();
+    _retryTimer?.cancel();
+    _dailyRetryTimer?.cancel();
     unawaited(_closeSse());
     if (_status.connection == SyncConnectionState.connected || _status.connection == SyncConnectionState.connecting) {
       _emit(_status.copyWith(connection: SyncConnectionState.disconnected));
     }
+    // 切后台/最小化前若仍有刚落盘的闪卡或学习变更，尽力快速推送一次，避免防抖被取消导致未同步。
+    if (hadPendingFlush && !_syncing) {
+      unawaited(_runPushPull(binding, pull: false, resetHeld: false, scheduleRetry: false));
+    }
   }
 
-  /// 应用返回前台时触发补拉。网络恢复时由 SSE 重连补拉。
+  /// 应用返回前台时重置可能半开的复用连接、重建 SSE 并触发补拉。
   Future<void> onAppResume() async {
     if (!_active) return;
     _foreground = true;
     if (_captureBinding() == null) return;
-    if (!_sseConnected) _connectSse();
+    client.resetConnections();
+    _resetSyncRetry();
+    _resetDailyRetry();
+    _reconnectAttempt = 0;
+    _connectSse();
     await syncNow();
   }
 
@@ -345,12 +403,18 @@ class SyncController extends ChangeNotifier {
           final recovered = _reconnectAttempt > 0;
           _sseConnected = true;
           _reconnectAttempt = 0;
+          _resetSyncRetry();
           _emit(_status.copyWith(
             connection: _syncing ? SyncConnectionState.syncing : SyncConnectionState.connected,
             clearError: true,
           ));
-          // 文档、问答、邀请与学习各有游标。断线重连时即使学习游标没变也全量补拉。
-          if (current() && (recovered || ((ev.data['seq'] as num?)?.toInt() ?? 0) > _cursor || db.outboxCount() > 0)) {
+          // 文档、问答、邀请与学习各有游标。断线重连时即使学习游标没变也全量补拉，并检查当日新卡批次。
+          final remoteSeq = (ev.data['seq'] as num?)?.toInt() ?? 0;
+          final dayKey = learningDayKey(_now());
+          final needsDailyCheck = _ensuredBatchDayKey != dayKey &&
+              db.getRecord('card_batch', 'batch-$dayKey') == null &&
+              LearningRepository(db, now: _now).progress() != null;
+          if (current() && (recovered || remoteSeq > _cursor || db.outboxCount() > 0 || needsDailyCheck)) {
             unawaited(syncNow());
           }
         } else if (ev.event == 'change') {
@@ -358,12 +422,12 @@ class SyncController extends ChangeNotifier {
             case 'library' || 'activity':
               onLibraryChanged(kind: ev.data['kind'] as String);
             case 'learning':
-              unawaited(syncNow(includeLibrary: false));
+              unawaited(syncNow(ensureDailyCards: false, includeLibrary: false));
             case 'shares':
               onLibraryChanged(kind: 'shares');
-              unawaited(syncNow(includeLibrary: false));
+              unawaited(syncNow(ensureDailyCards: false, includeLibrary: false));
             default:
-              unawaited(syncNow());
+              unawaited(syncNow(ensureDailyCards: false));
           }
         } else if (ev.event == 'revoked') {
           _handleRevoked('该设备已被服务端撤销，请重新配对');
@@ -392,12 +456,55 @@ class SyncController extends ChangeNotifier {
   }
 
   void _scheduleReconnect() {
-    if (!_foreground || _captureBinding() == null) return;
+    if (!_foreground || _captureBinding() == null || _disposed) return;
     _reconnectTimer?.cancel();
     const delays = [2, 5, 10, 20, 30];
     final sec = delays[_reconnectAttempt.clamp(0, delays.length - 1)];
     _reconnectAttempt++;
     _reconnectTimer = Timer(Duration(seconds: sec), _connectSse);
+  }
+
+  void _scheduleSyncRetry() {
+    if (!_autoRetry || !_foreground || _captureBinding() == null || _disposed || retryDelays.isEmpty) return;
+    _retryTimer?.cancel();
+    final delay = retryDelays[_retryAttempt.clamp(0, retryDelays.length - 1)];
+    _retryAttempt++;
+    _retryTimer = Timer(delay, () {
+      if (_foreground && _captureBinding() != null && !_disposed) {
+        unawaited(syncNow(ensureDailyCards: false, includeLibrary: false));
+      }
+    });
+  }
+
+  void _resetSyncRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryAttempt = 0;
+  }
+
+  void _scheduleDailyRetry(_SyncBinding binding) {
+    if (!_autoRetry ||
+        !_foreground ||
+        !_isCurrent(binding) ||
+        _disposed ||
+        dailyRetryDelays.isEmpty ||
+        _dailyRetryAttempt >= dailyRetryDelays.length) {
+      return;
+    }
+    _dailyRetryTimer?.cancel();
+    final delay = dailyRetryDelays[_dailyRetryAttempt];
+    _dailyRetryAttempt++;
+    _dailyRetryTimer = Timer(delay, () {
+      if (_foreground && _isCurrent(binding) && !_disposed) {
+        unawaited(_ensureDailyCardsLane(binding));
+      }
+    });
+  }
+
+  void _resetDailyRetry() {
+    _dailyRetryTimer?.cancel();
+    _dailyRetryTimer = null;
+    _dailyRetryAttempt = 0;
   }
 
   void _handleRevoked(String message) {
@@ -413,13 +520,22 @@ class SyncController extends ChangeNotifier {
     _bindingGeneration++;
     _debounce?.cancel();
     _reconnectTimer?.cancel();
+    _resetSyncRetry();
+    _resetDailyRetry();
     _reconnectAttempt = 0;
+    _pendingDailyCheckOnDebounce = false;
     unawaited(_closeSse());
     _ensuredBatchDayKey = null;
+    _dailyCardsInflight = null;
+    _dailyCardsGeneration = null;
     _syncAgain = false;
+    _syncAgainNeedsPull = false;
+    _syncAgainResetHeld = false;
+    _syncAgainScheduleRetry = false;
     _syncing = false;
-    _syncCompleter?.complete();
+    final pending = _syncCompleter;
     _syncCompleter = null;
+    if (pending != null && !pending.isCompleted) pending.complete(false);
   }
 
   Future<void> _closeSse() async {
@@ -457,37 +573,72 @@ class SyncController extends ChangeNotifier {
     }
   }
 
-  /// 执行一轮完整的 推送 → 增量拉取 → 每日新卡兜底。
-  /// 拉取期间如果又收到新通知，会在本轮结束后自动再同步一次；重入调用等待本轮结束。
+  /// 执行并行同步：
+  /// 1. 知识库通道并行触发（当 [includeLibrary] 为 true）；
+  /// 2. 学习与闪卡的推送/增量拉取走高频快通道，瞬时失败自动指数退避重试；
+  /// 3. 每日新卡兜底走独立单飞并行通道，AI 生成耗时不阻塞闪卡答题推送与拉取。
   Future<void> syncNow({bool ensureDailyCards = true, bool includeLibrary = true}) async {
     final binding = _captureBinding();
     if (binding == null) return;
     if (includeLibrary) onLibraryChanged();
 
+    final ok = await _runPushPull(
+      binding,
+      pull: true,
+      resetHeld: includeLibrary,
+      scheduleRetry: true,
+    );
+    if (!ok || !ensureDailyCards || !_isCurrent(binding)) return;
+    await _ensureDailyCardsLane(binding);
+  }
+
+  Future<bool> _runPushPull(
+    _SyncBinding binding, {
+    required bool pull,
+    required bool resetHeld,
+    required bool scheduleRetry,
+  }) async {
     if (_syncing) {
       _syncAgain = true;
-      await _syncCompleter?.future;
-      return;
+      if (pull) _syncAgainNeedsPull = true;
+      if (resetHeld) _syncAgainResetHeld = true;
+      if (scheduleRetry) _syncAgainScheduleRetry = true;
+      return await (_syncCompleter?.future ?? Future.value(false));
     }
 
     _syncing = true;
-    final done = Completer<void>();
+    final done = Completer<bool>();
     _syncCompleter = done;
-    _emit(_status.copyWith(connection: SyncConnectionState.syncing, clearError: true));
+    var succeeded = false;
+    var shouldScheduleRetry = scheduleRetry;
+    if (_foreground) {
+      _emit(_status.copyWith(connection: SyncConnectionState.syncing, clearError: true));
+    }
     try {
-      if (includeLibrary) {
-        db.db.execute("UPDATE sync_outbox SET state='pending' WHERE state IN ('upgrade','oversize')");
-      }
+      var shouldPull = pull;
+      var shouldResetHeld = resetHeld;
       do {
         _syncAgain = false;
-        await _pushAll(binding);
-        if (!_isCurrent(binding)) return;
-        await _pullAll(binding);
-        if (!_isCurrent(binding)) return;
-        if (ensureDailyCards) {
-          await _maybeEnsureDailyCards(binding);
-          if (!_isCurrent(binding)) return;
+        _syncAgainNeedsPull = false;
+        if (_syncAgainResetHeld) {
+          shouldResetHeld = true;
+          _syncAgainResetHeld = false;
         }
+        if (_syncAgainScheduleRetry) {
+          shouldScheduleRetry = true;
+          _syncAgainScheduleRetry = false;
+        }
+        if (shouldResetHeld) {
+          db.db.execute("UPDATE sync_outbox SET state='pending' WHERE state IN ('upgrade','oversize')");
+          shouldResetHeld = false;
+        }
+        await _pushAll(binding);
+        if (!_isCurrent(binding)) return false;
+        if (shouldPull) {
+          await _pullAll(binding);
+          if (!_isCurrent(binding)) return false;
+        }
+        shouldPull = _syncAgainNeedsPull || pull;
       } while (_syncAgain);
 
       final held = db.outbox(limit: 1, states: const {'oversize', 'upgrade'}).firstOrNull;
@@ -499,10 +650,20 @@ class SyncController extends ChangeNotifier {
           pendingCount: db.outboxCount(),
           conflictCount: db.conflicts().length,
         ));
-        return;
+        if (db.readyBatch(limit: 1).isNotEmpty && shouldScheduleRetry) {
+          _scheduleSyncRetry();
+        } else {
+          _resetSyncRetry();
+        }
+        return false;
       }
       final syncedAt = _now();
       db.setMeta(_Meta.lastSyncedAt, syncedAt.millisecondsSinceEpoch.toString());
+      if (db.readyBatch(limit: 1).isEmpty) {
+        _resetSyncRetry();
+      } else if (shouldScheduleRetry) {
+        _scheduleSyncRetry();
+      }
       _emit(_status.copyWith(
         connection: _sseConnected ? SyncConnectionState.connected : SyncConnectionState.disconnected,
         lastSyncedAt: syncedAt,
@@ -510,8 +671,10 @@ class SyncController extends ChangeNotifier {
         conflictCount: db.conflicts().length,
         clearError: true,
       ));
+      succeeded = true;
+      return true;
     } on SyncApiException catch (e) {
-      if (!_isCurrent(binding)) return;
+      if (!_isCurrent(binding)) return false;
       if (e.isUnauthorized) {
         _handleRevoked(e.message);
       } else {
@@ -521,22 +684,43 @@ class SyncController extends ChangeNotifier {
           pendingCount: db.outboxCount(),
           conflictCount: db.conflicts().length,
         ));
+        if (shouldScheduleRetry) _scheduleSyncRetry();
       }
+      return false;
     } catch (e) {
-      if (!_isCurrent(binding)) return;
+      if (!_isCurrent(binding)) return false;
       _emit(_status.copyWith(
         connection: SyncConnectionState.error,
         lastError: '同步失败：$e',
         pendingCount: db.outboxCount(),
         conflictCount: db.conflicts().length,
       ));
+      if (shouldScheduleRetry) _scheduleSyncRetry();
+      return false;
     } finally {
       if (identical(_syncCompleter, done)) {
         _syncCompleter = null;
         _syncing = false;
       }
-      if (!done.isCompleted) done.complete();
+      if (!done.isCompleted) done.complete(succeeded);
     }
+  }
+
+  /// 独立单飞的每日新卡兜底通道：不持有 `_syncing` 锁，避免 AI 生成耗时阻塞闪卡答题推送/拉取。
+  Future<void> _ensureDailyCardsLane(_SyncBinding binding) {
+    if (_dailyCardsInflight != null && _dailyCardsGeneration == binding.generation) {
+      return _dailyCardsInflight!;
+    }
+    _dailyCardsGeneration = binding.generation;
+    late final Future<void> task;
+    task = _maybeEnsureDailyCards(binding).whenComplete(() {
+      if (identical(_dailyCardsInflight, task)) {
+        _dailyCardsInflight = null;
+        _dailyCardsGeneration = null;
+      }
+    });
+    _dailyCardsInflight = task;
+    return task;
   }
 
   Future<void> _pushAll(_SyncBinding binding) async {
@@ -702,7 +886,7 @@ class SyncController extends ChangeNotifier {
     }
   }
 
-  /// 检查当日新卡批次：本地尚无且今天未推迟时请求服务端兜底生成。
+  /// 检查当日新卡批次：本地尚无且今天未推迟时请求服务端兜底生成；遇到生成中或瞬时失败自动退避重试。
   Future<void> _maybeEnsureDailyCards(_SyncBinding binding) async {
     if (!_isCurrent(binding)) return;
     final dayKey = learningDayKey(_now());
@@ -711,10 +895,12 @@ class SyncController extends ChangeNotifier {
     final localBatch = db.getRecord('card_batch', 'batch-$dayKey');
     if (localBatch != null) {
       _ensuredBatchDayKey = dayKey;
+      _resetDailyRetry();
       _emit(_status.copyWith(dailyBatchStatus: 'ready', clearDailyBatchError: true));
       return;
     }
     if (progress.paused || progress.postponedToday || progress.actualDay == null) {
+      _resetDailyRetry();
       _emit(_status.copyWith(dailyBatchStatus: 'skipped', clearDailyBatchError: true));
       return;
     }
@@ -729,11 +915,26 @@ class SyncController extends ChangeNotifier {
       ));
       if (batch.status == 'ready') {
         _ensuredBatchDayKey = dayKey;
-        await _pullAll(binding);
+        _resetDailyRetry();
+        await _runPushPull(binding, pull: true, resetHeld: false, scheduleRetry: true);
+      } else if (batch.status == 'skipped') {
+        _resetDailyRetry();
+      } else if (batch.status == 'generating' ||
+          (batch.status == 'failed' && batch.error != 'no_plan' && batch.error != 'paused')) {
+        _scheduleDailyRetry(binding);
       }
+    } on SyncApiException catch (e) {
+      if (!_isCurrent(binding)) return;
+      if (e.isUnauthorized) {
+        _handleRevoked(e.message);
+        return;
+      }
+      _emit(_status.copyWith(dailyBatchStatus: 'failed', dailyBatchError: e.message));
+      _scheduleDailyRetry(binding);
     } catch (e) {
       if (_isCurrent(binding)) {
         _emit(_status.copyWith(dailyBatchStatus: 'failed', dailyBatchError: '$e'));
+        _scheduleDailyRetry(binding);
       }
     }
   }
@@ -743,6 +944,7 @@ class SyncController extends ChangeNotifier {
     final binding = _captureBinding();
     if (binding == null) return null;
     _ensuredBatchDayKey = null;
+    _resetDailyRetry();
     final res = await aiClient.ensureDailyCards(serverUrl: binding.url, token: binding.token);
     if (!_isCurrent(binding)) return null;
     _emit(_status.copyWith(
@@ -750,7 +952,12 @@ class SyncController extends ChangeNotifier {
       dailyBatchError: res.error,
       clearDailyBatchError: res.error == null,
     ));
-    if (res.status == 'ready') await syncNow(ensureDailyCards: false, includeLibrary: false);
+    if (res.status == 'ready') {
+      _ensuredBatchDayKey = learningDayKey(_now());
+      await syncNow(ensureDailyCards: false, includeLibrary: false);
+    } else if (res.status == 'generating') {
+      _scheduleDailyRetry(binding);
+    }
     return _isCurrent(binding) ? res : null;
   }
 

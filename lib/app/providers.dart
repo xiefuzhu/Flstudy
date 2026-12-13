@@ -51,7 +51,11 @@ final reviewRepositoryProvider = Provider<ReviewRepository>((ref) {
   );
 });
 
-final syncClientProvider = Provider<SyncClient>((ref) => SyncClient());
+final syncClientProvider = Provider<SyncClient>((ref) {
+  final client = SyncClient();
+  ref.onDispose(client.close);
+  return client;
+});
 
 final learningAiClientProvider = Provider<LearningAiClient>((ref) {
   return LearningAiClient(ref.watch(syncClientProvider));

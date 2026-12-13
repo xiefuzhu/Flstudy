@@ -30,8 +30,14 @@ class _FakeSyncServer {
 
   /// 故障注入钩子。
   bool dropNextPushResponseAfterCommit = false;
+  int failNextPushCount = 0;
   Completer<void>? holdNextPush;
   Completer<void>? holdNextPull;
+  Completer<void>? dailyEnsureEntered;
+  Completer<void>? holdNextDailyEnsure;
+  final List<Map<String, Object?>> queuedDailyEnsureResponses = [];
+  int dailyEnsureCallCount = 0;
+  int sseOpenCount = 0;
   int pullCallCount = 0;
   int pushCallCount = 0;
   DateTime now = DateTime.utc(2026, 12, 18, 1, 0); // 上海 2026-12-18 09:00
@@ -117,6 +123,7 @@ class _FakeSyncServer {
     final acc = info.accountId;
 
     if (req.method == 'GET' && path == '/v1/events') {
+      sseOpenCount++;
       req.response.statusCode = 200;
       req.response.headers.set('content-type', 'text/event-stream; charset=utf-8');
       req.response.headers.set('cache-control', 'no-store');
@@ -132,6 +139,12 @@ class _FakeSyncServer {
 
     if (req.method == 'POST' && path == '/v1/sync/push') {
       pushCallCount++;
+      if (failNextPushCount > 0) {
+        failNextPushCount--;
+        await utf8.decoder.bind(req).join();
+        _send(req.response, 503, {'error': '临时服务不可用'});
+        return;
+      }
       final body = jsonDecode(await utf8.decoder.bind(req).join()) as Map<String, dynamic>;
       final ops = (body['ops'] as List).cast<Map<String, dynamic>>();
       final results = <Map<String, Object?>>[];
@@ -325,7 +338,37 @@ class _FakeSyncServer {
     }
 
     if (req.method == 'POST' && path == '/v1/daily-cards/ensure') {
-      _send(req.response, 200, {'day_key': learningDayKey(now), 'status': 'skipped', 'card_ids': []});
+      dailyEnsureCallCount++;
+      final entered = dailyEnsureEntered;
+      if (entered != null && !entered.isCompleted) entered.complete();
+      final gate = holdNextDailyEnsure;
+      if (gate != null) {
+        holdNextDailyEnsure = null;
+        await gate.future;
+      }
+      final body = queuedDailyEnsureResponses.isNotEmpty
+          ? queuedDailyEnsureResponses.removeAt(0)
+          : <String, Object?>{'day_key': learningDayKey(now), 'status': 'skipped', 'card_ids': []};
+      if (body['status'] == 'ready') {
+        final dk = (body['day_key'] as num?)?.toInt() ?? learningDayKey(now);
+        final cardIds = (body['card_ids'] as List?) ?? const [];
+        final nextSeq = (seqByAccount[acc] ?? 0) + 1;
+        seqByAccount[acc] = nextSeq;
+        recordsByAccount.putIfAbsent(acc, () => {})['card_batch/batch-$dk'] = {
+          'entity': 'card_batch',
+          'id': 'batch-$dk',
+          'version': 1,
+          'deleted': false,
+          'data': {
+            'day_key': dk,
+            'card_ids_json': jsonEncode(cardIds),
+            'status': 'ready',
+            'created_at': 1,
+          },
+          'seq': nextSeq,
+        };
+      }
+      _send(req.response, 200, body);
       return;
     }
 
@@ -676,5 +719,163 @@ void main() {
     expect(dbA.getRecord('deck', 'remote'), isNull);
     expect(dbB.meta('cursor'), '43');
     expect(dbB.getRecord('deck', 'remote'), isNull);
+  });
+
+  test('闪卡推送遇瞬时 503 后自动退避重试成功，无需手动重新同步', () async {
+    final db = LearningDatabase.inMemory();
+    final client = SyncClient();
+    final sync = SyncController(
+      db: db,
+      credentials: MemoryCredentialStore(),
+      client: client,
+      aiClient: LearningAiClient(client),
+      now: () => server.now,
+      autoConnect: true,
+      autoRetry: true,
+      debounceDuration: const Duration(milliseconds: 20),
+      retryDelays: const [Duration(milliseconds: 50), Duration(milliseconds: 80)],
+    );
+    addTearDown(() {
+      sync.dispose();
+      client.close();
+      db.close();
+    });
+
+    await sync.pair(serverUrl: server.baseUrl, code: server.issueCode('me'), deviceName: '手机', uploadLocalData: false);
+    await _waitUntil(() => sync.status.connection == SyncConnectionState.connected);
+
+    DeckRepository(db, now: () => server.now).createDeck('测试卡组', id: 'd1');
+    DeckRepository(db, now: () => server.now).saveCard(id: 'c1', deckId: 'd1', front: 'Q1', back: 'A1');
+    await _waitUntil(() => db.outboxCount() == 0);
+
+    // 注入 2 次连续 503 瞬时失败，模拟弱网/代理抖动；不应需要手动点同步
+    server.failNextPushCount = 2;
+    final rev = ReviewRepository(db, now: () => server.now);
+    final sess = rev.startSession();
+    rev.submitRating(sessionId: sess, cardId: 'c1', actionToken: 'retry-act-1', rating: Rating.familiar);
+
+    await _waitUntil(() => db.outboxCount() == 0 && server.recordsByAccount['me']?['review_state/c1'] != null);
+    expect(sync.status.connection, SyncConnectionState.connected);
+    expect(sync.status.lastError, isNull);
+  });
+
+  test('每日新卡 AI 生成阻塞期间闪卡答题仍并行实时推送，且 generating 自动重试收口', () async {
+    final db = LearningDatabase.inMemory();
+    final client = SyncClient();
+    final sync = SyncController(
+      db: db,
+      credentials: MemoryCredentialStore(),
+      client: client,
+      aiClient: LearningAiClient(client),
+      now: () => server.now,
+      autoConnect: true,
+      autoRetry: true,
+      debounceDuration: const Duration(milliseconds: 20),
+      retryDelays: const [Duration(milliseconds: 40)],
+      dailyRetryDelays: const [Duration(milliseconds: 60), Duration(milliseconds: 60)],
+    );
+    addTearDown(() {
+      sync.dispose();
+      client.close();
+      db.close();
+    });
+
+    final repo = LearningRepository(db, now: () => server.now);
+    final sampleMd = File('test/fixtures/sample_plan.md').readAsStringSync();
+    final plan = repo.importPlan(sampleMd);
+    repo.selectPlan(plan.id, learningDayKey(server.now));
+    DeckRepository(db, now: () => server.now).createDeck('测试卡组', id: 'd1');
+    DeckRepository(db, now: () => server.now).saveCard(id: 'c1', deckId: 'd1', front: 'Q1', back: 'A1');
+
+    final ensureEntered = Completer<void>();
+    final ensureGate = Completer<void>();
+    final dayKey = learningDayKey(server.now);
+    server.dailyEnsureEntered = ensureEntered;
+    server.holdNextDailyEnsure = ensureGate;
+    server.queuedDailyEnsureResponses.addAll([
+      {'day_key': dayKey, 'status': 'generating', 'card_ids': <String>[]},
+      {'day_key': dayKey, 'status': 'ready', 'card_ids': <String>['daily-$dayKey-1']},
+    ]);
+
+    final pairFuture = sync.pair(
+      serverUrl: server.baseUrl,
+      code: server.issueCode('me'),
+      deviceName: '平板',
+      uploadLocalData: true,
+    );
+    await ensureEntered.future;
+
+    // 每日新卡 AI 接口仍处于阻塞态，但此时答题必须能立即并行推送，不等待 AI 返回
+    final rev = ReviewRepository(db, now: () => server.now);
+    final sess = rev.startSession();
+    rev.submitRating(sessionId: sess, cardId: 'c1', actionToken: 'parallel-act-1', rating: Rating.familiar);
+    await _waitUntil(() => server.recordsByAccount['me']?['review_state/c1'] != null);
+    expect(ensureGate.isCompleted, isFalse);
+
+    ensureGate.complete();
+    await pairFuture;
+
+    await _waitUntil(() => sync.status.dailyBatchStatus == 'ready' && db.getRecord('card_batch', 'batch-$dayKey') != null);
+    expect(server.dailyEnsureCallCount, greaterThanOrEqualTo(2));
+  });
+
+  test('答完闪卡立刻切后台（防抖尚未触发）仍尽力补推，不丢失云端同步', () async {
+    final db = LearningDatabase.inMemory();
+    final client = SyncClient();
+    final sync = SyncController(
+      db: db,
+      credentials: MemoryCredentialStore(),
+      client: client,
+      aiClient: LearningAiClient(client),
+      now: () => server.now,
+      autoConnect: true,
+      debounceDuration: const Duration(seconds: 5),
+    );
+    addTearDown(() {
+      sync.dispose();
+      client.close();
+      db.close();
+    });
+
+    await sync.pair(serverUrl: server.baseUrl, code: server.issueCode('me'), deviceName: '手机', uploadLocalData: false);
+    await _waitUntil(() => sync.status.connection == SyncConnectionState.connected);
+
+    DeckRepository(db, now: () => server.now).createDeck('测试卡组', id: 'd1');
+    DeckRepository(db, now: () => server.now).saveCard(id: 'c1', deckId: 'd1', front: 'Q1', back: 'A1');
+    await sync.syncNow(ensureDailyCards: false, includeLibrary: false);
+
+    final rev = ReviewRepository(db, now: () => server.now);
+    final sess = rev.startSession();
+    rev.submitRating(sessionId: sess, cardId: 'c1', actionToken: 'pause-act-1', rating: Rating.familiar);
+    // 在 5 秒防抖到期前立刻切后台，onAppPause 应尽力补推而不是丢弃待发闪卡
+    sync.onAppPause();
+
+    await _waitUntil(() => db.outboxCount() == 0 && server.recordsByAccount['me']?['review_state/c1'] != null);
+  });
+
+  test('SSE 心跳超时看门狗自动检测静默断连并重建实时连接', () async {
+    final db = LearningDatabase.inMemory();
+    final client = SyncClient(sseIdleTimeout: const Duration(milliseconds: 180));
+    final sync = SyncController(
+      db: db,
+      credentials: MemoryCredentialStore(),
+      client: client,
+      aiClient: LearningAiClient(client),
+      now: () => server.now,
+      autoConnect: true,
+    );
+    addTearDown(() {
+      sync.dispose();
+      client.close();
+      db.close();
+    });
+
+    await sync.pair(serverUrl: server.baseUrl, code: server.issueCode('me'), deviceName: '电脑', uploadLocalData: false);
+    await _waitUntil(() => sync.status.connection == SyncConnectionState.connected);
+    expect(server.sseOpenCount, 1);
+    // FakeServer 不发 : ping，超过 180ms 后心跳看门狗应主动断开并触发重连
+    await _waitUntil(() => sync.status.connection == SyncConnectionState.disconnected);
+    expect(sync.status.lastError, contains('心跳超时'));
+    await _waitUntil(() => server.sseOpenCount >= 2 && sync.status.connection == SyncConnectionState.connected);
   });
 }

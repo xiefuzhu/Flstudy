@@ -161,15 +161,37 @@ String normalizeServerUrl(String url) {
   return parsed.normalizePath().toString().replaceAll(RegExp(r'/+$'), '');
 }
 
-/// 版本化同步 HTTP + SSE 客户端。
+/// 版本化同步 HTTP + SSE 客户端（JSON 请求复用持久连接池，SSE 带心跳超时看门狗）。
 class SyncClient {
   SyncClient({
     http.Client Function()? clientFactory,
     this.requestTimeout = const Duration(seconds: 20),
-  }) : _clientFactory = clientFactory ?? http.Client.new;
+    this.sseIdleTimeout = const Duration(seconds: 65),
+  })  : _customClientFactory = clientFactory,
+        _clientFactory = clientFactory ?? http.Client.new;
 
+  final http.Client Function()? _customClientFactory;
   final http.Client Function() _clientFactory;
   final Duration requestTimeout;
+
+  /// SSE 心跳超时阈值（服务端默认每 25s 发送 `: ping`）；超时后判定连接半开并主动触发重连。
+  final Duration? sseIdleTimeout;
+
+  http.Client? _sharedClient;
+  bool _closed = false;
+
+  /// 丢弃可能已半开的复用连接（如息屏/切网恢复前台时），下次请求会自动重建连接池。
+  void resetConnections() {
+    final client = _sharedClient;
+    _sharedClient = null;
+    client?.close();
+  }
+
+  /// 释放复用的 HTTP 连接池。
+  void close() {
+    _closed = true;
+    resetConnections();
+  }
 
   Future<Map<String, Object?>> healthz(String serverUrl) =>
       _jsonRequest(serverUrl, 'GET', '/healthz');
@@ -261,7 +283,27 @@ class SyncClient {
   }) {
     final client = _clientFactory();
     StreamSubscription<String>? sub;
+    Timer? idleTimer;
     var closed = false;
+
+    void cancelIdleTimer() {
+      idleTimer?.cancel();
+      idleTimer = null;
+    }
+
+    void resetIdleTimer() {
+      cancelIdleTimer();
+      final limit = sseIdleTimeout;
+      if (closed || limit == null || limit <= Duration.zero) return;
+      idleTimer = Timer(limit, () {
+        if (closed) return;
+        closed = true;
+        cancelIdleTimer();
+        unawaited(sub?.cancel());
+        client.close();
+        onError(TimeoutException('实时连接心跳超时'));
+      });
+    }
 
     Future<void> start() async {
       try {
@@ -286,9 +328,12 @@ class SyncClient {
           return;
         }
 
+        resetIdleTimer();
         var buf = '';
         sub = resp.stream.transform(utf8.decoder).listen(
           (chunk) {
+            if (closed) return;
+            resetIdleTimer();
             buf += chunk.replaceAll('\r\n', '\n');
             while (true) {
               final idx = buf.indexOf('\n\n');
@@ -316,15 +361,30 @@ class SyncClient {
             }
           },
           onError: (Object e) {
-            if (!closed) onError(e);
+            cancelIdleTimer();
+            client.close();
+            if (!closed) {
+              closed = true;
+              onError(e);
+            }
           },
           onDone: () {
-            if (!closed) onDone();
+            cancelIdleTimer();
+            client.close();
+            if (!closed) {
+              closed = true;
+              onDone();
+            }
           },
           cancelOnError: true,
         );
       } catch (e) {
-        if (!closed) onError(e);
+        cancelIdleTimer();
+        client.close();
+        if (!closed) {
+          closed = true;
+          onError(e);
+        }
       }
     }
 
@@ -332,6 +392,7 @@ class SyncClient {
 
     return SyncEventHandle(() async {
       closed = true;
+      cancelIdleTimer();
       await sub?.cancel();
       client.close();
     });
@@ -359,7 +420,8 @@ class SyncClient {
     final base = normalizeServerUrl(serverUrl);
     if (base.isEmpty) throw SyncApiException(0, '未配置同步服务地址');
     final uri = Uri.parse('$base$path');
-    final client = _clientFactory();
+    final ownClient = _customClientFactory != null || _closed;
+    final client = ownClient ? _clientFactory() : (_sharedClient ??= http.Client());
     try {
       final headers = <String, String>{
         'accept': 'application/json',
@@ -386,7 +448,7 @@ class SyncClient {
       }
       return decoded ?? const {};
     } finally {
-      client.close();
+      if (ownClient) client.close();
     }
   }
 }
