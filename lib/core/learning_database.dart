@@ -58,6 +58,9 @@ class OutboxOp {
     required this.kind,
     required this.payload,
     required this.state,
+    required this.baseVersion,
+    this.predecessorId,
+    this.groupId,
   });
 
   final int seq;
@@ -69,8 +72,11 @@ class OutboxOp {
   final String kind;
   final Map<String, Object?> payload;
 
-  /// `pending` 未发送、`inflight` 已发送未确认、`conflict` 等待用户处理。
+  /// `pending` 待发送、`inflight` 等待回执、`conflict` 等待处理、`oversize` 超限、`upgrade` 等待升级。
   final String state;
+  final int baseVersion;
+  final String? predecessorId;
+  final String? groupId;
 
   /// 用于基础版本串联和冲突阻塞的记录键。答题操作串联在对应卡片的排程状态上。
   String get chainKey => kind == 'review' ? 'review_state/${payload['card_id']}' : '$entity/$recordId';
@@ -82,7 +88,7 @@ class LearningDatabase {
 
   final Database db;
 
-  static const int schemaVersion = 4;
+  static const int schemaVersion = 5;
 
   static const _instanceColumns = {
     'plan_state': ['instance_id', 'pauses_json', 'revision_from', 'revision_mapping'],
@@ -193,11 +199,51 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
           if (!existing.contains(column)) db.execute('ALTER TABLE $entity ADD COLUMN $column');
         }
       }
+      if (current < 5) _migrateOutbox();
       db.execute(
         "INSERT OR REPLACE INTO schema_meta(key, value) VALUES('schema_version', ?)",
         [schemaVersion.toString()],
       );
     });
+  }
+
+  void _migrateOutbox() {
+    db.execute('''
+ALTER TABLE sync_outbox ADD COLUMN base_version INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE sync_outbox ADD COLUMN predecessor_id TEXT;
+ALTER TABLE sync_outbox ADD COLUMN group_id TEXT;
+ALTER TABLE sync_outbox ADD COLUMN chain_key TEXT NOT NULL DEFAULT '';
+CREATE INDEX idx_outbox_chain ON sync_outbox(chain_key, seq);
+CREATE INDEX idx_outbox_group ON sync_outbox(group_id) WHERE group_id IS NOT NULL;
+CREATE INDEX idx_outbox_prev ON sync_outbox(predecessor_id) WHERE predecessor_id IS NOT NULL;
+ALTER TABLE sync_conflict ADD COLUMN group_id TEXT;
+DROP INDEX IF EXISTS uq_conflict_record;
+CREATE UNIQUE INDEX uq_conflict_record ON sync_conflict(entity, record_id, source);
+''');
+    // 旧队列保持原有 op_id 和顺序。历史操作没有单独保存版本，按迁移时已知的远端基线恢复。
+    final last = <String, String>{};
+    for (final row in db.select('SELECT * FROM sync_outbox ORDER BY seq')) {
+      final op = _readOp(row);
+      final entity = op.kind == 'review' ? 'review_state' : op.entity;
+      final id = op.kind == 'review' ? op.payload['card_id'] as String : op.recordId;
+      final base = serverVersionOf(entity, id);
+      db.execute('UPDATE sync_outbox SET chain_key=?, base_version=?, predecessor_id=? WHERE seq=?',
+          [op.chainKey, base, last[op.chainKey], op.seq]);
+      last[op.chainKey] = op.opId;
+    }
+  }
+
+  String? _revisionGroup;
+
+  /// 路线版本、继承记录、修订映射与活跃指针必须一起提交。
+  void revisionTransaction(void Function() body) {
+    if (_revisionGroup != null) throw StateError('不能嵌套路线修订');
+    _revisionGroup = newId('revision');
+    try {
+      transaction(body);
+    } finally {
+      _revisionGroup = null;
+    }
   }
 
   // ---- 事务与变更通知 ----
@@ -338,42 +384,68 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
   /// 登记待同步操作。同一记录尚未发送的操作合并为最新内容（不会合并已发送未确认的操作，以免破坏幂等）。
   void enqueueOp({required String entity, required String recordId, required String kind, required Map<String, Object?> payload}) {
     final json = jsonEncode(payload);
-    if (kind != 'review') {
-      final rs = db.select(
-        "SELECT seq FROM sync_outbox WHERE entity=? AND record_id=? AND state='pending' AND kind<>'review' "
-        'AND seq = (SELECT MAX(seq) FROM sync_outbox WHERE entity=? AND record_id=?)',
-        [entity, recordId, entity, recordId],
+    final baseEntity = kind == 'review' ? 'review_state' : entity;
+    final baseId = kind == 'review' ? payload['card_id'] as String : recordId;
+    final key = '$baseEntity/$baseId';
+    final prior = db.select('SELECT * FROM sync_outbox WHERE chain_key=? ORDER BY seq DESC LIMIT 1', [key]).firstOrNull;
+    // 不把新修订合并进上一组，也不覆盖已经发出的请求。
+    if (kind != 'review' && prior != null && prior['kind'] != 'review' &&
+        prior['group_id'] == _revisionGroup && (prior['state'] == 'pending' || prior['state'] == 'oversize')) {
+      // 413 明确拒绝了整个请求，允许直接缩短过大的内容后重新提交。
+      db.execute("UPDATE sync_outbox SET kind=?, payload=?, state='pending' WHERE seq=?", [kind, json, prior['seq']]);
+    } else {
+      db.execute(
+        'INSERT INTO sync_outbox(op_id,entity,record_id,kind,payload,state,created_at,base_version,predecessor_id,group_id,chain_key) '
+        'VALUES(?,?,?,?,?,?,?,?,?,?,?)',
+        [newId('op'), entity, recordId, kind, json, 'pending', _nowMs(), serverVersionOf(baseEntity, baseId),
+          prior?['op_id'], _revisionGroup, key],
       );
-      if (rs.isNotEmpty) {
-        db.execute('UPDATE sync_outbox SET kind=?, payload=? WHERE seq=?', [kind, json, rs.first['seq']]);
-        markChanged('sync_outbox');
-        return;
-      }
     }
-    db.execute(
-      'INSERT INTO sync_outbox(op_id, entity, record_id, kind, payload, state, created_at) VALUES(?,?,?,?,?,?,?)',
-      [newId('op'), entity, recordId, kind, json, 'pending', _nowMs()],
-    );
     markChanged('sync_outbox');
   }
 
-  List<OutboxOp> outbox({int limit = 200, Set<String> states = const {'pending', 'inflight'}}) {
-    final rs = db.select(
-      'SELECT * FROM sync_outbox WHERE state IN (${states.map((_) => '?').join(',')}) ORDER BY seq LIMIT ?',
-      [...states, limit],
-    );
-    return [
-      for (final r in rs)
-        OutboxOp(
-          seq: r['seq'] as int,
-          opId: r['op_id'] as String,
-          entity: r['entity'] as String,
-          recordId: r['record_id'] as String,
-          kind: r['kind'] as String,
-          payload: (jsonDecode(r['payload'] as String) as Map).cast<String, Object?>(),
-          state: r['state'] as String,
-        ),
-    ];
+  static OutboxOp _readOp(Row r) => OutboxOp(
+    seq: r['seq'] as int,
+    opId: r['op_id'] as String,
+    entity: r['entity'] as String,
+    recordId: r['record_id'] as String,
+    kind: r['kind'] as String,
+    payload: (jsonDecode(r['payload'] as String) as Map).cast<String, Object?>(),
+    state: r['state'] as String,
+    baseVersion: r['base_version'] as int,
+    predecessorId: r['predecessor_id'] as String?,
+    groupId: r['group_id'] as String?,
+  );
+
+  List<OutboxOp> outbox({int limit = 200, Set<String> states = const {'pending', 'inflight'}}) => db.select(
+    'SELECT * FROM sync_outbox WHERE state IN (${states.map((_) => '?').join(',')}) ORDER BY seq LIMIT ?',
+    [...states, limit],
+  ).map(_readOp).toList();
+
+  /// 在限量前排除已阻塞链，以及任何依赖这些链的修订。原子组独占一个请求。
+  List<OutboxOp> readyBatch({int limit = 100}) {
+    final rows = db.select('''
+WITH RECURSIVE blocked(chain_key) AS (
+  SELECT chain_key FROM sync_outbox WHERE state NOT IN ('pending','inflight')
+  UNION
+  SELECT member.chain_key FROM blocked
+    JOIN sync_outbox held ON held.chain_key = blocked.chain_key AND held.group_id IS NOT NULL
+    JOIN sync_outbox member ON member.group_id = held.group_id
+)
+SELECT * FROM sync_outbox WHERE chain_key NOT IN (SELECT chain_key FROM blocked)
+ORDER BY seq LIMIT ?
+''', [limit]);
+    if (rows.isEmpty) return [];
+    final group = rows.first['group_id'];
+    if (group == null) return rows.takeWhile((row) => row['group_id'] == null).map(_readOp).toList();
+    return db.select('SELECT * FROM sync_outbox WHERE group_id=? ORDER BY seq', [group]).map(_readOp).toList();
+  }
+
+  /// 只有自己的成功回执才可以推进后继操作的基线。已落后的答题分支永久只记历史。
+  void acknowledge(OutboxOp op, int version) {
+    db.execute('UPDATE sync_outbox SET base_version=?, predecessor_id=NULL WHERE predecessor_id=?',
+        [version, op.opId]);
+    removeOp(op.seq);
   }
 
   int outboxCount() => db.select("SELECT COUNT(*) AS n FROM sync_outbox WHERE state<>'conflict'").first['n'] as int;
@@ -381,12 +453,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
   /// 某记录（按 chainKey）是否还有未确认或冲突中的本地操作。
   bool hasLocalOps(String entity, String recordId) {
     if (entity == 'review_state') {
-      final rs = db.select(
-        "SELECT 1 FROM sync_outbox WHERE (entity='review_state' AND record_id=?) "
-        "OR (kind='review' AND json_extract(payload, '\$.card_id')=?) LIMIT 1",
-        [recordId, recordId],
-      );
-      return rs.isNotEmpty;
+      return db.select('SELECT 1 FROM sync_outbox WHERE chain_key=? LIMIT 1', ['$entity/$recordId']).isNotEmpty;
     }
     return db.select('SELECT 1 FROM sync_outbox WHERE entity=? AND record_id=? LIMIT 1', [entity, recordId]).isNotEmpty;
   }
@@ -417,11 +484,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
     required int serverVersion,
     String? message,
     String source = 'sync',
+    String? groupId,
   }) {
     db.execute(
-      'INSERT OR REPLACE INTO sync_conflict(entity, record_id, local_json, server_json, server_version, message, source, created_at) '
-      'VALUES(?,?,?,?,?,?,?,?)',
-      [entity, recordId, jsonEncode(local), jsonEncode(server), serverVersion, message, source, _nowMs()],
+      'INSERT OR REPLACE INTO sync_conflict(entity, record_id, local_json, server_json, server_version, message, source, created_at, group_id) '
+      'VALUES(?,?,?,?,?,?,?,?,?)',
+      [entity, recordId, jsonEncode(local), jsonEncode(server), serverVersion, message, source, _nowMs(), groupId],
     );
     markChanged('sync_conflict');
   }
@@ -438,8 +506,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
     if (db.updatedRows > 0) markChanged('sync_conflict');
   }
 
-  void deleteConflict(String entity, String recordId) {
-    db.execute('DELETE FROM sync_conflict WHERE entity=? AND record_id=?', [entity, recordId]);
+  void deleteConflict(String entity, String recordId, {String source = 'sync'}) {
+    db.execute('DELETE FROM sync_conflict WHERE entity=? AND record_id=? AND source=?', [entity, recordId, source]);
     markChanged('sync_conflict');
   }
 

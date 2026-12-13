@@ -1,6 +1,5 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -11,7 +10,7 @@ import '../../../app/theme.dart';
 import '../../../core/app_info.dart';
 import '../../../core/paths.dart';
 import '../../ai/index/embed_indexer.dart';
-import '../../library/android_library_import.dart';
+import '../../library/library_root_picker.dart';
 import '../../library/library_controller.dart';
 import '../../library/library_transfer.dart';
 import '../../sync/account_scope.dart';
@@ -669,7 +668,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: Text(
-            '可直接指定任意本机文件夹（支持空文件夹或单个文档库目录），放入 Markdown 或由 AI 写入教程后会自动加载。',
+            '可直接指定任意本机文件夹（支持空文件夹或单个文档库目录），放入 Markdown 或由 AI 写入教程后会自动加载。已绑定账号时会自动双向同步，移除目录将解绑并保留原件。',
             style: TextStyle(fontSize: 12.5, color: FluentTheme.of(context).resources.textFillColorSecondary),
           ),
         ),
@@ -701,30 +700,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             FilledButton(
               key: const ValueKey('settings-add-library-root-btn'),
               onPressed: () async {
-                if (_mobile) {
-                  await importAndroidLibrary(ref, context);
-                  return;
-                }
-                final dir = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库文件夹（支持空文件夹）');
-                if (!mounted || dir == null || dir.trim().isEmpty) return;
-                final norm = dir.replaceAll('\\', '/');
-                if (roots.any((r) => r.toLowerCase() == norm.toLowerCase())) {
-                  ref.read(noticeProvider.notifier).show('该文档库文件夹已在列表中：$norm');
-                  return;
-                }
-                ctl.set('libraryRoots', [...roots, norm]);
-                final updated = ref.read(settingsProvider).libraryRoots;
-                if (updated.any((r) => r.toLowerCase() == norm.toLowerCase())) {
-                  ref.read(noticeProvider.notifier).show('已指定文档库文件夹：$norm');
-                  if (isBound) {
-                    ref.read(syncControllerProvider).onLibraryChanged();
-                  }
-                } else {
-                  ref.read(noticeProvider.notifier).show(
-                    '不能选择软件内部账号数据目录，请选择其他本机文件夹',
-                    isError: true,
-                  );
-                }
+                await chooseLibraryRoot(context, ref);
               },
               child: Text(_mobile ? '导入文件夹' : '指定文档库文件夹'),
             ),

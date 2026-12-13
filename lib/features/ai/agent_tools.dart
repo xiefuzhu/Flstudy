@@ -47,6 +47,7 @@ class PendingAgentAction {
     required this.description,
     required this.execute,
     this.previewMarkdown,
+    this.revision,
     this.status = PendingActionStatus.pending,
     this.resultMessage,
   });
@@ -56,7 +57,8 @@ class PendingAgentAction {
   final String title;
   final String description;
   final String? previewMarkdown;
-  final String Function(Ref ref) execute;
+  final RouteRevisionPreview? revision;
+  final String Function(Ref ref, {Set<int>? approved}) execute;
   final PendingActionStatus status;
   final String? resultMessage;
 
@@ -70,6 +72,7 @@ class PendingAgentAction {
         title: title,
         description: description,
         previewMarkdown: previewMarkdown,
+        revision: revision,
         execute: execute,
         status: status ?? this.status,
         resultMessage: resultMessage ?? this.resultMessage,
@@ -353,10 +356,6 @@ class LearningAgentToolkit {
             'markdown': {
               'type': 'string',
               'description': '修订后的完整路线 Markdown（尽量保留未变任务的「任务标识：...」或标题以便自动继承验收进度）。',
-            },
-            'inherit_changed_acceptances': {
-              'type': 'boolean',
-              'description': '对内容有微调的已匹配任务是否继续继承原验收记录（默认 true）。',
             },
           },
           'required': ['markdown'],
@@ -935,6 +934,24 @@ class LearningAgentToolkit {
     );
   }
 
+  // 待确认操作可能跨会话、换日或遇到远端切换路线。提交前再次读取真实目标。
+  static void Function(Ref) _captureRoute(Ref ref, LearningState original) {
+    final repository = ref.read(learningRepositoryProvider);
+    return (current) {
+      if (!identical(repository, current.read(learningRepositoryProvider))) {
+        throw LearningRuleException('账号已切换，请重新生成操作');
+      }
+      final controller = current.read(learningControllerProvider.notifier);
+      controller.refresh();
+      final progress = current.read(learningControllerProvider).progress;
+      if (!controller.stillCurrent(original) ||
+          progress?.postponedToday != original.progress?.postponedToday ||
+          progress?.actualDay != original.progress?.actualDay) {
+        throw LearningRuleException('学习日、任务或路线已变化，请重新生成操作');
+      }
+    };
+  }
+
   static int? _parseDateKey(String? raw) {
     if (raw == null || raw.trim().isEmpty) return null;
     final m = RegExp(r'^(\d{4})-(\d{2})-(\d{2})$').firstMatch(raw.trim());
@@ -974,6 +991,7 @@ class LearningAgentToolkit {
     }
 
     final activate = args['activate'] != false;
+    final validate = _captureRoute(ref, ref.read(learningControllerProvider));
     final rawDate = args['start_date'] as String?;
     final parsedKey = _parseDateKey(rawDate);
     if (rawDate != null && rawDate.trim().isNotEmpty && parsedKey == null) {
@@ -992,7 +1010,8 @@ class LearningAgentToolkit {
       title: '导入学习路线「${parsed.title}」',
       description: desc,
       previewMarkdown: md,
-      execute: (r) {
+      execute: (r, {approved}) {
+        validate(r);
         final repo = r.read(learningRepositoryProvider);
         final ctl = r.read(learningControllerProvider.notifier);
         if (activate) {
@@ -1054,10 +1073,10 @@ class LearningAgentToolkit {
       );
     }
     final preview = RouteRevisionPreview(activePlan, nextPlan);
-    final inheritChanged = args['inherit_changed_acceptances'] != false;
+    final validate = _captureRoute(ref, st);
     final desc = '从「${activePlan.title}」（${activePlan.totalDays} 天）修订为「${nextPlan.title}」（${nextPlan.totalDays} 天）：'
         '匹配保留 ${preview.matches.length} 天（其中内容微调 ${preview.changed.length} 天），'
-        '新增 ${preview.added.length} 天，移除 ${preview.removed.length} 天。已有验收进度将自动迁移。';
+        '新增 ${preview.added.length} 天，移除 ${preview.removed.length} 天。改动任务需在预览中勾选才会继承验收。';
 
     final instanceId = sel.instanceId;
     final pending = PendingAgentAction(
@@ -1066,16 +1085,12 @@ class LearningAgentToolkit {
       title: '修订当前路线为「${nextPlan.title}」',
       description: desc,
       previewMarkdown: md,
-      execute: (r) {
+      revision: preview,
+      execute: (r, {approved}) {
+        validate(r);
         final repo = r.read(learningRepositoryProvider);
-        final current = repo.selection();
-        if (current == null || current.instanceId != instanceId) {
-          throw LearningRuleException('当前活跃路线已变化，请重新生成修订');
-        }
-        final curPlan = repo.planVersion(current.versionId)!;
-        final freshPreview = RouteRevisionPreview(curPlan, parsePlanMarkdown(md));
-        final approved = inheritChanged ? Set<int>.of(freshPreview.changed) : <int>{};
-        repo.applyRevision(freshPreview, instanceId, approved);
+        if (approved == null) throw LearningRuleException('请先确认修订差异');
+        repo.applyRevision(preview, instanceId, approved);
         r.read(learningControllerProvider.notifier).refresh();
         return '已完成路线修订「${nextPlan.title}」（${nextPlan.totalDays} 天），原验收记录已保留';
       },
@@ -1105,6 +1120,7 @@ class LearningAgentToolkit {
     final st = ref.read(learningControllerProvider);
     final repo = ref.read(learningRepositoryProvider);
     final p = st.progress;
+    final validate = _captureRoute(ref, st);
 
     switch (action) {
       case 'postpone_today':
@@ -1123,7 +1139,8 @@ class LearningAgentToolkit {
           sessionId: sessionId,
           title: '推迟今日任务一天',
           description: '整条路线顺延 1 天，今日不生成新卡（推迟后当前连续 ${p.consecutivePostpones + 1}/$kMaxPostponeDays 天）。',
-          execute: (r) {
+          execute: (r, {approved}) {
+            validate(r);
             r.read(learningRepositoryProvider).postponeToday();
             r.read(learningControllerProvider.notifier).refresh();
             return '已推迟今日任务 1 天';
@@ -1144,7 +1161,8 @@ class LearningAgentToolkit {
           sessionId: sessionId,
           title: '撤销今日推迟',
           description: '恢复今日学习任务并退回本次连续推迟额度。',
-          execute: (r) {
+          execute: (r, {approved}) {
+            validate(r);
             r.read(learningRepositoryProvider).undoPostpone();
             r.read(learningControllerProvider.notifier).refresh();
             return '已撤销今日推迟';
@@ -1172,7 +1190,8 @@ class LearningAgentToolkit {
           sessionId: sessionId,
           title: wantPause ? '暂停当前学习路线' : '恢复当前学习路线',
           description: wantPause ? '暂停期间跨过的学习日将自动顺延，不消耗连续推迟额度。' : '恢复路线推进与今日任务打卡。',
-          execute: (r) {
+          execute: (r, {approved}) {
+            validate(r);
             r.read(learningRepositoryProvider).setPaused(wantPause);
             r.read(learningControllerProvider.notifier).refresh();
             return wantPause ? '路线已暂停' : '路线已恢复学习';
@@ -1200,7 +1219,8 @@ class LearningAgentToolkit {
           sessionId: sessionId,
           title: '切换到路线「${target.title}」',
           description: '${startNew ? "开启全新学习实例" : "优先续学已有进度"}（开始日 ${formatDayKey(startKey)}，共 ${target.totalDays} 天）。',
-          execute: (r) {
+          execute: (r, {approved}) {
+            validate(r);
             r.read(learningRepositoryProvider).selectPlan(target.id, startKey, startNew: startNew);
             r.read(learningControllerProvider.notifier).refresh();
             return '已切换到路线「${target.title}」';
@@ -1226,7 +1246,8 @@ class LearningAgentToolkit {
           sessionId: sessionId,
           title: '修改路线开始日为 ${formatDayKey(startKey)}',
           description: '将当前路线实例开始日从 ${formatDayKey(sel.startDayKey)} 调整为 ${formatDayKey(startKey)}。',
-          execute: (r) {
+          execute: (r, {approved}) {
+            validate(r);
             r.read(learningRepositoryProvider).updateStartDay(sel.instanceId, startKey);
             r.read(learningControllerProvider.notifier).refresh();
             return '已将开始日更新为 ${formatDayKey(startKey)}';

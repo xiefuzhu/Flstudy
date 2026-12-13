@@ -177,6 +177,7 @@ class UpdateService {
   final Uri _latestApiUri;
   final Uri _releasesListUri;
   final Duration timeout;
+  ({ReleaseInfo release, String path, String digest})? _verified;
 
   static const Map<String, String> _apiHeaders = {
     'Accept': 'application/vnd.github+json',
@@ -331,99 +332,115 @@ class UpdateService {
     }
   }
 
-  /// 解析 `SHA256SUMS.txt` 文本并提取指定文件名的预期 SHA-256（小写）。
+  /// 清单必须格式正确，且安装包文件名只能精确匹配一条记录。
   static String? parseExpectedSha256(String sumsText, String assetName) {
-    for (final rawLine in sumsText.split('\n')) {
+    final pattern = RegExp(r'^([0-9a-fA-F]{64})[ \t]+\*?([^/\\]+)$');
+    String? expected;
+    for (final rawLine in const LineSplitter().convert(sumsText)) {
       final line = rawLine.trim();
       if (line.isEmpty) continue;
-      final m = RegExp(r'^([0-9a-fA-F]{64})\s+\*?(.+)$').firstMatch(line);
-      if (m == null) continue;
-      final file = m.group(2)!.trim();
-      if (file == assetName || p.basename(file) == assetName) {
-        return m.group(1)!.toLowerCase();
+      final match = pattern.firstMatch(line);
+      if (match == null) return null;
+      if (match.group(2) == assetName) {
+        if (expected != null) return null;
+        expected = match.group(1)!.toLowerCase();
       }
     }
-    return null;
+    return expected;
   }
 
-  /// 流式下载当前平台安装包到 [targetDir]，若存在 `SHA256SUMS.txt` 则自动校验完整性。
+  Future<String> expectedSha256(ReleaseInfo release) async {
+    final asset = release.platformAsset;
+    if (asset == null || asset.name.isEmpty || RegExp(r'[/\\:]').hasMatch(asset.name)) {
+      throw const UpdateException('当前版本未提供有效的本平台安装包。');
+    }
+    final uri = Uri.tryParse(release.sha256SumsUrl ?? '');
+    if (uri == null || uri.scheme != 'https' || uri.host.isEmpty) {
+      throw const UpdateException('此版本缺少有效的 SHA-256 校验清单，无法自动更新。');
+    }
+    try {
+      final response = await _client
+          .get(uri, headers: const {'User-Agent': '${AppInfo.name}/${AppInfo.version}'})
+          .timeout(timeout);
+      if (response.statusCode != 200) {
+        throw UpdateException('获取 SHA-256 校验清单失败（HTTP ${response.statusCode}）。');
+      }
+      final expected = parseExpectedSha256(utf8.decode(response.bodyBytes), asset.name);
+      if (expected == null) {
+        throw const UpdateException('SHA-256 校验清单无效或未唯一列出本平台安装包。');
+      }
+      return expected;
+    } on UpdateException {
+      rethrow;
+    } catch (_) {
+      throw const UpdateException('无法读取 SHA-256 校验清单，请检查网络后重试。');
+    }
+  }
+
+  /// 启动前重新读取文件，防止已校验的临时文件被替换或误用其他版本。
+  Future<bool> verifyDownloadedInstaller(ReleaseInfo release, File file) async {
+    final verified = _verified;
+    if (verified == null || verified.release != release || verified.path != file.path) {
+      return false;
+    }
+    try {
+      final digest = await sha256.bind(file.openRead()).first;
+      return _verified == verified && digest.toString() == verified.digest;
+    } on FileSystemException {
+      return false;
+    }
+  }
+
+  /// 流式下载到临时文件，校验通过后再发布安装包。
   Future<File> downloadInstaller(
     ReleaseInfo release, {
     required Directory targetDir,
     void Function(int received, int total)? onProgress,
   }) async {
-    final asset = release.platformAsset;
-    if (asset == null) {
-      throw const UpdateException('当前平台暂未找到对应的安装包资产，请前往 Release 页面手动下载。');
-    }
-
+    _verified = null;
+    final expected = await expectedSha256(release);
+    final asset = release.platformAsset!;
     await targetDir.create(recursive: true);
-    final safeName = p.basename(asset.name);
-    final finalFile = File(p.join(targetDir.path, safeName));
+    final finalFile = File(p.join(targetDir.path, asset.name));
     final partFile = File('${finalFile.path}.part');
-
     final req = http.Request('GET', Uri.parse(asset.downloadUrl))
       ..headers['User-Agent'] = '${AppInfo.name}/${AppInfo.version}';
 
-    http.StreamedResponse resp;
     try {
-      resp = await _client.send(req).timeout(const Duration(seconds: 25));
-    } on TimeoutException {
-      throw const UpdateException('下载安装包超时，请检查网络后重试或改用浏览器下载。');
-    } catch (e) {
-      throw UpdateException('无法启动下载：$e');
-    }
-
-    if (resp.statusCode < 200 || resp.statusCode >= 300) {
-      throw UpdateException('安装包下载失败（HTTP ${resp.statusCode}）。');
-    }
-
-    final total = resp.contentLength ?? asset.size;
-    var received = 0;
-    final sink = partFile.openWrite();
-    try {
-      await for (final chunk in resp.stream.timeout(const Duration(seconds: 30))) {
-        sink.add(chunk);
-        received += chunk.length;
-        onProgress?.call(received, total);
+      final resp = await _client.send(req).timeout(const Duration(seconds: 25));
+      if (resp.statusCode != 200) {
+        await resp.stream.listen(null).cancel();
+        throw UpdateException('安装包下载失败（HTTP ${resp.statusCode}）。');
       }
-      await sink.flush();
-    } catch (e) {
-      await sink.close();
-      if (await partFile.exists()) {
-        await partFile.delete();
-      }
-      throw UpdateException('下载过程中断：$e');
-    }
-    await sink.close();
-
-    // 若 Release 附带 SHA256SUMS.txt，则进行完整性校验
-    if (release.sha256SumsUrl != null) {
+      final total = resp.contentLength ?? asset.size;
+      var received = 0;
+      final sink = partFile.openWrite();
       try {
-        final sumsResp = await _client
-            .get(Uri.parse(release.sha256SumsUrl!), headers: const {'User-Agent': '${AppInfo.name}/${AppInfo.version}'})
-            .timeout(timeout);
-        if (sumsResp.statusCode >= 200 && sumsResp.statusCode < 300) {
-          final expected = parseExpectedSha256(sumsResp.body, safeName);
-          if (expected != null) {
-            final digest = await sha256.bind(partFile.openRead()).first;
-            final actual = digest.toString().toLowerCase();
-            if (actual != expected) {
-              await partFile.delete();
-              throw const UpdateException('安装包 SHA-256 校验失败，文件可能已损坏，已自动删除。');
-            }
-          }
-        }
-      } on UpdateException {
-        rethrow;
-      } catch (_) {
-        // 校验文件拉取失败不阻断已完整下载的安装包
+        await sink.addStream(
+          resp.stream.timeout(const Duration(seconds: 30)).map((chunk) {
+            received += chunk.length;
+            onProgress?.call(received, total);
+            return chunk;
+          }),
+        );
+      } finally {
+        await sink.close();
       }
+      final digest = await sha256.bind(partFile.openRead()).first;
+      if (received == 0 || digest.toString() != expected) {
+        throw const UpdateException('安装包 SHA-256 校验失败，请重新下载。');
+      }
+      final file = await partFile.rename(finalFile.path);
+      _verified = (release: release, path: file.path, digest: expected);
+      return file;
+    } on UpdateException {
+      rethrow;
+    } on TimeoutException {
+      throw const UpdateException('下载安装包超时，请检查网络后重试。');
+    } catch (e) {
+      throw UpdateException('下载安装包失败：$e');
+    } finally {
+      if (await partFile.exists()) await partFile.delete();
     }
-
-    if (await finalFile.exists()) {
-      await finalFile.delete();
-    }
-    return partFile.rename(finalFile.path);
   }
 }

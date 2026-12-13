@@ -130,7 +130,7 @@ class CoreTaskCard extends StatelessWidget {
             _TodoRow(
               todo: todo,
               done: todoDone[todo.id] == true,
-              onTap: () {
+              onTap: !progress.canStudy(day.day) && todo.category != TodoCategory.flashcard ? null : () {
                 if (todo.category == TodoCategory.flashcard) {
                   onOpenFlashcards();
                 } else {
@@ -138,7 +138,7 @@ class CoreTaskCard extends StatelessWidget {
                 }
               },
             ),
-          if (progress.todayDone) ...[
+          if (progress.todayDone && !progress.paused && !progress.postponedToday) ...[
             const SizedBox(height: 12),
             InfoBar(
               title: Text(progress.finished ? '学习路线已全部完成' : '今日任务已验收'),
@@ -188,7 +188,7 @@ class _TodoRow extends StatelessWidget {
 
   final PlanTodo todo;
   final bool done;
-  final VoidCallback onTap;
+  final VoidCallback? onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -196,13 +196,20 @@ class _TodoRow extends StatelessWidget {
     final res = theme.resources;
     final isFlashcard = todo.category == TodoCategory.flashcard;
 
-    return ListTile(
+    return AnimatedContainer(
+      duration: MediaQuery.disableAnimationsOf(context) ? Duration.zero : const Duration(milliseconds: 210),
+      curve: Curves.easeOut,
+      decoration: BoxDecoration(
+        color: theme.accentColor.withValues(alpha: done ? 0.08 : 0),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      child: ListTile(
       margin: const EdgeInsets.symmetric(vertical: 1),
       contentPadding: const EdgeInsets.symmetric(horizontal: 4, vertical: 6),
       onPressed: onTap,
       leading: Checkbox(
         checked: done,
-        onChanged: (_) => onTap(),
+        onChanged: onTap == null ? null : (_) => onTap!(),
       ),
       title: Wrap(
         spacing: 6,
@@ -227,6 +234,7 @@ class _TodoRow extends StatelessWidget {
       trailing: Text(
         '${todo.minutes} min',
         style: theme.typography.caption?.copyWith(color: res.textFillColorSecondary),
+      ),
       ),
     );
   }

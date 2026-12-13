@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -7,6 +8,8 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 
 import 'library_blob_client.dart';
+import 'library_sync_coordinator.dart';
+import 'library_transfer_queue.dart';
 
 typedef _Json = Map<String, dynamic>;
 
@@ -21,7 +24,7 @@ typedef LibrarySyncItem = ({
 });
 
 /// [directory] 是整个账号空间；受管资料必须已经复制到该空间内。
-/// 同一账号目录的实例串行执行，调用方应把 isCurrent 绑定到会话代次。
+/// 同一库的发布有序，不同库并行。仅在主 Isolate 同步提交清单快照。
 class LibrarySyncStore {
   LibrarySyncStore({required String directory, this.accountId})
     : _directory = p.normalize(p.absolute(directory));
@@ -29,7 +32,8 @@ class LibrarySyncStore {
   final String _directory;
   final String? accountId;
   static const _private = 'library_sync';
-  static const _ignoredExternalNames = {
+  static const ignoredExternalNames = {
+    '.flstudy-recovery',
     '.git',
     '.hg',
     '.svn',
@@ -39,6 +43,33 @@ class LibrarySyncStore {
   };
   static final _tails = <String, Future<void>>{};
   static final _random = Random.secure();
+  static final _live = <String, ({_Json data, int users})>{};
+  static final _active = <String, Set<LibrarySyncCoordinator>>{};
+  static final _generation = <String, int>{};
+  static final _jobKey = Object();
+  String get _key => Platform.isWindows ? _base.toLowerCase() : _base;
+  LibrarySyncCoordinator? get _job => Zone.current[_jobKey] as LibrarySyncCoordinator?;
+
+  void cancelTransfers() {
+    _generation[_key] = (_generation[_key] ?? 0) + 1;
+    for (final task in _active[_key] ?? <LibrarySyncCoordinator>{}) {
+      task.close();
+    }
+  }
+
+  int get pendingCount => _rows(_load()).where((r) =>
+      r['accountChange'] != null || r['outbox'] != null || r['conflict'] != null ||
+      r['version'] == 0).length;
+  bool get hasLocalSources => _rows(_load()).any((r) =>
+      r['deleted'] != true && _resolvedDir(r) != null);
+
+  Future<void> reconcileRoots(List<String> roots, bool Function() current) async {
+    final stale = _rows(_load()).map((r) => r['external']).whereType<String>()
+        .where((dir) => !roots.any((root) => p.equals(root, dir) || p.isWithin(root, dir))).toSet();
+    for (final dir in stale) {
+      await detachLocalDirectory(dir, isCurrent: current);
+    }
+  }
   static final _id = RegExp(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$');
 
   /// 将文档库自身 ID（如 manifest.json 的 `id` 或目录名）映射为服务端合法且跨端一致的同步 ID。
@@ -122,7 +153,7 @@ class LibrarySyncStore {
 
   LibrarySyncItem _item(_Json row) {
     final cloud = _cloudState(row);
-    final localDir = _resolvedDir(row);
+    final localDir = _resolvedDir(row) ?? (row['conflict'] == null ? null : row['external'] as String?);
     return (
       libraryId: row['id'] as String,
       name: cloud['name'] as String,
@@ -149,7 +180,7 @@ class LibrarySyncStore {
         (
           libraryId: row['id'] as String,
           name: row['name'] as String,
-          localRoot: _resolvedDir(row),
+          localRoot: _resolvedDir(row) ?? row['external'] as String?,
           cloudRoot: conflict['root'] == null
               ? null
               : _display(conflict['root'] as String),
@@ -248,6 +279,11 @@ class LibrarySyncStore {
 
       final existing = _libraries(state)[id] as _Json?;
       if (existing != null) {
+        final prior = existing['external'] as String? ??
+            (existing['managed'] == null ? null : _display(existing['managed'] as String));
+        if (prior != null && !p.equals(prior, root)) {
+          throw StateError('知识库「$name」已有同 ID 的目录，请先移除原绑定或为另一个库设置不同 ID');
+        }
         var changed = false;
         if (insideOwn) {
           if (existing['managed'] != relativeInside) {
@@ -284,26 +320,31 @@ class LibrarySyncStore {
   Future<void> detachLocalDirectory(
     String libraryDir, {
     bool Function()? isCurrent,
-  }) => _serial(() async {
+  }) async {
+    _check(isCurrent);
+    cancelTransfers();
+    await _serial(() async {
     _check(isCurrent);
     final root = p.normalize(p.absolute(libraryDir));
     final state = _load();
     final libs = _libraries(state);
     final toRemove = <String>[];
-    final unpublishedToDelete = <String>[];
     var changed = false;
     for (final entry in libs.entries) {
       final row = _object(entry.value);
       var matched = false;
       if (row['external'] case final String ext
-          when p.equals(p.normalize(p.absolute(ext)), root)) {
+          when p.equals(p.normalize(p.absolute(ext)), root) || p.isWithin(root, ext)) {
         row.remove('external');
+        // 用户移除来源后不再重放从该路径生成的待传清单。
+        row.remove('outbox');
         matched = true;
         changed = true;
       }
       if (row['managed'] case final String rel
-          when p.equals(p.normalize(p.absolute(_display(rel))), root)) {
+          when p.equals(p.normalize(p.absolute(_display(rel))), root) || p.isWithin(root, _display(rel))) {
         row.remove('managed');
+        row.remove('outbox');
         matched = true;
         changed = true;
       }
@@ -311,7 +352,6 @@ class LibrarySyncStore {
           when p.equals(p.normalize(p.absolute(_display(rel))), root)) {
         if (_number(row['version']) == 0) {
           row.remove('published');
-          unpublishedToDelete.add(_target(rel));
           matched = true;
           changed = true;
         }
@@ -329,75 +369,73 @@ class LibrarySyncStore {
       changed = true;
     }
     if (changed) _save(state, isCurrent);
-    for (final dirPath in unpublishedToDelete) {
-      try {
-        final dir = Directory(dirPath);
-        if (dir.existsSync()) dir.deleteSync(recursive: true);
-        final parent = dir.parent;
-        if (parent.existsSync() &&
-            p.isWithin(_target('$_private/versions'), parent.path) &&
-            parent.listSync(followLinks: false).isEmpty) {
-          parent.deleteSync();
-        }
-      } catch (_) {}
-    }
-  });
+    }, lane: 'sync');
+  }
 
   Future<void> sync({
     required String serverUrl,
     required String token,
     required bool Function() isCurrent,
     void Function(String name, int completed, int total)? onDownload,
-  }) => _serial(() async {
-    if (!isCurrent()) return;
-    final state = _load();
-    final remote = _Remote(serverUrl, token, isCurrent, onDownload: onDownload);
-    try {
-      await _verifyOwner(state, remote);
-      for (final row in _rows(state)) {
-        if (row['accountChange'] != null) {
-          await _replayAccountChange(state, row, remote);
-        }
+    void Function(Map<String, LibraryTransferProgress>)? onProgress,
+    Set<String>? changedDirs,
+    Set<String>? onlyIds,
+    bool pullOnly = false,
+    bool tablet = false,
+    bool serial = false,
+  }) {
+    final generation = _generation[_key] ?? 0;
+    return _serial(() async {
+      final job = _job!;
+      bool current() => !job.cancelled && generation == (_generation[_key] ?? 0) && isCurrent();
+      if (!current()) return;
+      final state = _load();
+      final remote = _Remote(serverUrl, token, current, onDownload: onDownload, job: job);
+      try {
+        await _verifyOwner(state, remote);
+        final local = _rows(state).where((row) {
+          if (onlyIds != null) return onlyIds.contains(row['id']);
+          if (row['accountChange'] != null || row['outbox'] != null) return true;
+          if (pullOnly) return false;
+          final dir = _resolvedDir(row);
+          return changedDirs == null || (dir != null && changedDirs.any((item) =>
+              p.equals(item, dir) || p.isWithin(dir, item) || p.isWithin(item, dir)));
+        }).map((row) => row['id'] as String).toList();
+        await job.libraries(local, (id) => _name(state, id), (id) => _serial(() async {
+          final row = _libraries(state)[id] as _Json?;
+          if (row == null) return;
+          if (row['accountChange'] != null) await _replayAccountChange(state, row, remote);
+          await _push(state, row, remote);
+        }, lane: 'lib:$id'));
+        _check(current);
+        await _pull(state, remote);
+        _check(current);
+        if (job.errors.isNotEmpty) throw job.errors.values.first;
+      } catch (_) {
+        if (current()) rethrow;
+      } finally {
+        remote.close();
       }
-      for (final row in _rows(state)) {
-        await _push(state, row, remote);
-      }
-      await _pull(state, remote);
-      // 本机缺失不是云端删除；即使没有新游标，也能从已保存的清单恢复。
-      for (final row in _rows(state)) {
-        if (row['deleted'] == true ||
-            row['version'] == 0 ||
-            row['conflict'] != null) {
-          continue;
-        }
-        final scanned = await _scanRow(row, isCurrent);
-        final files = _files(row);
-        if (scanned != null &&
-            (files.every((f) => scanned.containsKey(f.path)) ||
-                _upserts(files, scanned).isNotEmpty)) {
-          continue;
-        }
-        final repaired = await _materialize(
-          files,
-          scanned,
-          remote,
-          libraryId: row['id'] as String,
-          name: row['name'] as String,
-        );
-        final latest = await _scanRow(row, isCurrent);
-        if (latest != null && _upserts(files, latest).isNotEmpty) continue;
-        row['published'] = repaired;
-        if (row['external'] case final String extDir) {
-          await _applyPublishedToExternal(repaired, extDir, files, isCurrent);
-        }
-        _save(state, isCurrent);
-      }
-    } catch (_) {
-      if (isCurrent()) rethrow;
-    } finally {
-      remote.close();
+    }, lane: 'sync', tablet: tablet, serial: serial, onProgress: onProgress);
+  }
+
+  String _name(_Json state, String id) =>
+      (_libraries(state)[id] as _Json?)?['name'] as String? ?? id;
+
+  Future<void> _repair(_Json state, _Json row, _Remote remote,
+      Map<String, _LocalFile>? scanned, List<_Entry> files) async {
+    if (scanned != null && files.every((f) => scanned.containsKey(f.path))) return;
+    final repaired = await _materialize(files, scanned, remote,
+        libraryId: row['id'] as String, name: row['name'] as String);
+    final latest = await _scanRow(row, remote.current);
+    if (latest != null && _upserts(files, latest).isNotEmpty) return;
+    if (row['external'] case final String extDir) {
+      await _applyPublishedToExternal(repaired, extDir, files, remote.current, files);
     }
-  });
+    _check(remote.current);
+    row['published'] = repaired;
+    _save(state, remote.current);
+  }
 
   /// 回收或恢复已知云端版本；离线时保留原操作供下次同步重放。
   Future<void> changeAccountLibrary({
@@ -417,7 +455,7 @@ class LibrarySyncStore {
       _check(isCurrent);
       final state = _load();
       final row = _requireLibrary(state, libraryId);
-      final remote = _Remote(serverUrl, token, isCurrent);
+      final remote = _Remote(serverUrl, token, () => !_job!.cancelled && isCurrent(), job: _job!);
       var created = false;
       try {
         // 已绑定的账号空间在断网时也先保存意图，但发送前仍须验证凭据。
@@ -464,7 +502,7 @@ class LibrarySyncStore {
       } finally {
         remote.close();
       }
-    });
+    }, lane: 'lib:$libraryId');
   }
 
   Future<_RemoteError?> _replayAccountChange(
@@ -513,6 +551,7 @@ class LibrarySyncStore {
 
   Future<void> _verifyOwner(_Json state, _Remote remote) async {
     final me = await remote.request('GET', '/v1/me');
+    remote.staged = (me['capabilities'] as Map?)?['staged_library_commit'] == true;
     final owner = _checkOwner(state, remote, _object(me['account'])['id']);
     if (state['owner'] == null) {
       state['owner'] = owner;
@@ -560,7 +599,7 @@ class LibrarySyncStore {
         throw StateError('知识库冲突状态已更新，请重新确认');
       }
       if (row['accountChange'] != null) throw StateError('请先同步待确认的账号操作');
-      final remote = _Remote(serverUrl, token, isCurrent);
+      final remote = _Remote(serverUrl, token, () => !_job!.cancelled && isCurrent(), job: _job!);
       try {
         await _verifyOwner(state, remote);
         Future<void> checkRemoteVersion() async {
@@ -599,19 +638,22 @@ class LibrarySyncStore {
             : await _copyConflict(state, row, localCopyName, isCurrent);
         if (fork != null) await checkRemoteVersion();
         _check(isCurrent);
-        _adoptCloud(row, cloud, cloudRoot);
+        final baseline = _files(row);
         if (cloudRoot != null) {
           if (row['external'] case final String extDir) {
-            await _applyPublishedToExternal(cloudRoot, extDir, _files(cloud), isCurrent);
+            final approved = await _scanExternal(extDir, isCurrent);
+            await _applyPublishedToExternal(cloudRoot, extDir, _files(cloud), isCurrent, baseline, approved: approved);
           }
         }
+        _check(isCurrent);
+        _adoptCloud(row, cloud, cloudRoot);
         if (fork != null) _libraries(state)[fork['id'] as String] = fork;
         // 发布旁本和登记新库一起落盘；旧本机目录留在磁盘，不再加入索引。
         _save(state, isCurrent);
       } finally {
         remote.close();
       }
-    });
+    }, lane: 'lib:$libraryId');
   }
 
   Future<_Json> _copyConflict(
@@ -672,22 +714,30 @@ class LibrarySyncStore {
       var request = row['outbox'] as _Json?;
       if (request == null) {
         final scanned = await _scanRow(row, remote.current);
-        if (scanned == null) return;
-        final diff = _upserts(_files(row), scanned);
+        final existing = _files(row);
+        if (scanned == null) {
+          if (_number(row['version']) > 0) await _repair(state, row, remote, scanned, existing);
+          return;
+        }
+        final diff = await _calculateDiff(existing, scanned, remote.current);
         final base = _number(row['version']);
         // 外部空文件夹尚未产生任何文件时不发起空提交
         if (diff.isEmpty && base == 0 && row['external'] != null && scanned.isEmpty) {
           return;
         }
-        if (diff.length > 2000) {
-          throw StateError('本次资料变更超过服务器单次发布上限，待同步文件仍保存在本机');
+        if (diff.length > 2000 && !remote.staged) {
+          throw StateError('本次变更超过 2000 个文件，请升级服务端，待同步文件仍保存在本机');
         }
-        if (diff.isEmpty && base != 0) return;
-        for (final f in diff) {
-          if (!await _cache(f, scanned[f.path]!, remote.current)) {
+        if (diff.isEmpty && base != 0) {
+          await _repair(state, row, remote, scanned, existing);
+          return;
+        }
+        final unique = {for (final f in diff) f.hash: f};
+        await parallelFiles(unique.values, remote.job.workers.size, (f) async {
+          if (!await remote.job.cache(f.hash, () => _cache(f, scanned[f.path]!, remote.current))) {
             throw StateError('资料在扫描后发生变化，请重试');
           }
-        }
+        });
         request = {
           'op_id': _newId(),
           'library_id': row['id'],
@@ -704,36 +754,34 @@ class LibrarySyncStore {
       try {
         // 先重放完整请求：已提交但响应丢失时不依赖本地源文件或 Blob 仍存在。
         try {
-          result = await remote.request(
-            'POST',
-            '/v1/library/commit',
-            body: request,
-          );
+          result = await remote.commit(request);
         } on _RemoteError catch (e) {
           if (e.status != 409 || e.code != 'missing_blob') rethrow;
           final missing = (e.body['missing'] as List).map(_hash).toSet();
-          for (final f in files) {
-            if (!missing.remove(f.hash)) continue;
+          final needed = [for (final f in files) if (missing.remove(f.hash)) f];
+          final id = row['id'] as String;
+          var completed = 0, bytes = 0;
+          remote.job.report(id, row['name'] as String, '上传中', total: needed.length);
+          await parallelFiles(needed, remote.job.uploads.limit, (f) async {
             final blob = File(_target('$_private/blobs/${f.hash}'));
             if (!_file(blob.path)) throw StateError('待上传的暂存文件丢失');
-            await remote.blobs.upload(
-              blob,
-              hash: f.hash,
-              size: f.size,
-              isCurrent: remote.current,
-            );
-          }
+            await remote.job.upload(f.hash, remote.current, () => remote.blobs.upload(
+              blob, hash: f.hash, size: f.size, isCurrent: remote.current,
+              onBytes: (n) {
+                bytes += n;
+                remote.job.report(id, row['name'] as String, '上传中', completed: completed, total: needed.length, bytes: bytes);
+              },
+            ));
+            remote.job.report(id, row['name'] as String, '上传中',
+                completed: ++completed, total: needed.length, bytes: bytes);
+          });
           if (missing.isNotEmpty) {
             throw const FormatException('服务端返回了不属于本次操作的 Blob');
           }
-          result = await remote.request(
-            'POST',
-            '/v1/library/commit',
-            body: request,
-          );
+          result = await remote.commit(request);
         }
       } on _RemoteError catch (e) {
-        if (e.status != 409 || e.code == 'missing_blob') rethrow;
+        if (e.status != 409 || {'missing_blob', 'missing_parts'}.contains(e.code)) rethrow;
         row['conflict'] = <String, dynamic>{'code': e.code};
         _save(state, remote.current);
         await _retryConflict(state, row, remote);
@@ -781,20 +829,25 @@ class LibrarySyncStore {
       cursor = next;
       if (page['more'] == false) break;
     }
-    for (final entry in changed.entries) {
-      final row = _libraries(state)[entry.key] as _Json?;
+    final ids = {...changed.keys, for (final row in _rows(state)) if (row['conflict'] != null) row['id'] as String};
+    await remote.job.libraries(ids, (id) => _name(state, id), (id) => _serial(() async {
+      final row = _libraries(state)[id] as _Json?;
       final conflict = row?['conflict'] as _Json?;
       final snapshot = conflict == null ? row : _snapshot(conflict);
       final known = _number(snapshot?['version'] ?? 0);
-      if (known < entry.value) {
-        await _fetchManifest(state, entry.key, remote, minVersion: entry.value);
+      final version = changed[id] ?? 0;
+      if (known < version) {
+        await _fetchManifest(state, id, remote, minVersion: version);
+      } else if (row != null && conflict != null) {
+        await _retryConflict(state, row, remote);
       }
+    }, lane: 'lib:$id'));
+    // 失败时保留原游标，已完成的库由各自版本去重。
+    if (remote.job.errors.isEmpty) {
+      _check(remote.current);
+      state['cursor'] = cursor;
+      _save(state, remote.current);
     }
-    for (final row in _rows(state)) {
-      if (row['conflict'] != null) await _retryConflict(state, row, remote);
-    }
-    state['cursor'] = cursor;
-    _save(state, remote.current);
   }
 
   Future<void> _retryConflict(_Json state, _Json row, _Remote remote) async {
@@ -891,12 +944,13 @@ class LibrarySyncStore {
       conflict['root'] = published;
       conflict['manifest'] = manifest;
     } else {
-      _adoptCloud(row, manifest, published);
       if (published != null) {
         if (row['external'] case final String extDir) {
-          await _applyPublishedToExternal(published, extDir, files, remote.current);
+          await _applyPublishedToExternal(published, extDir, files, remote.current, baseline);
         }
       }
+      _check(remote.current);
+      _adoptCloud(row, manifest, published);
     }
     _libraries(state)[id] = row;
     _save(state, remote.current);
@@ -917,30 +971,36 @@ class LibrarySyncStore {
     final verified = <String, File>{};
     final total = files.map((file) => file.hash).toSet().length;
     if (total > 0) remote.onDownload?.call(name, 0, total);
-    for (final f in files) {
-      if (verified.containsKey(f.hash)) continue;
-      final cached = candidates[f.hash];
-      if (cached != null) await _cache(f, cached, remote.current);
-      verified[f.hash] = await remote.blobs.download(
-        hash: f.hash,
-        size: f.size,
-        storage: Directory(cache),
-        isCurrent: remote.current,
-      );
-      if (remote.current()) remote.onDownload?.call(name, verified.length, total);
-    }
+    final unique = {for (final file in files) file.hash: file};
+    var bytes = 0;
+    remote.job.report(libraryId, name, '下载中', total: total);
+    await parallelFiles(unique.values, remote.job.downloads.limit, (f) async {
+      verified[f.hash] = await remote.job.downloads.transfer<File>(f.hash, remote.current, () =>
+          remote.job.cache(f.hash, () async {
+            final cached = candidates[f.hash];
+            if (cached != null) await _cache(f, cached, remote.current);
+            return remote.blobs.download(hash: f.hash, size: f.size, storage: Directory(cache),
+                isCurrent: remote.current, onBytes: (n) {
+                  bytes += n;
+                  remote.job.report(libraryId, name, '下载中', completed: verified.length, total: total, bytes: bytes);
+                });
+          }));
+      _check(remote.current);
+      remote.job.report(libraryId, name, '下载中', completed: verified.length, total: total, bytes: bytes);
+      remote.onDownload?.call(name, verified.length, total);
+    });
     // 标准扫描器读取根目录下的一级子目录；版本变化不改变普通库的目录名。
     final relative =
         '$_private/versions/${_newId()}/${_folderName(name, libraryId)}';
     _ensureDir(_target(relative), remote.current);
-    for (final f in files) {
+    await parallelFiles(files, remote.job.workers.size, (f) async {
       final target = _target('$relative/${f.path}');
       _ensureDir(p.dirname(target), remote.current);
       if (_file(target)) throw const FormatException('云端清单包含重复文件路径');
       if (!await _copy(verified[f.hash]!.path, target, f, remote.current)) {
         throw StateError('待发布的 Blob 内容发生变化');
       }
-    }
+    });
     return relative;
   }
 
@@ -957,151 +1017,130 @@ class LibrarySyncStore {
     _Json row,
     bool Function()? current,
   ) async {
-    if (row['deleted'] == true) return null;
     if (row['external'] case final String extDir) {
       return _scanExternal(extDir, current);
     }
     return _scan(_root(row), current);
   }
 
-  Future<Map<String, _LocalFile>?> _scanExternal(
-    String externalDir,
-    bool Function()? current,
-  ) async {
-    _check(current);
-    final root = p.normalize(p.absolute(externalDir));
-    if (FileSystemEntity.typeSync(root, followLinks: false) !=
-        FileSystemEntityType.directory) {
-      return null;
-    }
-    final result = <String, _LocalFile>{};
-    Future<void> walk(String from) async {
-      _check(current);
-      final children = Directory(from).listSync(followLinks: false)
-        ..sort((a, b) => a.path.compareTo(b.path));
-      for (final child in children) {
-        final baseName = p.basename(child.path);
-        if (_ignoredExternalNames.contains(baseName.toLowerCase())) continue;
-        final type = FileSystemEntity.typeSync(child.path, followLinks: false);
-        if (type == FileSystemEntityType.link) continue;
-        final relPath = p.split(p.relative(child.path, from: root)).join('/');
-        _validatePath(relPath);
-        if (type == FileSystemEntityType.directory) {
-          await walk(child.path);
-        } else if (type == FileSystemEntityType.file) {
-          final file = File(child.path);
-          final fp = await LibraryBlobClient.fingerprint(
-            file,
-            isCurrent: () {
-              _check(current);
-              return FileSystemEntity.typeSync(file.path, followLinks: false) ==
-                  FileSystemEntityType.file;
-            },
-          );
-          result[relPath] = _LocalFile(file.path, fp.hash, fp.size);
-        }
-      }
-    }
+  Future<Map<String, _LocalFile>?> _scanExternal(String directory, bool Function()? current) =>
+      _scanFiles(p.normalize(p.absolute(directory)), current, external: true);
 
-    await walk(root);
-    _validatePaths(result.keys);
-    return result;
+  Future<Map<String, _LocalFile>?> _scan(String? relative, bool Function()? current) async {
+    if (relative == null || !_dir(_target(relative))) return null;
+    return _scanFiles(_target(relative), current, external: false);
   }
 
-  /// 将已校验落盘的云端版本增量同步写入用户指定的本机外部文件夹。
+  Future<Map<String, _LocalFile>?> _scanFiles(String root, bool Function()? current, {required bool external}) async {
+    _check(current);
+    if (FileSystemEntity.typeSync(root, followLinks: false) != FileSystemEntityType.directory) return null;
+    final workers = _job!.workers;
+    final paths = await workers.list(root, ignoredExternalNames, external, current);
+    _validatePaths(paths.map((file) => file.name));
+    final files = <String, _LocalFile>{};
+    await parallelFiles(paths, workers.size, (entry) async {
+      if (!external && !_file(entry.path)) throw StateError('资料在扫描期间发生变化');
+      final fp = await workers.digest(entry.path, current);
+      files[entry.name] = _LocalFile(entry.path, fp.hash, fp.size);
+    });
+    return {for (final file in paths) file.name: files[file.name]!};
+  }
+
+  /// 只允许普通文件和普通目录，不能沿用户目录中的链接发布文件。
+  static void _ensureExternalParent(String root, String path) {
+    if (!p.isWithin(root, path)) throw StateError('写入路径超出绑定范围');
+    var dir = root;
+    for (final segment in ['', ...(p.split(p.relative(path, from: root))..removeLast())]) {
+      if (segment.isNotEmpty) dir = p.join(dir, segment);
+      final type = FileSystemEntity.typeSync(dir, followLinks: false);
+      if (type == FileSystemEntityType.notFound) {
+        Directory(dir).createSync();
+      } else if (type != FileSystemEntityType.directory) {
+        throw StateError('本机目录已变化，请确认目录绑定');
+      }
+    }
+  }
+
+  /// 在同卷的排除目录内准备新文件，旧版本保留可恢复副本。未知文件绝不批量清理。
   Future<void> _applyPublishedToExternal(
-    String publishedRelative,
-    String externalDir,
-    List<_Entry> cloudFiles,
-    bool Function()? current,
+    String publishedRelative, String externalDir, List<_Entry> cloudFiles,
+    bool Function()? current, List<_Entry> baseline, {Map<String, _LocalFile>? approved}
   ) async {
-    _check(current);
-    final srcRoot = _target(publishedRelative);
-    final dstRoot = p.normalize(p.absolute(externalDir));
-    Directory(dstRoot).createSync(recursive: true);
-
-    final cloudPaths = <String>{};
-    for (final f in cloudFiles) {
+    final root = p.normalize(p.absolute(externalDir));
+    final previous = {for (final file in baseline) file.path: file};
+    final cloud = {for (final file in cloudFiles) file.path: file};
+    final backup = p.join(root, '.flstudy-recovery', _newId());
+    final workers = _job!.workers;
+    for (final path in {...cloud.keys, ...previous.keys}) {
       _check(current);
-      cloudPaths.add(f.path);
-      final srcFile = File(p.joinAll([srcRoot, ...f.path.split('/')]));
-      final dstFile = File(p.joinAll([dstRoot, ...f.path.split('/')]));
-      if (!srcFile.existsSync()) continue;
-      if (dstFile.existsSync()) {
-        final fp = await LibraryBlobClient.fingerprint(
-          dstFile,
-          isCurrent: () {
-            _check(current);
-            return dstFile.existsSync();
-          },
-        );
-        if (fp.hash == f.hash && fp.size == f.size) continue;
+      if (path.split('/').any((part) => ignoredExternalNames.contains(part.toLowerCase()))) {
+        throw StateError('云端文件与本机保留目录冲突');
       }
-      dstFile.parent.createSync(recursive: true);
-      final tempFile = File('${dstFile.path}.${_newId()}.tmp');
+      final segments = path.split('/');
+      final file = File(p.joinAll([root, ...segments]));
+      final incoming = cloud[path];
+      final prior = previous[path];
+      final local = approved?[path];
+      final expected = approved == null || incoming == null ? prior?.hash : local?.hash;
+      _ensureExternalParent(root, file.path);
+      final type = FileSystemEntity.typeSync(file.path, followLinks: false);
+      if (type != FileSystemEntityType.notFound && type != FileSystemEntityType.file) {
+        throw StateError('本机存在同名目录或链接，请保留本机修改后重试');
+      }
+      final exists = type == FileSystemEntityType.file;
+      if (!exists && incoming == null) continue;
+      if (exists) {
+        final actual = await workers.digest(file.path, current);
+        if (actual.hash == incoming?.hash) continue;
+        if (actual.hash != expected) {
+          if (incoming == null) continue;
+          throw StateError('本机文件已改变，已保留修改，请重新同步');
+        }
+      }
+      final history = File(p.joinAll([backup, 'original', ...segments]));
+      final staged = File(p.join(backup, 'next', _newId()));
+      _ensureExternalParent(root, history.path);
+      if (incoming != null) {
+        _ensureExternalParent(root, staged.path);
+        final copied = await workers.digest(_target('$publishedRelative/$path'), current, copyTo: staged.path);
+        if (copied.hash != incoming.hash || copied.size != incoming.size) throw StateError('暂存文件校验失败');
+      }
+      _check(current);
+      _ensureExternalParent(root, file.path);
+      if (exists) {
+        final checked = await workers.digest(file.path, current);
+        if (checked.hash != expected) throw StateError('写入前发现本机修改，请重试');
+      }
+      _check(current);
+      _ensureExternalParent(root, file.path);
+      _ensureExternalParent(root, history.path);
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) != type) throw StateError('写入前本机路径已变化');
+      if (exists) file.renameSync(history.path);
+      var reserved = false;
       try {
-        await srcFile.copy(tempFile.path);
-        if (dstFile.existsSync()) dstFile.deleteSync();
-        tempFile.renameSync(dstFile.path);
-      } finally {
-        if (tempFile.existsSync()) tempFile.deleteSync();
-      }
-    }
-
-    // 清理云端已删除的文件（跳过 .git 等系统元数据）
-    final existing = await _scanExternal(dstRoot, current);
-    if (existing != null) {
-      for (final entry in existing.entries) {
-        if (!cloudPaths.contains(entry.key)) {
-          final f = File(entry.value.absolute);
-          if (f.existsSync()) f.deleteSync();
+        if (incoming != null) {
+          // 独占创建可防止检查和替换之间产生的新文件被覆盖。
+          file.createSync(exclusive: true);
+          reserved = true;
+          staged.renameSync(file.path);
         }
+      } catch (_) {
+        if (reserved && FileSystemEntity.typeSync(file.path, followLinks: false) == FileSystemEntityType.file &&
+            file.lengthSync() == 0) {
+          file.deleteSync();
+        }
+        if (exists && FileSystemEntity.typeSync(file.path, followLinks: false) == FileSystemEntityType.notFound) {
+          history.renameSync(file.path);
+        }
+        rethrow;
       }
     }
   }
 
-  Future<Map<String, _LocalFile>?> _scan(
-    String? relative,
-    bool Function()? current,
-  ) async {
-    _check(current);
-    if (relative == null) return null;
-    final root = _target(relative);
-    if (!_dir(root)) return null;
-    final result = <String, _LocalFile>{};
-    Future<void> walk(String from) async {
-      _check(current);
-      if (!_dir(from)) throw StateError('资料目录在扫描时发生变化');
-      final children = Directory(from).listSync(followLinks: false)
-        ..sort((a, b) => a.path.compareTo(b.path));
-      for (final child in children) {
-        final path = p.split(p.relative(child.path, from: root)).join('/');
-        _validatePath(path);
-        final type = FileSystemEntity.typeSync(child.path, followLinks: false);
-        if (type == FileSystemEntityType.directory) {
-          await walk(child.path);
-        } else if (type == FileSystemEntityType.file) {
-          final file = File(child.path);
-          final fp = await LibraryBlobClient.fingerprint(
-            file,
-            isCurrent: () {
-              _check(current);
-              return _file(file.path);
-            },
-          );
-          result[path] = _LocalFile(file.path, fp.hash, fp.size);
-        } else {
-          throw const FormatException('资料包含链接或非常规文件');
-        }
-      }
-    }
+  Future<List<_Entry>> _calculateDiff(List<_Entry> base, Map<String, _LocalFile> files, bool Function() current) =>
+      _job!.workers.calculate(() => _upserts(base, files), current);
 
-    await walk(root);
-    _validatePaths(result.keys);
-    return result;
-  }
-
-  List<_Entry> _upserts(List<_Entry> base, Map<String, _LocalFile> local) {
+  static List<_Entry> _upserts(List<_Entry> base, Map<String, _LocalFile> local) {
     final byPath = {for (final f in base) f.path: f};
     final byHash = <String, List<_Entry>>{};
     final localCounts = <String, int>{};
@@ -1139,10 +1178,7 @@ class LibrarySyncStore {
     _ensureDir(directory, current);
     final target = p.join(directory, f.hash);
     if (_file(target)) {
-      final actual = await LibraryBlobClient.fingerprint(
-        File(target),
-        isCurrent: current,
-      );
+      final actual = await _job!.workers.digest(target, current);
       if (actual.hash == f.hash && actual.size == f.size) return true;
     }
     final temp = '$target.${_newId()}.tmp';
@@ -1170,54 +1206,42 @@ class LibrarySyncStore {
       return false;
     }
     if (_file(to)) throw StateError('暂存目标已存在');
-    final destination = File(to)..createSync(exclusive: true);
-    final output = destination.openSync(mode: FileMode.write);
-    try {
-      var size = 0;
-      final input = File(from).openSync();
-      Stream<List<int>> read() async* {
-        try {
-          while (true) {
-            _check(current);
-            final chunk = input.readSync(64 * 1024);
-            if (chunk.isEmpty) break;
-            yield chunk;
-          }
-        } finally {
-          input.closeSync();
-        }
-      }
-
-      final bytes = read().map((chunk) {
-        _check(current);
-        size += chunk.length;
-        if (size > expected.size) throw const FormatException('资料超过预期长度');
-        output.writeFromSync(chunk);
-        return chunk;
-      });
-      final digest = await sha256.bind(bytes).single;
-      _check(current);
-      output.flushSync();
-      return size == expected.size && digest.toString() == expected.hash;
-    } finally {
-      output.closeSync();
-    }
+    final actual = await _job!.workers.digest(from, current, copyTo: to);
+    return actual.hash == expected.hash && actual.size == expected.size;
   }
 
-  Future<void> _serial(Future<void> Function() action) async {
-    final path = _base;
-    final key = Platform.isWindows ? path.toLowerCase() : path;
+  Future<void> _serial(Future<void> Function() action, {
+    String lane = 'bindings', bool tablet = false, bool serial = false,
+    void Function(Map<String, LibraryTransferProgress>)? onProgress,
+  }) async {
+    final root = _key;
+    final key = '$root\u0000$lane';
     final previous = _tails[key];
-    final operation = () async {
-      if (previous != null) await previous;
-      await action();
-    }();
-    final tail = operation.then<void>((_) {}, onError: (Object _) {});
-    _tails[key] = tail;
+    final finished = Completer<void>();
+    _tails[key] = finished.future;
     try {
-      await operation;
+      if (previous != null) await previous;
+      if (_job != null) return await action();
+      final job = LibrarySyncCoordinator(tablet: tablet, serial: serial, onProgress: onProgress);
+      final holder = _live[root];
+      _live[root] = (data: holder?.data ?? _load(), users: (holder?.users ?? 0) + 1);
+      (_active[root] ??= {}).add(job);
+      try {
+        await runZoned(action, zoneValues: {_jobKey: job});
+      } finally {
+        final active = _live[root]!;
+        if (active.users == 1) {
+          _live.remove(root);
+        } else {
+          _live[root] = (data: active.data, users: active.users - 1);
+        }
+        _active[root]!.remove(job);
+        if (_active[root]!.isEmpty) _active.remove(root);
+        job.close();
+      }
     } finally {
-      if (identical(_tails[key], tail)) _tails.remove(key);
+      finished.complete();
+      if (identical(_tails[key], finished.future)) _tails.remove(key);
     }
   }
 
@@ -1268,6 +1292,8 @@ class LibrarySyncStore {
   }
 
   _Json _load() {
+    final shared = _live[_key];
+    if (_job != null && shared != null) return shared.data;
     final file = File(_target('$_private/state.json'));
     if (!_file(file.path)) {
       return {'cursor': 0, 'libraries': <String, dynamic>{}};
@@ -1277,6 +1303,7 @@ class LibrarySyncStore {
 
   void _save(_Json state, bool Function()? current) {
     _check(current);
+    if (_job?.cancelled == true) throw StateError('资料同步任务已取消');
     final target = _target('$_private/state.json');
     _ensureDir(p.dirname(target), current);
     _file(target);
@@ -1314,7 +1341,8 @@ class LibrarySyncStore {
       'deleted': manifest['deleted'],
       'expires_at': manifest['expires_at'],
       'published': published,
-      'files': manifest['files'],
+      // 回收期内云端只返回空清单，保留最后一次可读版本用于恢复时的三方比较。
+      'files': manifest['deleted'] == true ? row['files'] : manifest['files'],
     });
     row.remove('conflict');
     row.remove('outbox');
@@ -1446,18 +1474,59 @@ class _RemoteError implements Exception {
 }
 
 class _Remote {
-  _Remote(String url, this.token, this.current, {this.onDownload})
+  _Remote(String url, this.token, this.current, {this.onDownload, required this.job})
     : serverUrl = url.trim().replaceFirst(RegExp(r'/+$'), '') {
-    blobs = LibraryBlobClient(serverUrl: serverUrl, token: token);
+    blobs = LibraryBlobClient(serverUrl: serverUrl, token: token, workers: job.workers, sharedClient: _http);
+    job.abortNetwork = _http.close;
     _server = Uri.parse(serverUrl);
   }
 
+  final LibrarySyncCoordinator job;
+  bool staged = false;
   final String serverUrl, token;
   final bool Function() current;
   final void Function(String name, int completed, int total)? onDownload;
   late final LibraryBlobClient blobs;
   late final Uri _server;
   final _http = http.Client();
+
+  Future<_Json> commit(_Json operation) async {
+    final files = (operation['upserts'] as List).cast<_Json>();
+    if (files.length <= 2000 && utf8.encode(jsonEncode(operation)).length < 2 * 1024 * 1024) {
+      return request('POST', '/v1/library/commit', body: operation);
+    }
+    if (!staged) throw StateError('请升级同步服务后发布大型清单，已保留本机改动');
+    final chunks = <List<_Json>>[];
+    var chunk = <_Json>[];
+    var bytes = 0;
+    for (final file in files) {
+      final size = utf8.encode(jsonEncode(file)).length + 1;
+      if (chunk.length == 1000 || bytes + size > 1900 * 1024) {
+        chunks.add(chunk);
+        chunk = [];
+        bytes = 0;
+      }
+      chunk.add(file);
+      bytes += size;
+    }
+    chunks.add(chunk);
+    final count = chunks.length;
+    final header = <String, dynamic>{
+      'op_id': operation['op_id'], 'library_id': operation['library_id'],
+      'base_version': operation['base_version'], 'part_count': count,
+    };
+    for (var i = 0; i < count; i++) {
+      final result = await request('POST', '/v1/library/stage', body: {
+        ...header, 'part_index': i, 'name': operation['name'], 'deletes': <String>[],
+        'upserts': chunks[i],
+      });
+      if (result['op_id'] != operation['op_id'] || result['part_index'] != i ||
+          result['part_count'] != count || result['staged'] != true) {
+        throw const FormatException('分批清单确认不一致');
+      }
+    }
+    return request('POST', '/v1/library/publish', body: header);
+  }
 
   Future<_Json> request(
     String method,
@@ -1497,5 +1566,8 @@ class _Remote {
     );
   }
 
-  void close() => _http.close();
+  void close() {
+    job.abortNetwork = null;
+    _http.close();
+  }
 }

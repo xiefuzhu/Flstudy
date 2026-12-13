@@ -1,12 +1,11 @@
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../../app/theme.dart';
 import '../../../core/paths.dart';
-import '../../library/android_library_import.dart';
+import '../../library/library_root_picker.dart';
 import '../settings_controller.dart';
 import '../ui/ai_model_form.dart';
 import '../ui/smooth_slider.dart';
@@ -190,15 +189,7 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
           alignment: Alignment.centerLeft,
           child: Button(
             onPressed: () async {
-              if (_android) {
-                await importAndroidLibrary(ref, context);
-                return;
-              }
-              final dir = await FilePicker.getDirectoryPath(dialogTitle: '添加文档库根目录');
-              if (dir != null && dir.trim().isNotEmpty) {
-                final norm = dir.replaceAll('\\', '/');
-                if (!roots.contains(norm)) ctl.set('libraryRoots', [...roots, norm]);
-              }
+              await chooseLibraryRoot(context, ref);
             },
             child: Text(_android ? '导入文件夹' : '添加更多根目录'),
           ),

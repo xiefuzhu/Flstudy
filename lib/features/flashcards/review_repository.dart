@@ -14,6 +14,7 @@ class TodayCardStats {
     required this.extraLearned,
     required this.oldDue,
     this.manualNew = 0,
+    this.studiedToday = 0,
   });
 
   final int dayKey;
@@ -34,6 +35,23 @@ class TodayCardStats {
 
   /// 尚未初次学习的手动/AI 自建新卡（可立即复习，不影响每日 10 张验收判定）。
   final int manualNew;
+
+  /// 今日已背卡片数（当日学习日内已完成的新背与旧卡复习，按卡片去重）。
+  final int studiedToday;
+
+  /// 今日剩余待背卡片数（每日新卡未完成 + 追加卡未完成 + 自建待学 + 到期旧卡）。
+  int get remainingToday {
+    final dailyRem = batchReady ? (newTotal - newLearned).clamp(0, newTotal) : 0;
+    final extraRem = (extraTotal - extraLearned).clamp(0, extraTotal);
+    return dailyRem + extraRem + manualNew + oldDue;
+  }
+
+  /// 今日应背卡片总计（今日已背 + 今日剩余待背）；空白未出卡且未推迟时回退默认每日目标。
+  int totalToday({required bool postponedToday}) {
+    final total = studiedToday + remainingToday;
+    if (total == 0 && !postponedToday && !batchReady) return kDailyNewCards;
+    return total;
+  }
 
   /// 「闪卡学习与抽背」类 Todo 是否自动完成：当天新卡学完且到期旧卡清零。
   /// 推迟当天不生成新卡，只要求旧卡清零；批次未到时不判定完成。
@@ -67,6 +85,11 @@ class ReviewRepository {
     return r == null ? null : CardReviewState.fromRow(r);
   }
 
+  ({CardReviewState? state, int version}) snapshot(String cardId) => (
+    state: state(cardId),
+    version: db.serverVersionOf('review_state', cardId),
+  );
+
   /// 预览指定卡片在三种档位（忘记 / 模糊 / 熟悉）下的 FSRS 排程结果。
   Map<Rating, SchedulerDecision> previewRatings(String cardId) =>
       scheduler.previewRatings(cardId: cardId, currentState: state(cardId), now: _now());
@@ -96,6 +119,18 @@ class ReviewRepository {
       "SELECT COUNT(*) AS n FROM card c LEFT JOIN review_state s ON s.id=c.id AND s.deleted=0 "
       "WHERE c.deleted=0 AND s.id IS NULL AND c.source='manual'",
     ).first['n'] as int;
+    final dayStartMs = learningDayStart(t).millisecondsSinceEpoch;
+    final dayEndMs = learningDayStart(t).add(const Duration(days: 1)).millisecondsSinceEpoch;
+    final studiedToday = db.db.select(
+      'SELECT COUNT(DISTINCT l.card_id) AS n '
+      'FROM review_log l '
+      'JOIN card c ON c.id=l.card_id AND c.deleted=0 '
+      'JOIN review_state s ON s.id=l.card_id AND s.deleted=0 '
+      'WHERE l.deleted=0 AND l.is_practice=0 '
+      'AND l.reviewed_at_ms>=? AND l.reviewed_at_ms<? '
+      'AND s.learning_remaining=0 AND s.due_at_ms>?',
+      [dayStartMs, dayEndMs, nowMs],
+    ).first['n'] as int;
     return TodayCardStats(
       dayKey: key,
       batchReady: batch != null,
@@ -105,6 +140,7 @@ class ReviewRepository {
       extraLearned: learned(extra),
       oldDue: oldDue,
       manualNew: manualNew,
+      studiedToday: studiedToday,
     );
   }
 
@@ -171,14 +207,19 @@ class ReviewRepository {
     required String cardId,
     required String actionToken,
     required Rating rating,
+    ({CardReviewState? state, int version})? displayed,
   }) {
     return db.transaction(() {
       final dup = db.db.select('SELECT 1 FROM review_log WHERE action_token=?', [actionToken]);
       if (dup.isNotEmpty) return const ReviewOutcome(decision: null, duplicate: true);
       final t = _now();
-      final decision = scheduler.applyRating(cardId: cardId, currentState: state(cardId), rating: rating, now: t);
+      final current = snapshot(cardId);
+      final source = displayed ?? current;
+      // 同一设备收到先前答题的回执只更新版本，排程内容相同则仍可正常作答。
+      final stale = displayed != null && !_sameSchedule(source.state, current.state);
+      final decision = scheduler.applyRating(cardId: cardId, currentState: source.state, rating: rating, now: t);
       final stateRow = decision.nextState.toRow();
-      db.upsertRecord('review_state', {'id': cardId, ...stateRow}, enqueue: false);
+      if (!stale) db.upsertRecord('review_state', {'id': cardId, ...stateRow}, enqueue: false);
       final logId = newId('rl');
       final log = <String, Object?>{
         'session_id': sessionId,
@@ -193,7 +234,7 @@ class ReviewRepository {
         'scheduled_due_at_ms': decision.scheduledDueAtMs,
         'is_practice': 0,
         'reviewed_at_ms': t.millisecondsSinceEpoch,
-        'schedule_applied': 1,
+        'schedule_applied': stale ? 0 : 1,
         'fsrs_state_before': decision.fsrsStateBefore.code,
         'fsrs_stability_before': decision.prevStability,
         'fsrs_difficulty_before': decision.prevDifficulty,
@@ -202,10 +243,17 @@ class ReviewRepository {
         'fsrs_elapsed_days': decision.elapsedDays,
         'fsrs_scheduled_days': decision.scheduledDays,
       };
-      db.upsertRecord('review_log', {'id': logId, ...log}, enqueue: false);
+      db.upsertRecord('review_log', {'id': logId, ...log}, enqueue: stale);
+      if (stale) return const ReviewOutcome(decision: null, duplicate: false);
       db.enqueueOp(entity: 'review_log', recordId: logId, kind: 'review', payload: {...log, 'state': stateRow});
       return ReviewOutcome(decision: decision, duplicate: false);
     });
+  }
+
+  bool _sameSchedule(CardReviewState? a, CardReviewState? b) {
+    if (a == null || b == null) return a == b;
+    final right = b.toRow();
+    return a.toRow().entries.every((entry) => right[entry.key] == entry.value);
   }
 
   List<Map<String, Object?>> history({String? cardId, int limit = 200}) => db.queryRecords(

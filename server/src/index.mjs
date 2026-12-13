@@ -6,7 +6,9 @@ import path from 'node:path';
 
 import { authenticate, AuthError, pairDevice } from './auth.mjs';
 import { loadConfig } from './config.mjs';
-import { createPool, getRecord, migrate, withTx, writeRecord } from './db.mjs';
+import { createPool, getRecord, listenForRevocation, migrate, withTx, writeRecord } from './db.mjs';
+import { AccountScheduler, blobMaintenance, BusyError } from './task_scheduler.mjs';
+import { FileWorkerPool } from './worker_pool.mjs';
 import { buildLearningContext, ensureDailyBatch, ensureDeck, REVIEW_DECK_ID, startDailyScheduler } from './daily_cards.mjs';
 import { assist, createMockModel, createOpenAiModel, ModelError, reviewCode } from './learning_ai.mjs';
 import { learningDayKey } from './learning_day.mjs';
@@ -41,27 +43,36 @@ class EventHub {
   }
 
   remove(conn) {
-    this.byAccount.get(conn.accountId)?.delete(conn);
+    const set = this.byAccount.get(conn.accountId);
+    if (set?.delete(conn) && !set.size) this.byAccount.delete(conn.accountId);
   }
 
-  notify(accountId, seq) {
-    for (const c of this.byAccount.get(accountId) ?? []) c.res.write(`event: change\ndata: ${JSON.stringify({ seq })}\n\n`);
+  send(conn, text) {
+    // 慢连接停止积压，设备重连时通过 hello 游标补拉。
+    if (conn.res.destroyed || conn.res.writableEnded || !conn.res.write(text)) {
+      this.remove(conn);
+      conn.res.destroy();
+    }
+  }
+
+  notify(accountId, seq, kind) {
+    const text = `event: change\ndata: ${JSON.stringify({ seq, kind })}\n\n`;
+    for (const c of this.byAccount.get(accountId) ?? []) this.send(c, text);
   }
 
   closeDevice(deviceId) {
     for (const set of this.byAccount.values()) {
       for (const c of set) {
         if (c.deviceId === deviceId) {
-          c.res.write('event: revoked\ndata: {}\n\n');
-          c.res.end();
-          set.delete(c);
+          this.remove(c);
+          c.res.end('event: revoked\ndata: {}\n\n');
         }
       }
     }
   }
 
   broadcastRaw(text) {
-    for (const set of this.byAccount.values()) for (const c of set) c.res.write(text);
+    for (const set of this.byAccount.values()) for (const c of set) this.send(c, text);
   }
 
   count() {
@@ -72,6 +83,10 @@ class EventHub {
 
   close() {
     clearInterval(this.timer);
+    this.disconnectAll();
+  }
+
+  disconnectAll() {
     for (const set of this.byAccount.values()) for (const c of set) c.res.end();
     this.byAccount.clear();
   }
@@ -80,7 +95,7 @@ class EventHub {
 async function readJson(req, maxBytes) {
   const chunks = [];
   let size = 0;
-  for await (const ch of req) {
+  for await (const ch of req.iterator({ destroyOnReturn: false })) {
     size += ch.length;
     if (size > maxBytes) throw new HttpError(413, '请求体过大');
     chunks.push(ch);
@@ -104,7 +119,7 @@ function send(res, status, body) {
  */
 export async function createApp({
   config = loadConfig(),
-  pool = createPool(config.databaseUrl),
+  pool = createPool(config.databaseUrl, config.dbPoolMax),
   model,
   now = () => new Date(),
   log = defaultLog,
@@ -115,28 +130,40 @@ export async function createApp({
     model ?? (config.modelProvider === 'openai' ? createOpenAiModel({ baseUrl: config.modelBaseUrl, apiKey: config.modelApiKey, model: config.modelName, timeoutMs: config.modelTimeoutMs }) : createMockModel());
   const hub = new EventHub(config.sseHeartbeatMs);
 
-  const onChange = async (accountId) => {
+  const workers = new FileWorkerPool(config.workerThreads ?? 4);
+  const files = new AccountScheduler(config.fileCheckConcurrency ?? 8);
+  const transfers = new AccountScheduler(config.blobTransferConcurrency ?? 24, config.blobPerAccount ?? 8);
+  const ai = new AccountScheduler(config.aiConcurrency ?? 6, config.aiPerAccount ?? 2);
+  const batches = new AccountScheduler(config.dailyCardConcurrency ?? 3);
+  const reviews = new Map();
+  const forAccount = (account, background = false) => ({
+    complete: (req) => ai.run(account, () => llm.complete(req), { background }),
+  });
+  const runDaily = (args) => {
+    const background = args.trigger === 'schedule';
+    return batches.run(args.accountId, () => ensureDailyBatch({
+      ...args, model: forAccount(args.accountId, background),
+    }), { background });
+  };
+
+  const onChange = async (accountId, kind = 'learning') => {
     try {
       const r = await pool.query('SELECT seq FROM accounts WHERE id=$1', [accountId]);
-      hub.notify(accountId, r.rows[0]?.seq ?? 0);
+      hub.notify(accountId, r.rows[0]?.seq ?? 0, kind);
     } catch (e) {
       log({ msg: 'notify_failed', error: e.message });
     }
   };
 
-  const library = createLibrarySync({ pool, directory: config.libraryDir, maxBlobBytes: config.libraryMaxBlobBytes, now, onChange });
-  const shares = createShares({ pool, directory: config.libraryDir, now, onChange });
-  const activity = createLibraryActivity({ pool, onChange });
+  const shared = { pool, directory: config.libraryDir, now, workers, files };
+  const library = createLibrarySync({ ...shared, maxBlobBytes: config.libraryMaxBlobBytes, onChange: (id) => onChange(id, 'library') });
+  const shares = createShares({ ...shared, onChange: (id, kind = 'shares') => onChange(id, kind) });
+  const activity = createLibraryActivity({ pool, onChange: (id) => onChange(id, 'activity') });
 
-  // 管理脚本撤销设备后通过 NOTIFY 通知本进程关闭实时连接。
-  const listener = await pool.connect();
-  await listener.query('LISTEN device_revoked');
-  listener.on('notification', (n) => {
-    if (n.channel === 'device_revoked') hub.closeDevice(n.payload);
-  });
-
+  const stopListener = await listenForRevocation(pool.options?.connectionString ?? config.databaseUrl, hub, log);
   const daily = scheduler
-    ? startDailyScheduler({ pool, model: llm, intervalMs: config.dailyCheckIntervalMs, now, retries: config.modelRetries, onChange, log })
+    ? startDailyScheduler({ pool, model: llm, intervalMs: config.dailyCheckIntervalMs, now, retries: config.modelRetries,
+        concurrency: batches.limit, run: runDaily, onChange, log })
     : null;
   let trashCollection;
   function collectTrash() {
@@ -152,7 +179,9 @@ export async function createApp({
   const routes = {
     'GET /healthz': async () => {
       await pool.query('SELECT 1');
-      return { status: 'ready', migrations, model: llm.name, sse_connections: hub.count() };
+      return { status: 'ready', migrations, model: llm.name, sse_connections: hub.count(), workers: workers.stats(),
+        queues: { ai: ai.stats(), daily: batches.stats(), transfers: transfers.stats(), files: files.stats(), maintenance: blobMaintenance.stats() },
+        database: { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount } };
     },
     'POST /v1/pair': async ({ body }) => {
       const r = await pairDevice(pool, body.code, body.device_name, now());
@@ -160,7 +189,8 @@ export async function createApp({
     },
     'GET /v1/me': async ({ auth }) => {
       const a = await pool.query('SELECT id, name, seq FROM accounts WHERE id=$1', [auth.accountId]);
-      return { account: { id: a.rows[0].id, name: a.rows[0].name }, device_id: auth.deviceId, head: a.rows[0].seq, day_key: learningDayKey(now()) };
+      return { account: { id: a.rows[0].id, name: a.rows[0].name }, device_id: auth.deviceId, head: a.rows[0].seq, day_key: learningDayKey(now()),
+        capabilities: { staged_library_commit: true, learning_groups: true, review_predecessor: true } };
     },
     'POST /v1/sync/push': async ({ auth, body }) => {
       const results = await applyOps(pool, { accountId: auth.accountId, deviceId: auth.deviceId, ops: body.ops, now, onChange });
@@ -169,6 +199,8 @@ export async function createApp({
     'GET /v1/sync/pull': async ({ auth, url }) =>
       pullChanges(pool, { accountId: auth.accountId, since: url.searchParams.get('since'), limit: url.searchParams.get('limit') }),
     'POST /v1/library/commit': async ({ auth, body }) => library.operation(auth.accountId, 'commit', body),
+    'POST /v1/library/stage': async ({ auth, body }) => library.stage(auth.accountId, body),
+    'POST /v1/library/publish': async ({ auth, body }) => library.publish(auth.accountId, body),
     'POST /v1/library/trash': async ({ auth, body }) => library.operation(auth.accountId, 'trash', body),
     'POST /v1/library/restore': async ({ auth, body }) => library.operation(auth.accountId, 'restore', body),
     'GET /v1/library/pull': async ({ auth, url }) => library.pull(auth.accountId, url.searchParams),
@@ -180,12 +212,12 @@ export async function createApp({
     'GET /v1/shares/inbox': async ({ auth, url }) => shares.inbox(auth.accountId, url.searchParams),
     'POST /v1/shares/accept': async ({ auth, body }) => shares.accept(auth.accountId, body),
     'POST /v1/daily-cards/ensure': async ({ auth }) =>
-      ensureDailyBatch({ pool, model: llm, accountId: auth.accountId, now: now(), trigger: 'client', retries: config.modelRetries, onChange, log }),
+      runDaily({ pool, accountId: auth.accountId, now, trigger: 'client', retries: config.modelRetries, onChange, log }),
     'POST /v1/code-review': async ({ auth, body }) => codeReview(auth, body),
     'POST /v1/assistant': async ({ auth, body }) => {
       const ctx = await buildLearningContext(pool, auth.accountId, now());
       const kind = ['hint', 'explain', 'catchup'].includes(body.kind) ? body.kind : 'explain';
-      const text = await assist(llm, {
+      const text = await assist(forAccount(auth.accountId), {
         kind,
         question: String(body.question ?? '').slice(0, 4000),
         current_task: ctx.currentTask,
@@ -201,6 +233,15 @@ export async function createApp({
   async function codeReview(auth, body) {
     const submissionId = String(body.submission_id ?? '');
     if (!submissionId || !body.code) throw new HttpError(400, '缺少 submission_id 或 code');
+    const key = JSON.stringify([auth.accountId, submissionId]);
+    if (!reviews.has(key)) {
+      const job = performReview(auth, body, submissionId).finally(() => reviews.delete(key));
+      reviews.set(key, job);
+    }
+    return reviews.get(key);
+  }
+
+  async function performReview(auth, body, submissionId) {
     const opId = `code-review:${submissionId}`;
     const prev = await pool.query('SELECT result FROM applied_ops WHERE account_id=$1 AND op_id=$2', [auth.accountId, opId]);
     if (prev.rowCount > 0) return prev.rows[0].result;
@@ -208,7 +249,7 @@ export async function createApp({
     const dayKey = learningDayKey(t);
     const ctx = await buildLearningContext(pool, auth.accountId, t);
     const out = await reviewCode(
-      llm,
+      forAccount(auth.accountId),
       {
         task_title: body.task_title ?? ctx.currentTask?.title,
         current_task: ctx.currentTask,
@@ -219,9 +260,9 @@ export async function createApp({
       { retries: config.modelRetries },
     );
     const result = await withTx(pool, async (tx) => {
+      await tx.query('SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE', [auth.accountId]);
       const again = await tx.query('SELECT result FROM applied_ops WHERE account_id=$1 AND op_id=$2', [auth.accountId, opId]);
       if (again.rowCount > 0) return again.rows[0].result;
-      await tx.query('SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE', [auth.accountId]);
       await ensureDeck(tx, auth.accountId, REVIEW_DECK_ID, 'AI 代码审查追加卡');
       const ids = [];
       for (let i = 0; i < out.cards.length; i++) {
@@ -267,11 +308,13 @@ export async function createApp({
       connection: 'keep-alive',
       'x-accel-buffering': 'no',
     });
-    const a = await pool.query('SELECT seq FROM accounts WHERE id=$1', [auth.accountId]);
-    res.write(`retry: 3000\nevent: hello\ndata: ${JSON.stringify({ seq: a.rows[0]?.seq ?? 0 })}\n\n`);
     const conn = { accountId: auth.accountId, deviceId: auth.deviceId, res };
+    res.on('close', () => hub.remove(conn));
     hub.add(conn);
-    req.on('close', () => hub.remove(conn));
+    const a = await pool.query(`SELECT a.seq FROM accounts a JOIN devices d ON d.account_id=a.id
+      WHERE a.id=$1 AND d.id=$2 AND d.revoked_at IS NULL`, [auth.accountId, auth.deviceId]);
+    if (!a.rowCount) return hub.closeDevice(auth.deviceId);
+    hub.send(conn, `retry: 3000\nevent: hello\ndata: ${JSON.stringify({ seq: a.rows[0].seq })}\n\n`);
   }
 
   const server = http.createServer(async (req, res) => {
@@ -289,7 +332,10 @@ export async function createApp({
         return;
       }
       if (url.pathname.startsWith('/v1/library/blob/')) {
-        const result = await library.blob(req, res, url.pathname, auth.accountId);
+        const result = await transfers.run(auth.accountId, () => {
+          if (res.destroyed) throw new HttpError(408, '传输已取消');
+          return library.blob(req, res, url.pathname, auth.accountId);
+        });
         status = result.status;
         if (result.body) send(res, status, result.body);
         return;
@@ -299,13 +345,14 @@ export async function createApp({
       const body = req.method === 'POST' ? await readJson(req, config.maxBodyBytes) : {};
       send(res, 200, await handler({ req, url, body, auth }));
     } catch (e) {
-      status = e instanceof AuthError || e instanceof HttpError || e instanceof SyncError || e instanceof LibraryError || e instanceof ShareError
+      status = e instanceof AuthError || e instanceof HttpError || e instanceof BusyError || e instanceof SyncError || e instanceof LibraryError || e instanceof ShareError
         ? e.status : e instanceof ModelError ? 502 : 500;
       if (key === 'GET /healthz' && status === 500) status = 503;
       if (res.headersSent || res.destroyed) {
         if (!res.destroyed) res.destroy();
       } else {
-        if (req.method === 'PUT' && !req.readableEnded) res.setHeader('connection', 'close');
+        if (!req.readableEnded && (req.method === 'PUT' || status === 413)) res.setHeader('connection', 'close');
+        if (e instanceof BusyError) res.setHeader('retry-after', '2');
         send(res, status, { error: status >= 500 && !(e instanceof ModelError) ? '服务内部错误' : e.message,
           code: e instanceof LibraryError || !url.pathname.startsWith('/v1/library/') ? e.code : undefined,
           ...(e instanceof LibraryError ? e.details : undefined) });
@@ -325,13 +372,14 @@ export async function createApp({
     hub,
     daily,
     async close() {
-      daily?.stop();
+      const stopping = daily?.stop();
       if (trashTimer) clearInterval(trashTimer);
-      await trashCollection;
+      await Promise.all([trashCollection, stopping]);
       hub.close();
       await new Promise((r) => server.close(() => r()));
       server.closeAllConnections?.();
-      listener.release();
+      await stopListener();
+      await workers.close();
       await pool.end();
     },
   };

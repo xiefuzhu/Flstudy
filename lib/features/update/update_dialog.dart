@@ -112,7 +112,7 @@ class _UpdateDialog extends ConsumerWidget {
 
     final asset = release.platformAsset;
     final isWindows = platform == TargetPlatform.windows;
-    final isAndroid = platform == TargetPlatform.android;
+    final missingManifest = asset != null && (release.sha256SumsUrl?.trim().isEmpty ?? true);
     final downloading = update.status == UpdateStatus.downloading;
     final readyToInstall = update.status == UpdateStatus.readyToInstall;
     final progress = update.downloadProgress;
@@ -120,7 +120,7 @@ class _UpdateDialog extends ConsumerWidget {
 
     final notesText = release.notes.isNotEmpty
         ? release.notes
-        : '包含三端精简安装包与 SHA-256 校验文件，具体变更可点击“打开发布页”查看。';
+        : '具体变更可点击“打开发布页”查看。';
 
     return ContentDialog(
       key: const ValueKey('update-detail-dialog'),
@@ -150,10 +150,17 @@ class _UpdateDialog extends ConsumerWidget {
                 style: TextStyle(fontSize: 12.5, color: res.textFillColorSecondary),
               ),
             ],
-            if (isAndroid) ...[
+            if (missingManifest) ...[
+              const SizedBox(height: 6),
+              const InfoBar(
+                title: Text('缺少 SHA-256 校验清单'),
+                content: Text('无法验证本版本安装包，已停止自动更新。'),
+                severity: InfoBarSeverity.warning,
+              ),
+            ] else if (!isWindows && asset != null) ...[
               const SizedBox(height: 6),
               Text(
-                '提示：Android 安装包使用固定签名，下载完成后点击即可直接覆盖安装，保留本地数据。',
+                '浏览器下载的文件需自行对照发布页的 SHA-256 校验清单核实后再安装。',
                 style: TextStyle(fontSize: 12, color: res.textFillColorSecondary),
               ),
             ],
@@ -213,7 +220,7 @@ class _UpdateDialog extends ConsumerWidget {
           onPressed: downloading ? null : () => ctl.openReleasePage(),
           child: const Text('打开发布页'),
         ),
-        if (canInAppDownload) ...[
+        if (canInAppDownload && !missingManifest) ...[
           if (readyToInstall)
             FilledButton(
               onPressed: () async {
@@ -229,13 +236,13 @@ class _UpdateDialog extends ConsumerWidget {
               onPressed: downloading ? null : () => ctl.downloadInstaller(),
               child: Text(downloading ? '下载中…' : '下载并更新'),
             ),
-        ] else
+        ] else if (!missingManifest && asset != null)
           FilledButton(
             onPressed: () async {
-              await ctl.openDownloadInBrowser();
-              if (context.mounted) Navigator.of(context).pop();
+              final opened = await ctl.openDownloadInBrowser();
+              if (opened && context.mounted) Navigator.of(context).pop();
             },
-            child: Text(asset != null ? '下载安装包' : '前往下载'),
+            child: const Text('浏览器下载'),
           ),
       ],
     );

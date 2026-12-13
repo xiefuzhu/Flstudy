@@ -35,6 +35,7 @@ class TodayPage extends ConsumerStatefulWidget {
 
 class _TodayPageState extends ConsumerState<TodayPage> {
   bool _showCodingTools = false;
+  final _drafts = <StudyTask, ({String language, String code})>{};
   late double _mainRatio;
 
   @override
@@ -46,14 +47,14 @@ class _TodayPageState extends ConsumerState<TodayPage> {
   Future<void> _handleAcceptance(LearningState st) async {
     final day = st.currentDay;
     if (day == null) return;
-    final summary = await showAcceptanceDialog(context, day: day);
-    if (summary == null || !mounted) return;
-    final current = ref.read(learningControllerProvider);
-    if (current.selection?.instanceId != st.selection?.instanceId || current.currentDay?.taskId != day.taskId) {
-      ref.read(noticeProvider.notifier).show('当前任务已更新，请重新确认验收');
-      return;
-    }
-    ref.read(learningControllerProvider.notifier).confirmAcceptance(summary);
+    final repo = ref.read(learningRepositoryProvider);
+    await showAcceptanceDialog(context, day: day, onConfirm: (summary) {
+      if (!mounted || !identical(repo, ref.read(learningRepositoryProvider))) return false;
+      final ctl = ref.read(learningControllerProvider.notifier);
+      ctl.refresh();
+      return ctl.stillCurrent(st) && ref.read(learningControllerProvider).canConfirmAcceptance &&
+          ctl.confirmAcceptance(summary);
+    });
   }
 
   void _showCalendarDialog(LearningState st) {
@@ -73,7 +74,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
               _kv('路线开始日', formatDayKey(p.startDayKey)),
               _kv('预计结束日', formatDayKey(p.endDayKey)),
               _kv('计划进度', 'Day ${p.plannedDay} / ${plan.totalDays}'),
-              _kv('实际任务', p.actualDay == null ? '今日已验收' : 'Day ${p.actualDay}'),
+              _kv('实际任务', p.actualDay == null ? p.statusLabel : 'Day ${p.actualDay}'),
               _kv('落后天数', '${p.behindDays} 天'),
               _kv('推迟状态', '累计 ${p.postponesUsed} 天 · 当前连续 ${p.consecutivePostpones}/$kMaxPostponeDays 天（余 ${p.postponesRemaining} 天）'),
               _kv('今日已记录用时', '${st.totalStudyMinutesToday} 分钟（预算 $kDailyBudgetMinutes 分钟，超出仅统计）'),
@@ -136,6 +137,10 @@ class _TodayPageState extends ConsumerState<TodayPage> {
             try {
               final text = await File(path).readAsString();
               if (!mounted) return;
+              if (!ctl.stillCurrent(st)) {
+                ref.read(noticeProvider.notifier).show('当前路线已更新，请重新选择文件');
+                return;
+              }
               final plan = ctl.importAndSelectPlan(text);
               ref.read(noticeProvider.notifier).show('已导入路线「${plan.title}」（${plan.totalDays} 天）');
             } on PlanImportException catch (e) {
@@ -155,8 +160,9 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     final progress = st.progress!;
     final day = st.currentDay!;
     final cardStats = st.cardStats;
-    final newTotal = cardStats == null || cardStats.newTotal == 0 ? kDailyNewCards : cardStats.newTotal;
-    final newLearned = cardStats?.newLearned ?? 0;
+    final studiedToday = cardStats?.studiedToday ?? 0;
+    final todayCardTotal = cardStats?.totalToday(postponedToday: progress.postponedToday) ??
+        (progress.postponedToday ? 0 : kDailyNewCards);
     final extraTotal = cardStats?.extraTotal ?? 0;
     final oldDue = cardStats?.oldDue ?? 0;
 
@@ -165,8 +171,8 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       progress: progress,
       day: day,
       onOpenCalendar: () => _showCalendarDialog(st),
-      onPostpone: ctl.postponeToday,
-      onUndoPostpone: ctl.undoPostponeToday,
+      onPostpone: () => ctl.stillCurrent(st) && ctl.postponeToday(),
+      onUndoPostpone: () => ctl.stillCurrent(st) && ctl.undoPostponeToday(),
     );
 
     final coreCard = AnimatedSwitcher(
@@ -192,8 +198,8 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     );
 
     final statsGrid = _StatsGrid(
-      newLearned: newLearned,
-      newTotal: newTotal,
+      studiedToday: studiedToday,
+      todayCardTotal: todayCardTotal,
       extraTotal: extraTotal,
       oldDue: oldDue,
       batchStatus: syncStatus.dailyBatchStatus,
@@ -213,24 +219,35 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       onTapInterview: () => ref.read(learningNavProvider.notifier).selectTab(LearningTab.growth),
     );
 
-    final codingTools = Column(
+    final draft = _drafts[st.task];
+    final codingTools = !st.canStudy
+        ? InfoBar(title: Text(progress.statusLabel), content: const Text('任务到期并恢复学习后可计时和提交代码。'))
+        : Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        CodingTimerPanel(
-          recordedMinutes: st.codingMinutesToday,
-          targetMinutes: st.codingTargetMinutes,
-          running: st.timerRunning,
-          elapsedSeconds: st.timerElapsedSeconds,
-          onStart: ctl.startCodingTimer,
-          onPause: ctl.pauseCodingTimer,
-          onFinish: ctl.finishCodingTimer,
-          onManualAdd: ctl.addManualCodingMinutes,
+        ValueListenableBuilder<int>(
+          valueListenable: ctl.elapsed,
+          builder: (context, elapsed, _) => CodingTimerPanel(
+            recordedMinutes: st.codingMinutesToday,
+            targetMinutes: st.codingTargetMinutes,
+            running: st.timerRunning,
+            elapsedSeconds: elapsed,
+            onStart: () { if (ctl.stillCurrent(st)) ctl.startCodingTimer(); },
+            onPause: ctl.pauseCodingTimer,
+            onFinish: ctl.finishCodingTimer,
+            onManualAdd: (minutes) { if (ctl.stillCurrent(st)) ctl.addManualCodingMinutes(minutes); },
+          ),
         ),
         const SizedBox(height: 12),
         CodeSubmitPanel(
+          key: ValueKey(st.task),
+          initialCode: draft?.code ?? '',
+          initialLanguage: draft?.language ?? 'kotlin',
+          onDraft: (language, code) => _drafts[st.task] = (language: language, code: code),
           submitting: st.submittingCode,
-          recentSubmissions: st.codeSubmissions,
+          recentSubmissions: st.codeSubmissions.where((s) => s['task_id'] == day.taskId).toList(),
           onSubmit: (lang, code) async {
+            if (!ctl.stillCurrent(st)) return;
             await ctl.submitCode(language: lang, code: code);
           },
           onOpenReviewCards: () => ref.read(learningNavProvider.notifier).openReview(deckId: kReviewDeckId),
@@ -239,6 +256,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     );
 
     final assistantCard = LearningAssistantCard(
+      key: ValueKey(st.task),
       day: day,
       progress: progress,
       busy: st.assistantBusy,
@@ -363,8 +381,8 @@ class _TodayPageState extends ConsumerState<TodayPage> {
 
 class _StatsGrid extends StatelessWidget {
   const _StatsGrid({
-    required this.newLearned,
-    required this.newTotal,
+    required this.studiedToday,
+    required this.todayCardTotal,
     required this.extraTotal,
     required this.oldDue,
     required this.batchStatus,
@@ -384,8 +402,8 @@ class _StatsGrid extends StatelessWidget {
     required this.onTapInterview,
   });
 
-  final int newLearned;
-  final int newTotal;
+  final int studiedToday;
+  final int todayCardTotal;
   final int extraTotal;
   final int oldDue;
   final String? batchStatus;
@@ -415,12 +433,15 @@ class _StatsGrid extends StatelessWidget {
             ? '旧卡待复习 $oldDue 张 · +$extraTotal 追加卡'
             : '旧卡待复习 $oldDue 张';
 
+    final showPostponedOnly = postponedToday && studiedToday == 0 && todayCardTotal == 0;
     final cards = [
       _StatTile(
-        title: '今日新增闪卡',
-        value: postponedToday ? '推迟' : (batchReady ? '$newLearned / $newTotal' : '0 / $newTotal'),
+        title: '今日已背',
+        value: showPostponedOnly ? '推迟' : '$studiedToday / $todayCardTotal',
         subtitle: batchStatus == 'failed' && !batchReady ? '生成失败，点击重试' : flashcardSub,
-        progress: postponedToday ? null : (newTotal == 0 ? 0 : (newLearned / newTotal).clamp(0.0, 1.0)),
+        progress: showPostponedOnly
+            ? null
+            : (todayCardTotal == 0 ? 0 : (studiedToday / todayCardTotal).clamp(0.0, 1.0)),
         progressColor: res.systemFillColorSuccess,
         onTap: batchStatus == 'failed' && !batchReady ? onRetryDailyBatch : onTapFlashcards,
       ),

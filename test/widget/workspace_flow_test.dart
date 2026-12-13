@@ -10,6 +10,12 @@ import 'package:flstudy/core/learning_day.dart';
 import 'package:flstudy/core/paths.dart';
 import 'package:flstudy/features/flashcards/deck_repository.dart';
 import 'package:flstudy/features/flashcards/models.dart';
+import 'package:flstudy/features/flashcards/review_controller.dart';
+import 'package:flstudy/features/ai/agent_tools.dart';
+import 'package:flstudy/features/ai/client/openai_client.dart';
+import 'package:flstudy/features/learning/learning_controller.dart';
+import 'package:flstudy/features/reader/find/find_controller.dart';
+import 'package:flstudy/features/library/models.dart';
 import 'package:flstudy/features/learning/learning_repository.dart';
 import 'package:flstudy/features/library/library_controller.dart';
 import 'package:flstudy/features/search/symbols/symbol_index.dart';
@@ -34,6 +40,7 @@ void main() {
   /// 构造测试容器：可预置开始日、已验收天数、固定上海时刻和闪卡数据。
   (ProviderContainer, Directory, AppDatabase, LearningDatabase, SettingsStore, UiState) makeWorkspaceEnv({
     DateTime? fixedNow,
+    DateTime Function()? clock,
     bool seedPlan = true,
     int startDayKey = 20261201,
     int acceptedCount = 15,
@@ -50,7 +57,7 @@ void main() {
           .copyWith('oobeCompleted', true)
           .copyWith('libraryRoots', [fixturesRoot.replaceAll('\\', '/')]),
     );
-    DateTime nowFn() => fixedNow ?? DateTime.utc(2026, 12, 18, 1, 0); // 上海 2026-12-18 09:00
+    DateTime nowFn() => clock?.call() ?? fixedNow ?? DateTime.utc(2026, 12, 18, 1, 0); // 上海 2026-12-18 09:00
 
     if (seedPlan) {
       final repo = LearningRepository(learnDb, now: nowFn);
@@ -109,6 +116,74 @@ void main() {
     return (container, tmp, docDb, learnDb, store, ui);
   }
 
+  test('计时按运行区间结算，未到期、已暂停和首日推迟不能登记', () async {
+    var now = DateTime.utc(2026, 12, 18, 1);
+    final (container, tmp, docDb, learnDb, store, ui) =
+        makeWorkspaceEnv(clock: () => now, startDayKey: 20261219, acceptedCount: 0);
+    addTearDown(() {
+      container.dispose();
+      store.dispose();
+      ui.dispose();
+      docDb.close();
+      learnDb.close();
+      tmp.deleteSync(recursive: true);
+    });
+    final ctl = container.read(learningControllerProvider.notifier);
+    LearningState current() => container.read(learningControllerProvider);
+    ctl.startCodingTimer();
+    ctl.addManualCodingMinutes(15);
+    await ctl.submitCode(language: 'dart', code: 'void main() {}');
+    expect(current().timerRunning, isFalse);
+    expect(current().codeSubmissions, isEmpty);
+    expect(current().codingMinutesToday, 0);
+    ctl.updateStartDay(current().selection!.instanceId, 20261218);
+    expect(ctl.postponeToday(), isTrue);
+    expect(current().progress!.todayDone, isFalse);
+    expect(current().canStudy, isFalse);
+    expect(ctl.undoPostponeToday(), isTrue);
+    final start = now;
+    ctl.startCodingTimer();
+    now = now.add(const Duration(seconds: 65));
+    ctl.pauseCodingTimer();
+    expect(ctl.elapsed.value, 65);
+    now = now.add(const Duration(minutes: 12));
+    ctl.startCodingTimer();
+    now = now.add(const Duration(seconds: 55));
+    ctl.finishCodingTimer();
+    final record = current().codingSessions.single;
+    expect(record['minutes'], 2);
+    expect(record['started_at'], start.millisecondsSinceEpoch);
+    expect(record['ended_at'], now.millisecondsSinceEpoch);
+    ctl.setRoutePaused(true);
+    ctl.startCodingTimer();
+    ctl.addManualCodingMinutes(15);
+    expect(current().timerRunning, isFalse);
+    expect(current().codingMinutesToday, 2);
+  });
+
+  test('助手待确认操作在切换到另一实例后拒绝落库', () async {
+    final (container, tmp, docDb, learnDb, store, ui) = makeWorkspaceEnv();
+    addTearDown(() {
+      container.dispose();
+      store.dispose();
+      ui.dispose();
+      docDb.close();
+      learnDb.close();
+      tmp.deleteSync(recursive: true);
+    });
+    final ref = container.read(Provider<Ref>((ref) => ref));
+    final result = await LearningAgentToolkit.execute(
+      ref: ref, sessionId: 'fixture',
+      call: const ToolCallSpec(id: 'pause-test', name: 'adjust_route_schedule', arguments: '{"action":"pause"}'),
+    );
+    final ctl = container.read(learningControllerProvider.notifier);
+    final original = container.read(learningControllerProvider).selection!;
+    ctl.selectPlanVersion(original.versionId, original.startDayKey, startNew: true);
+    expect(container.read(learningControllerProvider).selection!.instanceId, isNot(original.instanceId));
+    expect(() => result.pendingAction!.execute(ref), throwsA(isA<LearningRuleException>()));
+    expect(container.read(learningRepositoryProvider).selection()!.paused, isFalse);
+  });
+
   testWidgets('Fluent 布局在窗口、分屏和触屏尺寸下可渲染', (tester) async {
     final (container, tmp, docDb, learnDb, store, uiState) = makeWorkspaceEnv(seedTodayBatchCompleted: true);
     final capturePath = Platform.environment['FLSTUDY_CAPTURE_DIR'];
@@ -135,7 +210,10 @@ void main() {
         }
         if (Platform.isWindows) {
           final mono = File(p.join(Platform.environment['SystemRoot']!, 'Fonts', 'consola.ttf'));
-          await (FontLoader('Consolas')..addFont(Future.value(ByteData.sublistView(await mono.readAsBytes())))).load();
+          final code = ByteData.sublistView(await mono.readAsBytes());
+          for (final family in ['Consolas', 'Cascadia Code', 'monospace']) {
+            await (FontLoader(family)..addFont(Future.value(code))).load();
+          }
         }
         for (final family in ['FluentIcons', 'SegoeIcons']) {
           final asset = 'packages/fluent_ui/fonts/$family.ttf';
@@ -189,6 +267,70 @@ void main() {
     await capture('todo-02-transition');
     await tester.pumpAndSettle();
     await capture('todo-03-after');
+    if (capturePath == null) return;
+
+    final nav = container.read(learningNavProvider.notifier);
+    container.read(settingsProvider.notifier).set('appearance.theme', 'dark');
+    tester.platformDispatcher.textScaleFactorTestValue = 1.25;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    await capture('phone-large-dark');
+    final decks = container.read(deckRepositoryProvider);
+    decks.createDeck('学习日规则', id: 'capture');
+    decks.saveCard(id: 'first', deckId: 'capture', front: '学习日何时切换？', back: '上海时间每天 04:00。');
+    decks.saveCard(id: 'second', deckId: 'capture', front: '暂停计时后会继续累计吗？', back: '只记录实际编码时长。');
+    nav.openReview(deckId: 'capture', includeDeckNew: true);
+    await tester.pumpAndSettle();
+    await capture('flip-01-front');
+    await tester.tap(find.byKey(const ValueKey('flashcard-flip-surface')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 145));
+    await capture('flip-02-turn');
+    await tester.pumpAndSettle();
+    await capture('flip-03-back');
+    await tester.tap(find.byKey(const ValueKey('rate-familiar')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 90));
+    await capture('rate-01-transition');
+    await tester.pumpAndSettle();
+    await capture('rate-02-next');
+    nav.back();
+    await tester.pumpAndSettle();
+    tester.platformDispatcher.clearTextScaleFactorTestValue();
+    tester.view.physicalSize = const Size(1280, 800);
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: RepaintBoundary(key: key, child: const FlDocApp(platform: TargetPlatform.windows)),
+    ));
+    await tester.pumpAndSettle();
+    await capture('wide-dark');
+    container.read(settingsProvider.notifier).set('appearance.theme', 'light');
+    for (final tab in [LearningTab.growth, LearningTab.route, LearningTab.flashcards, LearningTab.knowledge]) {
+      nav.selectTab(tab);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 70));
+      await capture('tab-${tab.name}-transition');
+      await tester.pumpAndSettle();
+      await capture('tab-${tab.name}');
+    }
+    for (var i = 0; i < 40 && !container.read(libraryProvider).loadedOnce; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    final library = container.read(libraryProvider).libraries.firstWhere((lib) => lib.name == 'Riverpod');
+    await tester.runAsync(() => container.read(navigationProvider.notifier).openLibrary(library));
+    for (var i = 0; i < 12; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    expect(container.read(navigationProvider).page?.lib.name, 'Riverpod');
+    await capture('reader');
+    nav.openSettings(section: 'sync');
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 40));
+    }
+    await capture('settings-sync');
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('Android 手机端（窄屏 + 大字）：默认今日、落后天数、推迟/撤销、验收推进与成长页右上角设置入口', (tester) async {
@@ -216,6 +358,13 @@ void main() {
     ));
     await tester.pumpAndSettle();
 
+    final nav = container.read(learningNavProvider.notifier);
+    nav.selectTab(LearningTab.knowledge);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(container.read(learningNavProvider).tab, LearningTab.today);
     // 默认打开今日：无底部大方块遮挡，保留左侧滑动把手并可右滑唤出电脑风格导航抽屉
     expect(find.byKey(const ValueKey('android-bottom-nav')), findsNothing);
     expect(find.byKey(const ValueKey('android-drawer-edge-handle')), findsOneWidget);
@@ -366,12 +515,25 @@ void main() {
     await tester.tap(find.text('闪卡').first);
     await tester.pumpAndSettle();
     expect(find.text('开始今日复习'), findsOneWidget);
+    await tester.tap(find.byIcon(FluentIcons.edit).last);
+    await tester.pumpAndSettle();
+    expect(find.text('编辑闪卡'), findsOneWidget);
+    final deck = container.read(deckRepositoryProvider);
+    deck.saveCard(id: 'c-test', deckId: 'd-test', front: '另一设备修改的问题', back: '新答案');
+    await tester.tap(find.text('保存'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('卡片已修改或删除'), findsOneWidget);
+    expect(deck.card('c-test')!.front, '另一设备修改的问题');
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    deck.saveCard(id: 'c-test', deckId: 'd-test', front: '什么是学习日换日规则？', back: '固定 UTC+8，每天上海时间 04:00 换日。');
     await tester.tap(find.text('开始今日复习'));
     await tester.pumpAndSettle();
     expect(find.text('什么是学习日换日规则？'), findsOneWidget);
     await tester.tap(find.text('翻转查看答案'));
     await tester.pumpAndSettle();
     expect(find.text('固定 UTC+8，每天上海时间 04:00 换日。'), findsOneWidget);
+    final sessionId = container.read(reviewControllerProvider).sessionId!;
     await tester.tap(find.text('熟悉'));
     await tester.pumpAndSettle();
     expect(container.read(reviewRepositoryProvider).state('c-test')?.totalReviews, 1);
@@ -382,6 +544,7 @@ void main() {
     await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
     await tester.pumpAndSettle();
     expect(container.read(learningNavProvider).tab, LearningTab.knowledge);
+    expect(learnDb.getRecord('review_session', sessionId)!['status'], 'completed');
 
     await tester.tap(find.text('Riverpod').last);
     for (var i = 0; i < 30 && container.read(navigationProvider).page == null; i++) {
@@ -390,6 +553,34 @@ void main() {
     }
     await tester.pump(const Duration(milliseconds: 120));
     expect(container.read(navigationProvider).page?.lib.name, 'Riverpod');
+    final nav = container.read(learningNavProvider.notifier);
+    nav.selectTab(LearningTab.today);
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.keyF);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    expect(container.read(findProvider).open, isFalse);
+    nav.openSettings();
+    await tester.pumpAndSettle();
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.altLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowLeft);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.altLeft);
+    await tester.pumpAndSettle();
+    expect(container.read(learningNavProvider).settingsOpen, isFalse);
+    expect(container.read(learningNavProvider).tab, LearningTab.today);
+    nav.openSettings();
+    nav.selectTab(LearningTab.route);
+    nav.openSettings();
+    expect(container.read(learningNavProvider).settingsOpen, isTrue);
+    nav.back();
+    expect(container.read(learningNavProvider).tab, LearningTab.route);
+    await container.read(navigationProvider.notifier).open(
+        const DocLocation(libKey: 'missing', versionId: 'unknown', page: 'missing.md'));
+    final missing = container.read(navigationProvider);
+    expect(container.read(learningNavProvider).knowledgeVisible, isTrue);
+    expect(missing.page, isNull);
+    expect(missing.error, isNotNull);
+    expect(missing.canBack, isTrue);
     expect(tester.takeException(), isNull);
   });
 }

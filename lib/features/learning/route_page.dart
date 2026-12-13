@@ -11,7 +11,7 @@ import '../../app/providers.dart';
 import '../../core/learning_day.dart';
 import '../ai/ai_controller.dart';
 import '../library/sharing_dialog.dart';
-import 'learning_ai_client.dart';
+import 'widgets/route_revision_dialog.dart';
 import 'learning_controller.dart';
 import 'postpone_rules.dart';
 import 'route_revision.dart';
@@ -28,7 +28,15 @@ class RoutePage extends ConsumerStatefulWidget {
 class _RoutePageState extends ConsumerState<RoutePage> {
   String _selectedPhase = '';
 
+  bool _current(LearningState original) {
+    if (!mounted) return false;
+    if (ref.read(learningControllerProvider.notifier).stillCurrent(original)) return true;
+    ref.read(noticeProvider.notifier).show('当前学习日或路线已变化，请重新确认', isError: true);
+    return false;
+  }
+
   Future<void> _importFromFile() async {
+    final original = ref.read(learningControllerProvider);
     final res = await FilePicker.pickFiles(
       dialogTitle: '选择学习路线 Markdown',
       type: FileType.custom,
@@ -39,7 +47,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
     if (path == null) return;
     try {
       final text = await File(path).readAsString();
-      if (!mounted) return;
+      if (!_current(original)) return;
       final plan = ref.read(learningControllerProvider.notifier).importAndSelectPlan(text);
       ref.read(noticeProvider.notifier).show('已导入路线「${plan.title}」（${plan.totalDays} 天）');
     } on PlanImportException catch (e) {
@@ -49,84 +57,18 @@ class _RoutePageState extends ConsumerState<RoutePage> {
     }
   }
 
-  Future<void> _importRevision(PlanVersion active, String instanceId) async {
+  Future<void> _importRevision(LearningState original) async {
+    final active = original.plan!;
+    final instanceId = original.selection!.instanceId;
     final picked = await FilePicker.pickFiles(dialogTitle: '选择修订版 Markdown', type: FileType.custom, allowedExtensions: const ['md', 'markdown', 'txt']);
     final path = picked?.files.single.path;
     if (path == null || !mounted) return;
     try {
       final next = parsePlanMarkdown(await File(path).readAsString());
-      if (!mounted) return;
+      if (!mounted || !_current(original)) return;
       final preview = RouteRevisionPreview(active, next);
-      final checked = <int>{};
-      final manual = <int, int>{};
-      String? advice;
-      var advising = false;
-      final sync = ref.read(syncControllerProvider);
-      final confirmed = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
-        builder: (ctx, update) => ContentDialog(
-          title: Text('预览 ${next.title}'),
-          content: PlatformSelectionArea(
-            child: SizedBox(width: 520, height: 400, child: ListView(children: [
-            const Text('内容相同的任务会继承进度。勾选后，改动任务也可继承验收；原结果和原路线仍可查阅。'),
-            const SizedBox(height: 6),
-            for (final entry in preview.matches.entries)
-              if (preview.changed.contains(entry.key))
-                Checkbox(checked: checked.contains(entry.key),
-                  onChanged: (value) => update(() { if (value == true) { checked.add(entry.key); } else { checked.remove(entry.key); } }),
-                  content: Text('改动 · Day ${entry.value} → Day ${entry.key} · ${next.dayAt(entry.key)!.title}'))
-              else if (entry.key != entry.value)
-                Text('移动 · Day ${entry.value} → Day ${entry.key} · ${next.dayAt(entry.key)!.title}'),
-            for (final day in preview.added) ...[
-              Text('新增 · Day ${day.day} · ${day.title}'),
-              if (preview.removed.isNotEmpty)
-                ComboBox<int>(
-                  value: manual[day.day] ?? 0,
-                  items: [
-                    const ComboBoxItem(value: 0, child: Text('作为新任务')),
-                    for (final original in preview.removed)
-                      if (manual[day.day] == original.day || !manual.containsValue(original.day))
-                        ComboBoxItem(value: original.day, child: Text('继承 Day ${original.day} · ${original.title}')),
-                  ],
-                  onChanged: (value) => update(() {
-                    if (value == null || value == 0) { manual.remove(day.day); } else { manual[day.day] = value; }
-                  }),
-                ),
-            ],
-            for (final day in preview.removed)
-              if (!manual.containsValue(day.day)) Text('删除或待对应 · Day ${day.day} · ${day.title}'),
-            if (advice != null) Padding(padding: const EdgeInsets.only(top: 8), child: Text(advice!)),
-          ])),
-          ),
-          actions: [
-            if (sync.status.isBound && (preview.changed.isNotEmpty || (preview.added.isNotEmpty && preview.removed.isNotEmpty)))
-              Button(
-                onPressed: advising ? null : () async {
-                  update(() => advising = true);
-                  try {
-                    final reply = await sync.askAssistant(kind: AssistantKind.explain,
-                      question: '请比较新旧任务标题和验收条件，为拆分、合并或改动的任务建议对应关系。仅给建议，不替用户确认。',
-                      context: {
-                        'old_tasks': [for (final day in active.days.take(60)) {'day': day.day, 'title': day.title, 'acceptance': day.acceptance}],
-                        'new_tasks': [for (final day in next.days.take(60)) {'day': day.day, 'title': day.title, 'acceptance': day.acceptance}],
-                      });
-                    if (ctx.mounted) update(() => advice = reply);
-                  } catch (error) {
-                    if (ctx.mounted) update(() => advice = '暂时无法取得建议：$error');
-                  } finally {
-                    if (ctx.mounted) update(() => advising = false);
-                  }
-                },
-                child: Text(advising ? '正在获取建议…' : '获取 AI 对应建议'),
-              ),
-            Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
-            FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('确认修订')),
-          ],
-        ),
-      ));
-      if (confirmed != true || !mounted) return;
-      preview.matches.addAll(manual);
-      preview.changed.addAll(manual.keys);
-      checked.addAll(manual.keys);
+      final checked = await showRouteRevisionDialog(context, ref, preview);
+      if (checked == null || !_current(original)) return;
       ref.read(learningRepositoryProvider).applyRevision(preview, instanceId, checked);
       ref.read(noticeProvider.notifier).show('已切换到修订版，旧验收记录已保留');
     } catch (error) {
@@ -178,7 +120,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
         actions: [Button(onPressed: () => Navigator.of(ctx).pop(), child: const Text('关闭'))],
       ),
     );
-    if (picked == null || !mounted) return;
+    if (picked == null || !_current(st)) return;
     final current = ref.read(learningControllerProvider);
     ref.read(learningControllerProvider.notifier).selectPlanVersion(picked.versionId, current.todayKey,
         startNew: picked.startNew, instanceId: picked.instanceId);
@@ -234,6 +176,10 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                     setState(() => err = '日期无效');
                     return;
                   }
+                  if (!mounted || !ref.read(learningControllerProvider.notifier).stillCurrent(st)) {
+                    setState(() => err = '路线或学习日已变化，请重新确认');
+                    return;
+                  }
                   Navigator.of(ctx).pop(y * 10000 + mo * 100 + d);
                 },
                 child: const Text('保存'),
@@ -243,7 +189,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
         );
       },
     );
-    if (picked != null && mounted) {
+    if (picked != null && _current(st)) {
       ref.read(learningControllerProvider.notifier).updateStartDay(sel.instanceId, picked);
     }
   }
@@ -358,7 +304,7 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                          if (plan != null && ref.watch(syncStatusProvider).isBound)
                            Button(onPressed: () => showShareComposer(context, ref, routeVersion: plan.id), child: const Text('分享路线')),
                          if (plan != null && st.selection != null)
-                           Button(onPressed: () => _importRevision(plan, st.selection!.instanceId), child: const Text('预览路线修订')),
+                           Button(onPressed: () => _importRevision(st), child: const Text('预览路线修订')),
                         if (st.versions.isNotEmpty)
                           Button(onPressed: () => _showRoutePicker(st), child: const Text('选择路线 / 实例')),
                         if (st.selection != null) ...[
@@ -367,7 +313,9 @@ class _RoutePageState extends ConsumerState<RoutePage> {
                             child: const Text('修改开始日'),
                           ),
                           Button(
-                            onPressed: () => ctl.setRoutePaused(!(progress?.paused ?? false)),
+                            onPressed: () {
+                              if (_current(st)) ctl.setRoutePaused(!(progress?.paused ?? false));
+                            },
                             child: Text(progress?.paused == true ? '恢复学习' : '暂停学习'),
                           ),
                         ],

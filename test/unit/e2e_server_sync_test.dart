@@ -12,6 +12,8 @@ import 'package:flstudy/features/flashcards/models.dart';
 import 'package:flstudy/features/flashcards/review_repository.dart';
 import 'package:flstudy/features/learning/learning_ai_client.dart';
 import 'package:flstudy/features/learning/learning_repository.dart';
+import 'package:flstudy/features/learning/plan_import.dart';
+import 'package:flstudy/features/learning/route_revision.dart';
 import 'package:flstudy/features/library/library_activity.dart';
 import 'package:flstudy/features/library/library_activity_sync.dart';
 import 'package:flstudy/features/library/library_sync_store.dart';
@@ -392,10 +394,77 @@ void main() {
     expect(catchupText, contains('实际 Day 16'));
     expect(catchupText, contains('落后 2 天'));
 
+    // 真实客户端超过单次清单上限，由临时数据库和文件服务确认只发布一个可见版本。
+    final bulk = Directory(p.join(data.path, 'windows', 'docs', 'Bulk'))..createSync(recursive: true);
+    for (var i = 0; i < 2001; i++) {
+      File(p.join(bulk.path, '$i.md')).writeAsStringSync('# 文件 ${i % 37}');
+    }
+    await cloudWin.bindLibraryById(libraryId: 'bulk', libraryDir: bulk.path, name: 'Bulk');
+    await syncLibrary(cloudWin, syncWin);
+    final full = await api(syncWin, 'GET', '/v1/library/manifest?library_id=bulk');
+    expect(full['version'], 1);
+    expect(full['files'], hasLength(2001));
+    File(p.join(bulk.path, '2000.md')).writeAsStringSync('更新后');
+    await syncLibrary(cloudWin, syncWin);
+    final updated = await api(syncWin, 'GET', '/v1/library/manifest?library_id=bulk');
+    expect(updated['version'], 2);
+    expect(updated['files'], hasLength(2001));
+
+    // 两端对同一旧排程作答，离线手机的连续作答只追加历史。
+    final phoneReviews = ReviewRepository(dbPhone, now: () => fixedNow);
+    final winReviews = ReviewRepository(dbWin, now: () => fixedNow);
+    await syncPhone.syncNow(ensureDailyCards: false);
+    syncPhone.onAppPause();
+    for (var i = 0; i < 3; i++) {
+      phoneReviews.submitRating(
+        sessionId: 'offline', cardId: 'old-card-1', actionToken: 'offline-$i', rating: Rating.familiar,
+      );
+    }
+    winReviews.submitRating(
+      sessionId: 'online', cardId: 'old-card-1', actionToken: 'winner', rating: Rating.familiar,
+    );
+    await syncWin.syncNow(ensureDailyCards: false);
+    await syncPhone.syncNow(ensureDailyCards: false);
+    expect(syncPhone.status.lastError, isNull);
+    expect(phoneReviews.state('old-card-1')!.totalReviews, 7);
+    expect(dbPhone.recordPayload('review_state', 'old-card-1'), dbWin.recordPayload('review_state', 'old-card-1'));
+    final history = dbPhone.queryRecords('review_log', where: 'session_id=?', args: ['offline']);
+    expect(history, hasLength(3));
+    expect(history.every((row) => row['schedule_applied'] == 0), isTrue);
+
+    // 离线连续修订 A → B → C，随后两台设备从 C 分叉，显式按组采用云端版本。
+    final phonePlans = LearningRepository(dbPhone, now: () => fixedNow);
+    repoWin.selectPlan(sharingPlan.id, 20261218);
+    final instance = repoWin.selection()!.instanceId;
+    final b = parsePlanMarkdown(sharingPlan.sourceMarkdown.replaceFirst('可分享路线', '修订 B'));
+    final c = parsePlanMarkdown(sharingPlan.sourceMarkdown.replaceFirst('可分享路线', '修订 C'));
+    repoWin.applyRevision(RouteRevisionPreview(sharingPlan, b), instance, {});
+    repoWin.applyRevision(RouteRevisionPreview(b, c), instance, {});
+    await syncWin.syncNow(ensureDailyCards: false);
+    expect(syncWin.status.lastError, isNull);
+    expect(dbWin.conflicts(), isEmpty);
+    await syncPhone.syncNow(ensureDailyCards: false);
+    expect(phonePlans.selection()!.versionId, c.id);
+    expect(phonePlans.selection()!.instanceId, instance);
+    final d = parsePlanMarkdown(sharingPlan.sourceMarkdown.replaceFirst('可分享路线', '修订 D'));
+    final e = parsePlanMarkdown(sharingPlan.sourceMarkdown.replaceFirst('可分享路线', '修订 E'));
+    phonePlans.applyRevision(RouteRevisionPreview(c, e), instance, {});
+    repoWin.applyRevision(RouteRevisionPreview(c, d), instance, {});
+    await syncWin.syncNow(ensureDailyCards: false);
+    await syncPhone.syncNow(ensureDailyCards: false);
+    expect(dbPhone.conflicts(), isNotEmpty);
+    expect(phonePlans.selection()!.versionId, e.id);
+    await syncPhone.resolveConflictUseServer('plan_state', 'current');
+    expect(dbPhone.conflicts(), isEmpty);
+    expect(phonePlans.selection()!.versionId, d.id);
+    expect(phonePlans.selection()!.instanceId, instance);
+    await syncPhone.onAppResume();
+    await _waitUntil(() => syncPhone.status.connection == SyncConnectionState.connected);
+
     // 6. 服务端撤销手机设备 -> 手机 SSE 立刻变为 revoked，电脑仍可正常同步
     harness.revoke(syncPhone.status.deviceId!);
     await _waitUntil(() => syncPhone.status.connection == SyncConnectionState.revoked);
     await syncWin.syncNow(ensureDailyCards: false);
     expect(syncWin.status.connection, SyncConnectionState.connected);
-  }, timeout: const Timeout(Duration(seconds: 90)));
+  }, timeout: const Timeout(Duration(seconds: 180)));
 }

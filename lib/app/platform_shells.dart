@@ -1,4 +1,5 @@
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart' as m;
 
@@ -52,12 +53,11 @@ class MacShell extends ConsumerWidget {
     final nav = ref.watch(navigationProvider);
     final lnav = ref.watch(learningNavProvider);
     final lnavCtl = ref.read(learningNavProvider.notifier);
-    final navigation = ref.read(navigationProvider.notifier);
     final border = dark ? const Color(0xFF3B414C) : const Color(0xFFDDE3EC);
     final chrome = dark ? const Color(0xFF22252C) : const Color(0xFFF4F6FA);
     final inKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
 
-    final titleText = nav.page?.title ?? '';
+    final titleText = inKnowledge && nav.view == AppView.reader ? nav.page?.title ?? '' : '';
 
     return Column(
       children: [
@@ -77,12 +77,12 @@ class MacShell extends ConsumerWidget {
               _MacAction(
                 m.Icons.chevron_left,
                 '后退',
-                nav.canBack ? navigation.back : null,
+                lnav.canBack ? lnavCtl.back : null,
               ),
               _MacAction(
                 m.Icons.chevron_right,
                 '前进',
-                nav.canForward ? navigation.forward : null,
+                inKnowledge && nav.canForward ? lnavCtl.forward : null,
               ),
               const SizedBox(width: 9),
               Expanded(
@@ -115,7 +115,7 @@ class MacShell extends ConsumerWidget {
                     const Text('搜索文档'),
                     const SizedBox(width: 34),
                     Text(
-                      '⌘K',
+                      defaultTargetPlatform == TargetPlatform.macOS ? '⌘K' : 'Cmd K',
                       style: TextStyle(
                         color: theme.resources.textFillColorSecondary,
                       ),
@@ -156,12 +156,7 @@ class MacShell extends ConsumerWidget {
                               icon: tab.icon,
                               label: tab.label,
                               selected: !lnav.settingsOpen && lnav.tab == tab,
-                              onTap: () {
-                                lnavCtl.selectTab(tab);
-                                if (tab == LearningTab.knowledge && nav.view == AppView.settings) {
-                                  navigation.goHome(push: false);
-                                }
-                              },
+                              onTap: () => lnavCtl.selectTab(tab),
                             ),
                           ),
                         Expanded(
@@ -262,7 +257,7 @@ class _MacRow extends StatelessWidget {
           Icon(icon, size: 16, color: selected ? accent : null),
           const SizedBox(width: 8),
           Expanded(
-            child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
+            child: Text(label, textAlign: TextAlign.start, maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
         ],
       ),

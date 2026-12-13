@@ -133,6 +133,7 @@ class SyncController extends ChangeNotifier {
     DateTime Function()? now,
     this.autoConnect = true,
     this.syncLibrary,
+    this.syncLibraryChanges,
     this.debounceDuration = const Duration(milliseconds: 150),
   }) : _now = now ?? DateTime.now {
     _status = _loadStatusFromDb();
@@ -149,6 +150,7 @@ class SyncController extends ChangeNotifier {
   final DateTime Function() _now;
   final bool autoConnect;
   final void Function(String url, String token, bool Function() isCurrent)? syncLibrary;
+  final void Function(String url, String token, bool Function() isCurrent, {String kind, Set<String>? changedDirs})? syncLibraryChanges;
   final Duration debounceDuration;
 
   late SyncStatus _status;
@@ -232,7 +234,9 @@ class SyncController extends ChangeNotifier {
     if (entities.contains('sync_outbox') && _foreground && _captureBinding() != null) {
       _debounce?.cancel();
       _debounce = Timer(debounceDuration, () {
-        if (_foreground && _captureBinding() != null && db.outboxCount() > 0) unawaited(syncNow());
+        if (_foreground && _captureBinding() != null && db.readyBatch(limit: 1).isNotEmpty) {
+          unawaited(syncNow(includeLibrary: false));
+        }
       });
     }
   }
@@ -338,18 +342,29 @@ class SyncController extends ChangeNotifier {
       onEvent: (ev) {
         if (!current()) return;
         if (ev.event == 'hello') {
+          final recovered = _reconnectAttempt > 0;
           _sseConnected = true;
           _reconnectAttempt = 0;
           _emit(_status.copyWith(
             connection: _syncing ? SyncConnectionState.syncing : SyncConnectionState.connected,
             clearError: true,
           ));
-          // 重连时即使云端没有变更，也需要补传离线操作。
-          if (current() && (((ev.data['seq'] as num?)?.toInt() ?? 0) > _cursor || db.outboxCount() > 0)) {
+          // 文档、问答、邀请与学习各有游标。断线重连时即使学习游标没变也全量补拉。
+          if (current() && (recovered || ((ev.data['seq'] as num?)?.toInt() ?? 0) > _cursor || db.outboxCount() > 0)) {
             unawaited(syncNow());
           }
         } else if (ev.event == 'change') {
-          unawaited(syncNow());
+          switch (ev.data['kind']) {
+            case 'library' || 'activity':
+              onLibraryChanged(kind: ev.data['kind'] as String);
+            case 'learning':
+              unawaited(syncNow(includeLibrary: false));
+            case 'shares':
+              onLibraryChanged(kind: 'shares');
+              unawaited(syncNow(includeLibrary: false));
+            default:
+              unawaited(syncNow());
+          }
         } else if (ev.event == 'revoked') {
           _handleRevoked('该设备已被服务端撤销，请重新配对');
         }
@@ -430,19 +445,24 @@ class SyncController extends ChangeNotifier {
     if (!_isCurrent(binding)) throw const SyncBindingChanged();
   }
 
-  void onLibraryChanged() {
+  void onLibraryChanged({String kind = 'all', Set<String>? changedDirs}) {
     final binding = _captureBinding();
     if (_foreground && binding != null) {
-      syncLibrary?.call(binding.url, binding.token, () => _foreground && _isCurrent(binding));
+      bool current() => _foreground && _isCurrent(binding);
+      if (syncLibraryChanges != null) {
+        syncLibraryChanges!(binding.url, binding.token, current, kind: kind, changedDirs: changedDirs);
+      } else {
+        syncLibrary?.call(binding.url, binding.token, current);
+      }
     }
   }
 
   /// 执行一轮完整的 推送 → 增量拉取 → 每日新卡兜底。
   /// 拉取期间如果又收到新通知，会在本轮结束后自动再同步一次；重入调用等待本轮结束。
-  Future<void> syncNow({bool ensureDailyCards = true}) async {
+  Future<void> syncNow({bool ensureDailyCards = true, bool includeLibrary = true}) async {
     final binding = _captureBinding();
     if (binding == null) return;
-    if (_foreground) syncLibrary?.call(binding.url, binding.token, () => _foreground && _isCurrent(binding));
+    if (includeLibrary) onLibraryChanged();
 
     if (_syncing) {
       _syncAgain = true;
@@ -455,6 +475,9 @@ class SyncController extends ChangeNotifier {
     _syncCompleter = done;
     _emit(_status.copyWith(connection: SyncConnectionState.syncing, clearError: true));
     try {
+      if (includeLibrary) {
+        db.db.execute("UPDATE sync_outbox SET state='pending' WHERE state IN ('upgrade','oversize')");
+      }
       do {
         _syncAgain = false;
         await _pushAll(binding);
@@ -467,6 +490,17 @@ class SyncController extends ChangeNotifier {
         }
       } while (_syncAgain);
 
+      final held = db.outbox(limit: 1, states: const {'oversize', 'upgrade'}).firstOrNull;
+      if (held != null) {
+        final reason = held.state == 'upgrade' ? '请升级同步服务以支持整组路线修订' : '单条记录或整组修订超过上传限制';
+        _emit(_status.copyWith(
+          connection: SyncConnectionState.error,
+          lastError: '$reason（${held.entity} / ${held.recordId}），已保留在本机，其他记录仍会同步',
+          pendingCount: db.outboxCount(),
+          conflictCount: db.conflicts().length,
+        ));
+        return;
+      }
       final syncedAt = _now();
       db.setMeta(_Meta.lastSyncedAt, syncedAt.millisecondsSinceEpoch.toString());
       _emit(_status.copyWith(
@@ -506,53 +540,94 @@ class SyncController extends ChangeNotifier {
   }
 
   Future<void> _pushAll(_SyncBinding binding) async {
+    Set<String>? capabilities;
+    var maxOps = 100;
     while (_isCurrent(binding)) {
-      final allPending = db.outbox(limit: 100);
-      if (allPending.isEmpty) return;
-
-      // 已经被冲突阻塞的 chainKey 本轮跳过
-      final conflictOps = db.outbox(limit: 500, states: const {'conflict'});
-      final blockedKeys = {for (final c in conflictOps) c.chainKey};
-      final batch = <OutboxOp>[];
-      for (final op in allPending) {
-        if (blockedKeys.contains(op.chainKey)) continue;
-        batch.add(op);
+      final pending = db.readyBatch(limit: maxOps);
+      if (pending.isEmpty) return;
+      final grouped = pending.first.groupId != null;
+      if (capabilities == null &&
+          (grouped || pending.any((op) => op.kind == 'review' && op.predecessorId != null))) {
+        try {
+          final me = await client.me(serverUrl: binding.url, token: binding.token);
+          if (!_isCurrent(binding)) return;
+          if (me.accountId != _status.accountId) throw SyncApiException(401, '当前服务账号与本机绑定不一致');
+          capabilities = me.capabilities;
+        } on SyncApiException catch (e) {
+          if (e.statusCode != 404) rethrow;
+          capabilities = const {};
+        }
+        // 探测能力期间本地操作可能合并，重新读取待提交数据。
+        continue;
       }
-      if (batch.isEmpty) return;
-
-      db.markOpsInflight([for (final o in batch) o.seq]);
-
-      final seenKeys = <String>{};
+      if (grouped && !capabilities!.contains('learning_groups')) {
+        db.transaction(() {
+          for (final op in pending) {
+            db.setOpState(op.seq, 'upgrade');
+          }
+        });
+        continue;
+      }
+      final supportsReviewChain = capabilities?.contains('review_predecessor') ?? false;
+      final batch = <OutboxOp>[];
       final wireOps = <Map<String, Object?>>[];
-      for (final op in batch) {
-        final isChained = !seenKeys.add(op.chainKey);
-        final baseEntity = op.kind == 'review' ? 'review_state' : op.entity;
-        final baseId = op.kind == 'review' ? (op.payload['card_id'] as String) : op.recordId;
-        wireOps.add({
+      var bytes = utf8.encode('{"ops":[]}').length;
+      for (final op in pending) {
+        // 老服务一次只推进同卡的一次作答，下一次使用该次回执留下的基线。
+        if (op.kind == 'review' && op.predecessorId != null && !supportsReviewChain && batch.isNotEmpty) break;
+        final wire = <String, Object?>{
           'op_id': op.opId,
           'entity': op.entity,
           'record_id': op.recordId,
           'kind': op.kind,
-          'base_version': db.serverVersionOf(baseEntity, baseId),
-          if (isChained) 'chain': true,
+          'base_version': op.baseVersion,
+          if (op.groupId != null) 'group_id': op.groupId,
+          if (op.predecessorId != null) 'chain': true,
+          if (op.predecessorId != null && op.kind == 'review' && supportsReviewChain)
+            'predecessor_id': op.predecessorId,
           'payload': op.payload,
-        });
+        };
+        bytes += utf8.encode(jsonEncode(wire)).length + (batch.isEmpty ? 0 : 1);
+        if (!grouped && batch.isNotEmpty && bytes > 2 * 1024 * 1024) break;
+        batch.add(op);
+        wireOps.add(wire);
       }
 
-      final results = await client.push(serverUrl: binding.url, token: binding.token, ops: wireOps);
+      db.transaction(() => db.markOpsInflight(batch.map((o) => o.seq)));
+      List<PushOpResult> results;
+      try {
+        results = await client.push(serverUrl: binding.url, token: binding.token, ops: wireOps);
+      } on SyncApiException catch (e) {
+        if (!_isCurrent(binding)) return;
+        if (e.statusCode != 413) rethrow;
+        if (!grouped && batch.length > 1) {
+          maxOps = batch.length ~/ 2;
+        } else {
+          db.transaction(() {
+            for (final op in batch) {
+              db.setOpState(op.seq, 'oversize');
+            }
+          });
+        }
+        continue;
+      }
       if (!_isCurrent(binding)) return;
       final byOpId = {for (final r in results) r.opId: r};
+      if (byOpId.length != batch.length || batch.any((op) => !byOpId.containsKey(op.opId))) {
+        throw const FormatException('服务端同步确认不完整');
+      }
+      if (results.every((r) => r.blocked)) {
+        throw const FormatException('服务端未确认任何前驱操作，将保留队列等待重试');
+      }
       String? latestNotice;
-      var progressed = false;
 
       db.transaction(() {
         for (final op in batch) {
           final res = byOpId[op.opId];
-          if (res == null) continue;
+          if (res == null) throw const FormatException('服务端缺少操作确认');
           switch (res.status) {
             case 'ok':
-              db.removeOp(op.seq);
-              progressed = true;
+              db.acknowledge(op, res.stateVersion ?? res.version ?? op.baseVersion);
               if (res.version != null) {
                 db.setServerVersion(op.entity, op.recordId, res.version!);
               }
@@ -561,16 +636,14 @@ class SyncController extends ChangeNotifier {
               }
             case 'superseded':
               // 另一设备已先推进排程：保留本机历史（标明 schedule_applied=0），排程采用先到版本
-              db.removeOp(op.seq);
-              progressed = true;
+              db.acknowledge(op, -1);
               for (final rec in res.records) {
                 db.applyServerRecord(rec.entity, rec.id, rec.version, rec.deleted, rec.data);
               }
               latestNotice = res.message ?? '该卡片排程已以其他设备为准，本次答题保留在历史中';
             case 'rejected':
               // 推迟额度超限或换日后撤销等服务端规则拒绝：以服务端结果为准并提示
-              db.removeOp(op.seq);
-              progressed = true;
+              db.acknowledge(op, res.records.firstOrNull?.version ?? op.baseVersion);
               for (final rec in res.records) {
                 db.applyServerRecord(rec.entity, rec.id, rec.version, rec.deleted, rec.data);
               }
@@ -589,9 +662,12 @@ class SyncController extends ChangeNotifier {
                   serverVersion: srv?.version ?? db.serverVersionOf(op.entity, op.recordId),
                   message: res.message ?? '该记录已在其他设备修改',
                   source: 'sync',
+                  groupId: op.groupId,
                 );
                 latestNotice = res.message ?? '检测到跨设备修改冲突，请在设置中查看';
               }
+            default:
+              throw const FormatException('服务端返回未知的操作状态');
           }
         }
       });
@@ -599,7 +675,6 @@ class SyncController extends ChangeNotifier {
       if (latestNotice != null) {
         _emit(_status.copyWith(lastNotice: latestNotice));
       }
-      if (!progressed) return;
     }
   }
 
@@ -675,7 +750,7 @@ class SyncController extends ChangeNotifier {
       dailyBatchError: res.error,
       clearDailyBatchError: res.error == null,
     ));
-    if (res.status == 'ready') await syncNow(ensureDailyCards: false);
+    if (res.status == 'ready') await syncNow(ensureDailyCards: false, includeLibrary: false);
     return _isCurrent(binding) ? res : null;
   }
 
@@ -689,8 +764,9 @@ class SyncController extends ChangeNotifier {
     final binding = _captureBinding();
     if (binding == null) throw SyncApiException(0, '请先在设置中绑定同步服务');
     // 先把 code_submission 推送上去，保证服务端能同步更新其 review_text。
-    await syncNow(ensureDailyCards: false);
+    await syncNow(ensureDailyCards: false, includeLibrary: false);
     _checkBinding(binding);
+    if (db.hasLocalOps('code_submission', submissionId)) throw SyncApiException(0, '代码尚未上传，请完成同步后重试');
     final res = await aiClient.reviewCode(
       serverUrl: binding.url,
       token: binding.token,
@@ -700,7 +776,7 @@ class SyncController extends ChangeNotifier {
       taskTitle: taskTitle,
     );
     _checkBinding(binding);
-    await syncNow(ensureDailyCards: false);
+    await syncNow(ensureDailyCards: false, includeLibrary: false);
     _checkBinding(binding);
     return res;
   }
@@ -724,45 +800,84 @@ class SyncController extends ChangeNotifier {
     return answer;
   }
 
-  /// 解决冲突：采用服务端版本，丢弃该记录的本地冲突修改。
-  Future<void> resolveConflictUseServer(String entity, String recordId) async {
-    if (!_active) return;
-    final c = db.conflicts().where((x) => x['entity'] == entity && x['record_id'] == recordId).firstOrNull;
-    if (c == null) return;
-    final serverVersion = c['server_version'] as int;
-    final serverJson = c['server_json'] as String?;
-    final serverData = serverJson == null || serverJson == 'null'
-        ? null
-        : (jsonDecode(serverJson) as Map?)?.cast<String, Object?>();
-
-    db.transaction(() {
-      db.db.execute('DELETE FROM sync_outbox WHERE entity=? AND record_id=?', [entity, recordId]);
-      db.deleteConflict(entity, recordId);
-      db.applyServerRecord(entity, recordId, serverVersion, serverData == null, serverData);
-    });
-    _refreshCounters();
+  List<Map<String, Object?>> _conflictUnit(String entity, String id, String source) {
+    final all = db.conflicts();
+    final item = all.where((c) => c['entity'] == entity && c['record_id'] == id && c['source'] == source).firstOrNull;
+    if (item == null) return [];
+    final group = item['group_id'];
+    return group == null ? [item] : all.where((c) => c['source'] == source && c['group_id'] == group).toList();
   }
 
-  /// 解决冲突：保留本机修改，并基于服务端最新版本重新提交覆盖。
-  Future<void> resolveConflictKeepLocal(String entity, String recordId) async {
+  /// 采用导入项属于一次新的本机编辑，不清空同记录的云端冲突或待发送数据。
+  Future<void> resolveConflictUseServer(String entity, String recordId, {String source = 'sync'}) async {
     if (!_active) return;
-    final c = db.conflicts().where((x) => x['entity'] == entity && x['record_id'] == recordId).firstOrNull;
-    if (c == null) return;
-    final serverVersion = c['server_version'] as int;
-    final source = c['source'] as String? ?? 'sync';
-
+    final unit = _conflictUnit(entity, recordId, source);
+    if (unit.isEmpty) return;
+    var stale = false;
     db.transaction(() {
-      db.deleteConflict(entity, recordId);
-      if (source == 'sync') {
-        db.setServerVersion(entity, recordId, serverVersion);
-        db.db.execute("UPDATE sync_outbox SET state='pending' WHERE entity=? AND record_id=?", [entity, recordId]);
-        db.markChanged('sync_outbox');
+      for (final c in unit) {
+        final type = c['entity'] as String;
+        final id = c['record_id'] as String;
+        final version = c['server_version'] as int;
+        final data = (jsonDecode(c['server_json'] as String? ?? 'null') as Map?)?.cast<String, Object?>();
+        if (source == 'import') {
+          final local = db.getRecord(type, id) == null ? null : db.recordPayload(type, id);
+          if (version != db.serverVersionOf(type, id) || jsonEncode(local) != c['local_json']) {
+            db.recordConflict(entity: type, recordId: id, local: local, server: data,
+                serverVersion: db.serverVersionOf(type, id), source: source,
+                message: '导入预览后本机内容已更新，请重新确认');
+            stale = true;
+            continue;
+          }
+          db.upsertRecord(type, {...?data, 'id': id});
+          db.db.execute("UPDATE sync_conflict SET local_json=? WHERE entity=? AND record_id=? AND source='sync'",
+              [jsonEncode(data), type, id]);
+        } else {
+          // 只移除本次明确拒绝的操作，后续修订及在途的新编辑继续独立核对版本。
+          final blocked = db.db.select(
+            "SELECT op_id FROM sync_outbox WHERE entity=? AND record_id=? AND state='conflict'",
+            [type, id],
+          );
+          for (final row in blocked) {
+            db.db.execute('UPDATE sync_outbox SET predecessor_id=NULL WHERE predecessor_id=?', [row['op_id']]);
+            db.db.execute('DELETE FROM sync_outbox WHERE op_id=?', [row['op_id']]);
+          }
+          if (!db.hasLocalOps(type, id)) {
+            db.applyServerRecord(type, id, version, data == null, data);
+          } else {
+            db.setServerVersion(type, id, version);
+          }
+          db.markChanged('sync_outbox');
+        }
+        db.deleteConflict(type, id, source: source);
       }
     });
     _refreshCounters();
-    if (_status.isBound && source == 'sync') {
-      await syncNow(ensureDailyCards: false);
-    }
+    if (stale) _emit(_status.copyWith(lastNotice: '记录已更改，请重新确认导入'));
+    if (!stale && _status.isBound && db.outboxCount() > 0) await syncNow(ensureDailyCards: false, includeLibrary: false);
+  }
+
+  /// 保留本机修改，显式采用冲突中已知的远端版本重新提交。
+  Future<void> resolveConflictKeepLocal(String entity, String recordId, {String source = 'sync'}) async {
+    if (!_active) return;
+    final unit = _conflictUnit(entity, recordId, source);
+    if (unit.isEmpty) return;
+    db.transaction(() {
+      for (final c in unit) {
+        final type = c['entity'] as String;
+        final id = c['record_id'] as String;
+        db.deleteConflict(type, id, source: source);
+        if (source == 'sync') {
+          final version = c['server_version'] as int;
+          db.setServerVersion(type, id, version);
+          db.db.execute("UPDATE sync_outbox SET state='pending',base_version=?,predecessor_id=NULL "
+              "WHERE entity=? AND record_id=? AND state='conflict'", [version, type, id]);
+          db.markChanged('sync_outbox');
+        }
+      }
+    });
+    _refreshCounters();
+    if (_status.isBound && source == 'sync') await syncNow(ensureDailyCards: false, includeLibrary: false);
   }
 
   void clearNotice() {

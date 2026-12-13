@@ -11,6 +11,7 @@ import '../../../app/providers.dart';
 import '../../../app/resizable_divider.dart';
 import '../../../app/tablet_system_font.dart';
 import '../../../app/theme.dart';
+import '../../learning/widgets/route_revision_dialog.dart';
 import '../../library/models.dart';
 import '../../reader/markdown/md_model.dart';
 import '../../reader/markdown/md_parser.dart';
@@ -334,7 +335,16 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                   accent: accent,
                                   dark: dark,
                                   borderColor: borderColor,
-                                  onConfirm: () => ctl.confirmPendingAction(act.id),
+                                  onConfirm: () async {
+                                    final revision = act.revision;
+                                    if (revision == null) {
+                                      ctl.confirmPendingAction(act.id);
+                                      return;
+                                    }
+                                    final approved = await showRouteRevisionDialog(context, ref, revision);
+                                    if (!mounted || approved == null || !identical(ctl, ref.read(aiControllerProvider.notifier))) return;
+                                    ctl.confirmPendingAction(act.id, approved: approved);
+                                  },
                                   onCancel: () => ctl.cancelPendingAction(act.id),
                                 ),
                             ],

@@ -123,7 +123,7 @@ class DayHeader extends StatelessWidget {
                       ),
                     ),
                   ),
-                if (progress.postponedToday)
+                if (progress.paused || progress.notStarted || progress.postponedToday || !progress.todayDone)
                   Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                     decoration: BoxDecoration(
@@ -131,7 +131,7 @@ class DayHeader extends StatelessWidget {
                       borderRadius: BorderRadius.circular(4),
                     ),
                     child: Text(
-                      '今日已推迟',
+                      progress.statusLabel,
                       style: theme.typography.caption?.copyWith(color: accent),
                     ),
                   ),

@@ -10,12 +10,18 @@ import '../../../app/platform_text_menu.dart';
 class CodeSubmitPanel extends StatefulWidget {
   const CodeSubmitPanel({
     super.key,
+    this.initialLanguage = 'kotlin',
+    this.initialCode = '',
+    this.onDraft,
     required this.submitting,
     required this.recentSubmissions,
     required this.onSubmit,
     required this.onOpenReviewCards,
   });
 
+  final String initialLanguage;
+  final String initialCode;
+  final void Function(String language, String code)? onDraft;
   final bool submitting;
   final List<Map<String, Object?>> recentSubmissions;
   final Future<void> Function(String language, String code) onSubmit;
@@ -26,8 +32,8 @@ class CodeSubmitPanel extends StatefulWidget {
 }
 
 class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
-  final _codeCtrl = TextEditingController();
-  String _lang = 'kotlin';
+  late final _codeCtrl = TextEditingController(text: widget.initialCode);
+  late String _lang = widget.initialLanguage;
 
   static const _langs = <String>['kotlin', 'java', 'dart', 'other'];
 
@@ -71,7 +77,9 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
                 value: _lang,
                 items: [for (final l in _langs) ComboBoxItem(value: l, child: Text(l))],
                 onChanged: (v) {
-                  if (v != null) setState(() => _lang = v);
+                  if (v == null) return;
+                  setState(() => _lang = v);
+                  widget.onDraft?.call(v, _codeCtrl.text);
                 },
               ),
             ],
@@ -79,6 +87,7 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
           const SizedBox(height: 8),
           TextBox(
             controller: _codeCtrl,
+            onChanged: (text) => widget.onDraft?.call(_lang, text),
             selectionControls: platformTextSelectionControls(),
             magnifierConfiguration: platformTextMagnifierConfiguration(),
             contextMenuBuilder: platformTextContextMenuBuilder,
@@ -88,7 +97,9 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
             placeholder: '粘贴或输入代码',
           ),
           const SizedBox(height: 8),
-          Row(
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
             children: [
               FilledButton(
                 onPressed: widget.submitting
@@ -109,7 +120,6 @@ class _CodeSubmitPanelState extends State<CodeSubmitPanel> {
                       )
                     : const Text('提交代码审查'),
               ),
-              const SizedBox(width: 8),
               if (latestCards > 0)
                 Button(
                   onPressed: widget.onOpenReviewCards,

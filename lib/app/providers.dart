@@ -64,7 +64,7 @@ final syncControllerProvider = Provider<SyncController>((ref) {
     client: ref.watch(syncClientProvider),
     aiClient: ref.watch(learningAiClientProvider),
     now: ref.watch(learningClockProvider),
-    syncLibrary: ref.read(libraryCloudProvider.notifier).request,
+    syncLibraryChanges: ref.read(libraryCloudProvider.notifier).request,
   );
   ref.onDispose(ctl.dispose);
   return ctl;

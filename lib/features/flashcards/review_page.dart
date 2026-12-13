@@ -48,14 +48,21 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
   }
 
   void _close() {
-    ref.read(reviewControllerProvider.notifier).endSession();
     ref.read(learningNavProvider.notifier).closeReview();
   }
 
   void _submitIfReady(ReviewSessionState st, Rating rating) {
     if (!st.hasRevealed || st.finished || st.currentCard == null) return;
-    ref.read(reviewControllerProvider.notifier).submit(rating);
+    ref.read(reviewControllerProvider.notifier).submit(rating, token: st.currentActionToken);
   }
+
+  static Widget _transitionLayout(Widget? current, List<Widget> previous) => Stack(
+    alignment: Alignment.center,
+    children: [
+      for (final child in previous) IgnorePointer(child: ExcludeSemantics(child: child)),
+      ?current,
+    ],
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -69,8 +76,10 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
     final border = res.surfaceStrokeColorDefault;
     final muted = res.textFillColorSecondary;
 
+    void flip() => ctl.toggleFlip(token: st.currentActionToken);
+    final reduceMotion = MediaQuery.disableAnimationsOf(context);
     final shortcuts = <ShortcutActivator, VoidCallback>{
-      const SingleActivator(LogicalKeyboardKey.space): ctl.toggleFlip,
+      const SingleActivator(LogicalKeyboardKey.space): flip,
       const SingleActivator(LogicalKeyboardKey.digit1): () => _submitIfReady(st, Rating.forgot),
       const SingleActivator(LogicalKeyboardKey.numpad1): () => _submitIfReady(st, Rating.forgot),
       const SingleActivator(LogicalKeyboardKey.digit2): () => _submitIfReady(st, Rating.fuzzy),
@@ -95,8 +104,12 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                   color: chromeBg,
                   border: Border(bottom: BorderSide(color: border)),
                 ),
-                child: Row(
+                child: Wrap(
+                  runSpacing: 6,
+                  alignment: WrapAlignment.spaceBetween,
+                  crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
+                    Row(mainAxisSize: MainAxisSize.min, children: [
                     IconButton(
                       icon: const Icon(FluentIcons.back, size: 15),
                       onPressed: _close,
@@ -113,13 +126,14 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                       ),
                       child: Text('FSRS', style: theme.typography.caption?.copyWith(fontSize: 11, color: muted)),
                     ),
-                    const Spacer(),
+                    ]),
+                    Wrap(spacing: 10, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
                     _SyncPill(status: syncStatus),
-                    const SizedBox(width: 10),
                     Text(
                       '剩余 ${st.remainingCount} · 已答 ${st.completedCount}',
                       style: theme.typography.caption?.copyWith(fontSize: 13, color: muted),
                     ),
+                    ]),
                   ],
                 ),
               ),
@@ -150,7 +164,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                 const SizedBox(height: 18),
                                 FilledButton(
                                   onPressed: _close,
-                                  child: const Text('返回闪卡'),
+                                  child: const Text('返回上一页'),
                                 ),
                               ],
                             ),
@@ -168,7 +182,8 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                 _PhaseBadge(card: st.currentCard!, state: st.currentState),
                                 const SizedBox(height: 12),
                                 AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 260),
+                                  layoutBuilder: _transitionLayout,
+                                  duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 260),
                                   switchInCurve: Curves.easeOutCubic,
                                   switchOutCurve: Curves.easeInCubic,
                                   transitionBuilder: (child, animation) {
@@ -197,15 +212,17 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                   child: FlipFlashcard(
                                     key: ValueKey(st.currentActionToken),
                                     cardKey: st.currentActionToken,
+                                    duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 380),
                                     isFlipped: st.isFlipped,
-                                    onToggleFlip: ctl.toggleFlip,
+                                    onToggleFlip: flip,
                                     front: _CardFrontFace(card: st.currentCard!),
                                     back: _CardBackFace(card: st.currentCard!),
                                   ),
                                 ),
                                 const SizedBox(height: 16),
                                 AnimatedSwitcher(
-                                  duration: const Duration(milliseconds: 220),
+                                  layoutBuilder: _transitionLayout,
+                                  duration: reduceMotion ? Duration.zero : const Duration(milliseconds: 220),
                                   switchInCurve: Curves.easeOutCubic,
                                   switchOutCurve: Curves.easeInCubic,
                                   child: !st.hasRevealed
@@ -216,7 +233,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                             style: const ButtonStyle(
                                               padding: WidgetStatePropertyAll(EdgeInsets.symmetric(vertical: 14)),
                                             ),
-                                            onPressed: ctl.toggleFlip,
+                                            onPressed: flip,
                                             child: const Text('翻转查看答案', style: TextStyle(fontSize: 15)),
                                           ),
                                         )
@@ -228,7 +245,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                               mainAxisAlignment: MainAxisAlignment.center,
                                               children: [
                                                 HyperlinkButton(
-                                                  onPressed: ctl.toggleFlip,
+                                                  onPressed: flip,
                                                   child: Row(
                                                     mainAxisSize: MainAxisSize.min,
                                                     children: [
@@ -253,7 +270,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                                     shortcutHint: '1',
                                                     preview: st.previews[Rating.forgot],
                                                     accentColor: res.systemFillColorCritical,
-                                                    onPressed: () => ctl.submit(Rating.forgot),
+                                                    onPressed: () => ctl.submit(Rating.forgot, token: st.currentActionToken),
                                                   ),
                                                 ),
                                                 const SizedBox(width: 10),
@@ -264,7 +281,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                                     shortcutHint: '2',
                                                     preview: st.previews[Rating.fuzzy],
                                                     accentColor: res.systemFillColorCaution,
-                                                    onPressed: () => ctl.submit(Rating.fuzzy),
+                                                    onPressed: () => ctl.submit(Rating.fuzzy, token: st.currentActionToken),
                                                   ),
                                                 ),
                                                 const SizedBox(width: 10),
@@ -276,7 +293,7 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                                                     preview: st.previews[Rating.familiar],
                                                     accentColor: res.systemFillColorSuccess,
                                                     filled: true,
-                                                    onPressed: () => ctl.submit(Rating.familiar),
+                                                    onPressed: () => ctl.submit(Rating.familiar, token: st.currentActionToken),
                                                   ),
                                                 ),
                                               ],
@@ -422,7 +439,9 @@ class _RatingButton extends StatelessWidget {
         ? ''
         : formatIntervalPreview(preview!.interval, reinsertInSession: preview!.reinsertInSession);
 
+    final compact = MediaQuery.sizeOf(context).width < 570;
     final child = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
       children: [
         Row(
@@ -446,13 +465,19 @@ class _RatingButton extends StatelessWidget {
         ),
         if (subText.isNotEmpty) ...[
           const SizedBox(height: 3),
-          Text(
-            subText,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11.5,
-              color: filled ? Colors.white.withValues(alpha: 0.85) : muted,
+          SizedBox(
+            height: compact ? MediaQuery.textScalerOf(context).scale(11.5) * 2.8 : null,
+            child: Center(
+              child: Text(
+                compact ? subText.replaceFirst(' · ', '\n') : subText,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  color: filled ? Colors.white.withValues(alpha: 0.85) : muted,
+                ),
+              ),
             ),
           ),
         ],

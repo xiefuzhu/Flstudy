@@ -30,6 +30,9 @@ class TestCloud {
   Future<void> Function()? beforeAccountAck;
   bool loseAck = false;
   bool offline = false;
+  Duration latency = Duration.zero;
+  int active = 0, peak = 0;
+  Future<void> Function(String hash)? beforeDownload;
 
   String get url => 'http://127.0.0.1:${server.port}';
 
@@ -175,12 +178,17 @@ class TestCloud {
       }
     } else if (path.startsWith('/v1/library/blob/')) {
       final hash = path.split('/').last;
+      active++;
+      if (active > peak) peak = active;
+      if (latency > Duration.zero) await Future<void>.delayed(latency);
+      active--;
       if (r.method == 'PUT') {
         uploads.add(hash);
         blobs[hash] = await r.expand((chunk) => chunk).toList();
         json({'sha256': hash, 'size': blobs[hash]!.length});
       } else {
         downloads.add(hash);
+        await beforeDownload?.call(hash);
         final bytes = blobs[hash];
         if (bytes == null || refuseDownload == hash) {
           res.statusCode = 503;
@@ -311,7 +319,7 @@ void main() {
     expect(device.roots, isNot([previous]));
     expect(read(device, 'doc.md'), 'new');
     expect(read(device, 'z.png'), 'added');
-    expect(cloud.downloads, [digest('new'), digest('added'), digest('added')]);
+    expect(cloud.downloads, unorderedEquals([digest('new'), digest('added'), digest('added')]));
     Directory(device.roots.single).deleteSync(recursive: true);
     await sync(device);
     expect(read(device, 'doc.md'), 'new');
@@ -598,6 +606,103 @@ void main() {
     cloud.beforePull = null;
     await sync(device);
     expect(read(device, 'a.md'), 'text');
+  });
+
+  Future<LibrarySyncStore> external(String dir) async {
+    final space = Directory(p.join(temp.path, 'spaces', 'device'))..createSync(recursive: true);
+    final device = LibrarySyncStore(directory: space.path);
+    await device.bindLibraryById(libraryId: 'notes', libraryDir: dir, name: '笔记');
+    await sync(device);
+    return device;
+  }
+
+  for (final recycled in [true, false]) {
+    test('外部目录${recycled ? "回收后恢复" : "下载过程中"}保留新增、修改和冲突旁本', () async {
+      final dir = p.join(temp.path, 'documents', 'notes');
+      final original = write(dir, 'original.md', 'first');
+      final device = await external(dir);
+      void change() {
+        write(dir, 'original.md', 'local edits');
+        write(dir, 'appendix.bin', 'local addition');
+      }
+      if (recycled) {
+        final saved = (cloud.manifests['notes']!['files'] as List).cast<Json>();
+        cloud.publish('notes', [], deleted: true);
+        await sync(device);
+        expect(device.items.single.deleted, isTrue);
+        change();
+        cloud.publish('notes', saved);
+      } else {
+        cloud.publish('notes', [cloud.file('doc', 'original.md', 'remote edits')]);
+        cloud.beforeDownload = (_) async => change();
+      }
+      await sync(device);
+      expect(File(original).readAsStringSync(), 'local edits');
+      expect(File(p.join(dir, 'appendix.bin')).readAsStringSync(), 'local addition');
+      expect(device.conflicts.single.localRoot, isNotNull);
+      expect(device.conflicts.single.cloudRoot, isNotNull);
+      await sync(device);
+      expect(File(p.join(dir, 'appendix.bin')).existsSync(), isTrue);
+    });
+  }
+
+  test('拒绝同 ID 另一个目录，移除上级目录解绑所有子库并保留磁盘及云端', () async {
+    final parent = p.join(temp.path, 'documents');
+    final dir = p.join(parent, 'notes');
+    final other = p.join(parent, 'another');
+    final original = write(dir, 'test.md', 'first');
+    write(other, 'new.md', 'second');
+    final device = await external(dir);
+    await expectLater(device.bindLibraryById(libraryId: 'notes', libraryDir: other, name: '笔记'), throwsStateError);
+    await device.bindLibraryById(libraryId: 'more', libraryDir: other, name: '其他');
+    await sync(device);
+    await device.detachLocalDirectory(parent);
+    write(dir, 'test.md', 'detached');
+    write(other, 'new.md', 'also detached');
+    cloud.publish('notes', [cloud.file('doc', 'test.md', 'cloud')]);
+    await sync(device);
+    expect(File(original).readAsStringSync(), 'detached');
+    expect(cloud.uploads, hasLength(2));
+    expect(cloud.manifests.keys, unorderedEquals(['notes', 'more']));
+  });
+
+  test('并行多库共用相同附件，一库失败不影响其他库发布，重试不重复传输', () async {
+    final device = store('parallel');
+    final common = cloud.file('common', 'photo.bin', 'shared');
+    cloud.publish('broken', [cloud.file('one', 'broken.md', 'fail')]);
+    cloud.publish('a', [common]);
+    cloud.publish('b', [common]);
+    cloud.refuseDownload = digest('fail');
+    await expectLater(sync(device), throwsA(anything));
+    expect(device.items.map((r) => r.libraryId), containsAll(['a','b']));
+    expect(cloud.downloads.where((h) => h == digest('shared')), hasLength(1));
+    cloud.refuseDownload = null;
+    await sync(device);
+    expect(device.items, hasLength(3));
+    expect(cloud.downloads.where((h) => h == digest('shared')), hasLength(1));
+  });
+
+  test('100 个混合大小文件串并行对照，传输受限且所有摘要一致', () async {
+    cloud.latency = const Duration(milliseconds: 20);
+    final bodies = List.generate(100, (i) => 'doc-$i-${"a" * (i * 95)}');
+    cloud.publish('docs', [for (var i = 0; i < bodies.length; i++) cloud.file('f$i', '$i.md', bodies[i])]);
+    for (final serial in [true, false]) {
+      final device = store(serial ? 'serial' : 'parallel');
+      cloud.peak = 0;
+      cloud.downloads.clear();
+      final sw = Stopwatch()..start();
+      final before = ProcessInfo.currentRss;
+      await device.sync(serverUrl: cloud.url, token: 'device', isCurrent: () => true, serial: serial);
+      sw.stop();
+      final after = ProcessInfo.currentRss;
+      expect(cloud.downloads.toSet(), hasLength(100));
+      expect(cloud.peak, serial ? equals(1) : inInclusiveRange(2, 8));
+      for (var i = 0; i < bodies.length; i++) {
+        expect(read(device, '$i.md'), bodies[i]);
+      }
+      // ignore: avoid_print
+      print('100 文件 serial=$serial elapsedMs=${sw.elapsedMilliseconds} peak=${cloud.peak} rssBefore=$before rssAfter=$after');
+    }
   });
 
   test('按文档库 ID 绑定外部文件夹：双端同 ID 双向同步、不重复挂载且双端同改触发冲突保护', () async {

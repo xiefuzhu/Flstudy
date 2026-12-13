@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'library_file_worker_pool.dart';
+
 import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
@@ -22,9 +24,13 @@ class LibraryBlobClient {
     required String serverUrl,
     required this._token,
     http.Client Function()? clientFactory,
+    this.sharedClient,
+    this.workers,
   }) : _server = _parseServer(serverUrl),
        _clientFactory = clientFactory ?? http.Client.new;
 
+  final http.Client? sharedClient;
+  final LibraryFileWorkerPool? workers;
   final Uri _server;
   final String _token;
   final http.Client Function() _clientFactory;
@@ -50,15 +56,16 @@ class LibraryBlobClient {
   Future<bool> has(String hash, int size, {bool Function()? isCurrent}) async {
     final uri = _blobUri(hash, size);
     _checkCurrent(isCurrent);
-    final client = _clientFactory();
+    final client = sharedClient ?? _clientFactory();
     try {
-      final response = await client.send(_request('HEAD', uri));
+      final response = await client.send(_request('HEAD', uri)).timeout(const Duration(seconds: 30));
+      await response.stream.timeout(const Duration(seconds: 30)).drain<void>();
       _checkCurrent(isCurrent);
       if (response.statusCode == HttpStatus.notFound) return false;
       if (response.statusCode != HttpStatus.ok) _httpError(response);
       return _contentLength(response) == size;
     } finally {
-      client.close();
+      if (sharedClient == null) client.close();
     }
   }
 
@@ -67,24 +74,29 @@ class LibraryBlobClient {
     required String hash,
     required int size,
     bool Function()? isCurrent,
+    void Function(int)? onBytes,
   }) async {
     final uri = _blobUri(hash, size);
     if (!await _matches(file, hash, size, isCurrent)) {
       throw const LibraryBlobException('待上传文件的大小或摘要不匹配');
     }
     _checkCurrent(isCurrent);
-    final client = _clientFactory();
+    final client = sharedClient ?? _clientFactory();
     try {
-      final request = _UploadRequest(uri, size, _read(file, isCurrent));
+      final request = _UploadRequest(uri, size, _read(file, isCurrent).map((chunk) {
+        onBytes?.call(chunk.length);
+        return chunk;
+      }));
       _prepare(request);
       request.headers['content-type'] = 'application/octet-stream';
-      final response = await client.send(request);
+      final response = await client.send(request).timeout(const Duration(minutes: 5));
+      await response.stream.timeout(const Duration(seconds: 30)).drain<void>();
       _checkCurrent(isCurrent);
       if (response.statusCode < 200 || response.statusCode >= 300) {
         _httpError(response);
       }
     } finally {
-      client.close();
+      if (sharedClient == null) client.close();
     }
   }
 
@@ -95,6 +107,7 @@ class LibraryBlobClient {
     required int size,
     required Directory storage,
     bool Function()? isCurrent,
+    void Function(int)? onBytes,
   }) async {
     final uri = _blobUri(hash, size);
     _checkCurrent(isCurrent);
@@ -115,7 +128,7 @@ class LibraryBlobClient {
     final operation = () async {
       if (previous != null) await previous;
       _checkCurrent(isCurrent);
-      return _download(uri, hash, size, file, partial, isCurrent);
+      return _download(uri, hash, size, file, partial, isCurrent, onBytes);
     }();
     final tail = operation.then<void>((_) {}, onError: (Object _) {});
     _downloads[key] = tail;
@@ -135,6 +148,7 @@ class LibraryBlobClient {
     File file,
     File partial,
     bool Function()? isCurrent,
+    void Function(int)? onBytes,
   ) async {
     if (_isRegularFile(file)) {
       final valid = await _matches(file, hash, size, isCurrent);
@@ -156,11 +170,11 @@ class LibraryBlobClient {
       }
     }
 
-    final client = _clientFactory();
+    final client = sharedClient ?? _clientFactory();
     try {
       final request = _request('GET', uri);
       if (offset > 0) request.headers['range'] = 'bytes=$offset-';
-      final response = await client.send(request);
+      final response = await client.send(request).timeout(const Duration(seconds: 30));
       _checkCurrent(isCurrent);
       switch (response.statusCode) {
         case HttpStatus.ok:
@@ -182,9 +196,12 @@ class LibraryBlobClient {
           _contentLength(response) != size - offset) {
         throw const LibraryBlobException('下载 Content-Length 不匹配');
       }
-      await _receive(response.stream, partial, offset, size, isCurrent);
+      await _receive(response.stream.timeout(const Duration(seconds: 45)).map((chunk) {
+        onBytes?.call(chunk.length);
+        return chunk;
+      }), partial, offset, size, isCurrent);
     } finally {
-      client.close();
+      if (sharedClient == null) client.close();
     }
 
     if (!await _matches(partial, hash, size, isCurrent)) {
@@ -252,7 +269,7 @@ class LibraryBlobClient {
     throw const LibraryBlobException('Blob 路径不是普通文件');
   }
 
-  static Future<bool> _matches(
+  Future<bool> _matches(
     File file,
     String hash,
     int size,
@@ -260,7 +277,7 @@ class LibraryBlobClient {
   ) async {
     _checkCurrent(isCurrent);
     if (file.lengthSync() != size) return false;
-    final actual = await fingerprint(file, isCurrent: isCurrent);
+    final actual = await (workers?.digest(file.path, isCurrent) ?? fingerprint(file, isCurrent: isCurrent));
     return actual.hash == hash && actual.size == size;
   }
 

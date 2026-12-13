@@ -198,7 +198,8 @@ void main() {
 
     final database = AppDatabase.open(AppPaths.instance.dbFile);
     final store = SettingsStore(AppPaths.instance.settingsFile);
-    final creds = MemoryCredentialStore()..write(CredentialStore.embeddingTarget, 'dummy');
+    // 回环地址上的模型不需要凭据。
+    final creds = MemoryCredentialStore();
     addTearDown(() {
       store.dispose();
       database.close();
@@ -272,6 +273,18 @@ void main() {
       expect(partial.indexed, 2);
       expect(partial.total, 3);
       expect(requests, 4);
+      expect(database.db.select('SELECT id FROM chunk'), hasLength(2));
+
+      final libs = edited.read(libraryProvider).libraries;
+      final indexer = edited.read(embedIndexerProvider.notifier);
+      final result = await indexer.searchVectors(query: 'word', libraries: libs, allLibraries: true);
+      expect(result.hits, hasLength(2));
+      expect(result.hits.every((h) => !h.text.contains('word 2')), isTrue);
+      // 不等待文件监听，验证在索引重建之前原文已变化或删除也不会进入上下文。
+      page.writeAsStringSync('## 新版\n\n新内容');
+      expect((await indexer.searchVectors(query: 'word', libraries: libs, allLibraries: true)).hits, isEmpty);
+      page.deleteSync();
+      expect((await indexer.searchVectors(query: 'word', libraries: libs, allLibraries: true)).hits, isEmpty);
     } finally {
       edited.dispose();
     }
@@ -428,6 +441,8 @@ void main() {
     });
 
     final riverpod = scan.libraries.firstWhere((l) => l.id == 'sample-riverpod');
+    final source = DocChunker.chunkVersion(riverpod, riverpod.defaultVersion)
+        .firstWhere((c) => c.anchor == 'install-dependencies' && c.lang == 'zh');
     final modelKey = '${OpenAiClient.normalizeBaseUrl(baseUrl)}::BAAI/bge-m3';
     vecDb.db.execute(
       'INSERT INTO chunk (lib_id, version_id, page_path, lang, anchor, breadcrumb, text, content_hash, embed_model, dim, vector, updated_at) '
@@ -435,12 +450,12 @@ void main() {
       [
         riverpod.key,
         riverpod.defaultVersion.id,
-        'pages/index.md',
-        'zh',
-        'install-dependencies',
-        '安装依赖',
-        '自定义文本框样式示例',
-        'hash-1',
+        source.page,
+        source.lang,
+        source.anchor,
+        source.breadcrumb,
+        source.displayText,
+        source.contentHash,
         modelKey,
         3,
         normalizeAndEncodeVector(Float32List.fromList([0.6, 0.8, 0.0])),
@@ -448,15 +463,15 @@ void main() {
       ],
     );
 
+    for (var i = 0; i < 20 && !container.read(libraryProvider).loadedOnce; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+    }
     final vecRes = await container.read(embedIndexerProvider.notifier).searchVectors(
           query: '怎么自定义文本输入框样式',
           libraries: scan.libraries,
           currentLibrary: riverpod,
           allLibraries: false,
         );
-    for (var i = 0; i < 20 && !container.read(libraryProvider).loadedOnce; i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
     expect(vecRes.notice, isNull);
     expect(vecRes.hits.length, 1);
     expect(vecRes.hits.single.score, closeTo(1.0, 1e-5));

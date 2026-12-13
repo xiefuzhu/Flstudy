@@ -206,7 +206,7 @@ class LearningRepository {
   }
 
   void applyRevision(RouteRevisionPreview preview, String instanceId, Set<int> approvedChanges) {
-    db.transaction(() {
+    db.revisionTransaction(() {
       final source = selection();
       if (source == null || source.instanceId != instanceId || source.versionId != preview.old.id) {
         throw LearningRuleException('当前路线已变更，请重新预览修订');
@@ -404,9 +404,10 @@ class LearningRepository {
 
   // ---- 编码、算法、面试、用时 ----
 
-  void addCodingSession({required String taskId, required int day, required DateTime start, required DateTime end, PlanSelection? owner}) {
+  void addCodingSession({required String taskId, required int day, required DateTime start, required DateTime end, PlanSelection? owner, int? activeSeconds}) {
     final scope = owner ?? selection();
-    final minutes = (end.difference(start).inSeconds / 60).round();
+    final elapsed = activeSeconds ?? end.difference(start).inSeconds;
+    final minutes = elapsed > 0 && elapsed < 60 ? 1 : (elapsed / 60).round();
     db.upsertRecord('coding_session', {
       'id': newId('cs'),
       'instance_id': scope?.instanceId,

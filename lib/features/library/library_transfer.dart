@@ -18,6 +18,7 @@ import '../sync/account_scope.dart';
 import 'library_cloud.dart';
 import 'library_controller.dart';
 import 'library_package.dart';
+import 'library_root_picker.dart';
 import 'library_sync_store.dart';
 import 'models.dart';
 import 'scanner.dart';
@@ -61,17 +62,17 @@ class LibraryTransfer {
       }
     }
     if (libraries.isEmpty) throw const FormatException('所选目录没有可导入的文档库');
-    final sizes = await Isolate.run(() => {
-      for (final dir in libraries.keys)
-        dir: Directory(dir).listSync(recursive: true, followLinks: false).whereType<File>().fold(0, (n, f) => n + f.lengthSync()),
-    });
+    final sizes = <String, (int, int)>{};
+    for (final dir in libraries.keys) {
+      sizes[dir] = await libraryScopeSize(dir);
+    }
     if (!context.mounted || !_ref.mounted) return;
     final checked = <String>{};
     final confirmed = await showDialog<bool>(context: context, builder: (ctx) => StatefulBuilder(
       builder: (ctx, update) => ContentDialog(
         title: Text('导入到「${space.accountName ?? space.accountId}」'),
         content: SizedBox(width: 460, child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
-          const Text('勾选复制到此账号的文档库，原目录保留。后续可在账号副本中编辑。'),
+          const Text('将复制选中的文档库，账号副本会自动双向同步所有普通文件（含非 Markdown 文件）。原目录保留且不绑定。'),
           const SizedBox(height: 8),
           Flexible(child: ListView(shrinkWrap: true, children: [
             for (final lib in libraries.values) Padding(
@@ -79,7 +80,7 @@ class LibraryTransfer {
               child: Checkbox(
                 checked: checked.contains(lib.dir),
                 onChanged: (value) => update(() { if (value == true) { checked.add(lib.dir); } else { checked.remove(lib.dir); } }),
-                content: Text('${lib.name} · ${((sizes[lib.dir] ?? 0) / 1048576).toStringAsFixed(2)} MB'),
+                content: Text('${lib.name} · ${sizes[lib.dir]!.$1} 个文件 · ${(sizes[lib.dir]!.$2 / 1048576).toStringAsFixed(2)} MB\n${lib.dir}'),
               ),
             ),
           ])),
@@ -116,7 +117,7 @@ class LibraryTransfer {
     }
   });
 
-  Future<void> importPackage() => _run('导入', () async {
+  Future<void> importPackage(BuildContext context) => _run('导入', () async {
     final picked = await FilePicker.pickFiles(
       dialogTitle: '导入资料包',
       type: FileType.custom,
@@ -125,7 +126,8 @@ class LibraryTransfer {
     if (picked == null) return;
     final source = picked.files.single.path;
     if (source == null) throw const FormatException('无法读取所选文件');
-    final storage = _ref.read(accountSpaceProvider)?.packageDir ?? p.join(AppPaths.instance.supportDir, 'imported_packages');
+    final account = _ref.read(accountSpaceProvider);
+    final storage = account?.packageDir ?? p.join(AppPaths.instance.supportDir, 'imported_packages');
     _notice('正在导入资料包…');
     final ({String root, String name}) imported;
     try {
@@ -140,6 +142,20 @@ class LibraryTransfer {
       }
     }
     if (!_ref.mounted) return;
+    if (account != null && account.isBound) {
+      final counts = await libraryScopeSize(imported.root);
+      if (!_ref.mounted || !context.mounted) return;
+      final confirmed = await showDialog<bool>(context: context, builder: (ctx) => ContentDialog(
+        title: Text('将「${imported.name}」添加到「${account.accountName ?? account.accountId}」？'),
+        content: SingleChildScrollView(child: Text('$source\n\n${counts.$1} 个普通文件 · ${(counts.$2 / 1048576).toStringAsFixed(2)} MB\n'
+            '导入后的副本将自动双向同步，包括非 Markdown 文件及后续新增的文件。原压缩包保留且不绑定。')),
+        actions: [
+          Button(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('添加并同步')),
+        ],
+      ));
+      if (confirmed != true || !_ref.mounted || !identical(_ref.read(accountSpaceProvider), account)) return;
+    }
     await _ref.read(libraryCloudProvider.notifier).registerImportedRoot(imported.root);
     if (!_ref.mounted) return;
     if (_ref.read(accountSpaceProvider)?.isBound == true) _ref.read(syncControllerProvider).onLibraryChanged();

@@ -9,8 +9,56 @@ const MIGRATIONS_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '
 // BIGINT（游标）按数字返回；游标远小于 2^53。
 pg.types.setTypeParser(20, (v) => Number.parseInt(v, 10));
 
-export function createPool(databaseUrl) {
-  return new pg.Pool({ connectionString: databaseUrl, max: 10 });
+export function createPool(databaseUrl, max = 16) {
+  const pool = new pg.Pool({ connectionString: databaseUrl, max });
+  // 空闲连接中断时 pg 会自动将其移出池；避免未处理的 error 导致进程退出。
+  pool.on('error', (e) => console.error('数据库空闲连接中断', e.code ?? 'connection_error'));
+  return pool;
+}
+
+/** 独立连接监听设备撤销，重连后关闭旧的 SSE，让设备重新鉴权并补拉。 */
+export async function listenForRevocation(databaseUrl, hub, log) {
+  let timer;
+  let current;
+  let stopped = false;
+  const start = async () => {
+    const client = new pg.Client({ connectionString: databaseUrl, connectionTimeoutMillis: 5000 });
+    current = client;
+    function retry() {
+      if (stopped || client !== current) return;
+      current = null;
+      hub.disconnectAll();
+      client.end().catch(() => {});
+      log({ msg: 'revocation_listener_interrupted' });
+      timer = setTimeout(() => start().catch(() => {}), 2000);
+      timer.unref();
+    }
+    client.on('error', retry);
+    client.on('end', retry);
+    client.on('notification', (event) => {
+      if (event.channel === 'device_revoked') hub.closeDevice(event.payload);
+    });
+    try {
+      await client.connect();
+      await client.query('LISTEN device_revoked');
+      hub.disconnectAll();
+    } catch (error) {
+      retry();
+      throw error;
+    }
+  };
+  const close = async () => {
+    stopped = true;
+    clearTimeout(timer);
+    await current?.end().catch(() => {});
+  };
+  try {
+    await start();
+  } catch (error) {
+    await close();
+    throw error;
+  }
+  return close;
 }
 
 /** 按文件名顺序执行未应用的迁移，返回当前已应用的迁移列表。 */

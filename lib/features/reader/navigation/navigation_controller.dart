@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../../../app/learning_navigation.dart';
 import '../../../app/providers.dart';
 import '../../../core/log.dart';
 import '../../library/library_activity.dart';
@@ -146,9 +147,17 @@ class NavigationController extends Notifier<NavState> {
 
   void goHome({bool push = true}) => _goView(AppView.home, push: push);
 
-  void openSettings({String? section}) {
-    _goView(AppView.settings, push: true);
-    if (section != null) state = state.copyWith(settingsSection: section);
+  void openSettings({String? section}) => ref.read(learningNavProvider.notifier).openSettings(section: section);
+
+  // 设置是工作台覆盖层，保留阅读历史和当前位置，切栏时不把它写进前进栈。
+  void showSettings({String? section}) {
+    if (state.view != AppView.settings) _captureCurrentPosition();
+    _loadGeneration++;
+    state = NavState(view: AppView.settings, settingsSection: section, canBack: true);
+  }
+
+  void dismissSettings() {
+    if (state.view == AppView.settings) unawaited(_restoreEntry(_current));
   }
 
   void _goView(AppView view, {required bool push}) {
@@ -172,6 +181,7 @@ class NavigationController extends Notifier<NavState> {
   // ---------------------------------------------------------------- pages
 
   Future<void> open(DocLocation loc, {bool push = true}) async {
+    ref.read(learningNavProvider.notifier).selectTab(LearningTab.knowledge);
     final same = !_isLoading && state.view == AppView.reader &&
         state.location?.samePage(loc) == true;
     if (same && loc.anchor == null && loc.line == null) return;
@@ -218,6 +228,10 @@ class NavigationController extends Notifier<NavState> {
   }
 
   Future<void> back() async {
+    if (state.view == AppView.settings) {
+      ref.read(learningNavProvider.notifier).closeSettings();
+      return;
+    }
     if (_back.isEmpty) return;
     _captureCurrentPosition();
     _forward.add(_current);
@@ -226,7 +240,7 @@ class NavigationController extends Notifier<NavState> {
   }
 
   Future<void> forward() async {
-    if (_forward.isEmpty) return;
+    if (state.view == AppView.settings || _forward.isEmpty) return;
     _captureCurrentPosition();
     _back.add(_current);
     _current = _forward.removeLast();
@@ -293,9 +307,7 @@ class NavigationController extends Notifier<NavState> {
     if (page == null) return;
     final changed = libs.lastChangedDirs;
     if (changed.isEmpty || changed.any((d) => p.isWithin(d, page.filePath) || p.equals(d, page.lib.dir))) {
-      if (File(page.filePath).existsSync()) {
-        reloadCurrent(keepPosition: true);
-      }
+      reloadCurrent(keepPosition: true);
     }
   }
 
@@ -303,6 +315,13 @@ class NavigationController extends Notifier<NavState> {
 
   Future<void> _load(DocLocation loc, {double? keepRatio}) async {
     final generation = ++_loadGeneration;
+    state = NavState(
+      view: AppView.reader,
+      location: loc,
+      loading: true,
+      canBack: _back.isNotEmpty,
+      canForward: _forward.isNotEmpty,
+    );
     final libs = ref.read(libraryProvider);
     final lib = libs.byKey(loc.libKey);
     final version = lib?.version(loc.versionId);
@@ -310,7 +329,6 @@ class NavigationController extends Notifier<NavState> {
       state = state.copyWith(view: AppView.reader, location: loc, loading: false, error: '找不到文档库或版本：${loc.libKey}/${loc.versionId}');
       return;
     }
-    state = state.copyWith(view: AppView.reader, location: loc, loading: true, clearError: true);
     final settings = ref.read(settingsProvider);
     final zhPath = version.absPath(loc.page);
     if (!p.isWithin(version.absDir, zhPath)) {
@@ -440,7 +458,7 @@ class NavigationController extends Notifier<NavState> {
         ratio: _posRatio,
         updatedAt: timestamp,
       );
-      if (document != null) ref.read(syncControllerProvider).onLibraryChanged();
+      if (document != null) ref.read(syncControllerProvider).onLibraryChanged(kind: 'activity');
       _resumeBlock = _posBlock;
     } catch (e) {
       Log.warn('save position failed: $e');

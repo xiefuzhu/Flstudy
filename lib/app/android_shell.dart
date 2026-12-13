@@ -145,7 +145,6 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
     final findOpen = ref.watch(findProvider.select((s) => s.open));
     final sidebar = ref.watch(settingsProvider.select((s) => s.sidebarVisible));
     final syncStatus = ref.watch(syncStatusProvider);
-    final navigation = ref.read(navigationProvider.notifier);
     final chat = ref.read(aiControllerProvider.notifier);
     final commands = ref.read(paletteProvider.notifier);
 
@@ -174,27 +173,7 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
       });
     }
 
-    void back() {
-      if (lnav.settingsOpen) {
-        lnavCtl.closeSettings();
-        return;
-      }
-      if (lnav.reviewActive) {
-        lnavCtl.closeReview();
-        return;
-      }
-      if (inKnowledge) {
-        if (nav.canBack) {
-          navigation.back();
-        } else {
-          navigation.goHome(push: false);
-        }
-        return;
-      }
-      if (lnav.tab != LearningTab.today) {
-        lnavCtl.selectTab(LearningTab.today);
-      }
-    }
+    void back() => lnavCtl.back();
 
     void selectTab(LearningTab tab) {
       if (!wide) {
@@ -202,9 +181,6 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
         _closeDrawer();
       }
       lnavCtl.selectTab(tab);
-      if (tab == LearningTab.knowledge && nav.view == AppView.settings) {
-        navigation.goHome(push: false);
-      }
     }
 
     void openSettings() {
@@ -292,13 +268,13 @@ class _AndroidShellState extends ConsumerState<AndroidShell>
                             _TouchAction(
                               FluentIcons.back,
                               '返回',
-                              (lnav.settingsOpen || reading || nav.canBack) ? back : null,
+                              lnav.canBack ? back : null,
                             ),
                           if (wide && inKnowledge)
                             _TouchAction(
                               FluentIcons.forward,
                               '前进',
-                              nav.canForward ? navigation.forward : null,
+                              nav.canForward ? lnavCtl.forward : null,
                             ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -947,7 +923,7 @@ class _AndroidLibrary extends ConsumerWidget {
               children: [
                 FilledButton(
                   style: _touchButtonStyle,
-                  onPressed: transfer.importPackage,
+                  onPressed: () => transfer.importPackage(context),
                   child: const Text('导入资料包'),
                 ),
                 Button(

@@ -194,14 +194,14 @@ class AiController extends Notifier<AiPanelState> {
     );
   }
 
-  void confirmPendingAction(String actionId) {
+  void confirmPendingAction(String actionId, {Set<int>? approved}) {
     final idx = state.pendingActions.indexWhere((a) => a.id == actionId);
     if (idx < 0) return;
     final target = state.pendingActions[idx];
     if (target.status != PendingActionStatus.pending) return;
     final nextList = List<PendingAgentAction>.of(state.pendingActions);
     try {
-      final msg = target.execute(ref);
+      final msg = target.execute(ref, approved: approved);
       nextList[idx] = target.copyWith(status: PendingActionStatus.executed, resultMessage: msg);
       state = state.copyWith(pendingActions: nextList);
       ref.read(noticeProvider.notifier).show(msg);
@@ -722,7 +722,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
       );
       if (ref.read(settingsProvider).saveHistory) {
         history?.addCompletedTurn(session, userMsg, assistantMsg);
-        ref.read(syncControllerProvider).onLibraryChanged();
+        ref.read(syncControllerProvider).onLibraryChanged(kind: 'activity');
       }
       state = state.copyWith(
         messages: [...state.messages, assistantMsg],

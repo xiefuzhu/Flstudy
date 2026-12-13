@@ -36,6 +36,7 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
   bool _pairing = false;
   bool _syncing = false;
   bool _showPairing = false;
+  bool _details = false;
 
   @override
   void initState() {
@@ -89,10 +90,8 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
     final client = ref.read(syncClientProvider);
     setState(() => _pairing = true);
     try {
-      final result = await client.pair(serverUrl: url, code: code, deviceName: name);
-      if (!mounted || !spaces.isCurrent(origin) || !_canChangeAccount()) return;
-      _codeCtrl.clear();
-      spaces.addOrUpdateBinding(url, result, deviceName: name);
+      await ref.read(accountTransfersProvider).run(() => spaces.pair(client, url, code, name));
+      if (mounted) _codeCtrl.clear();
     } catch (e) {
       if (mounted && spaces.isCurrent(origin)) {
         ref.read(noticeProvider.notifier).show('配对失败：$e', isError: true);
@@ -105,12 +104,12 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
   Future<void> _remove(AccountSpaces spaces, AccountSpace account) async {
     if (!_canChangeAccount()) return;
     try {
-      final pending = spaces.pendingCount(account);
+      final pending = spaces.pendingSummary(account);
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => ContentDialog(
           title: Text('移除「${account.accountName ?? account.accountId}」？'),
-          content: Text('本机有 $pending 条待同步或待解决的操作。移除后会清理此账号的本机学习记录、文档库、问答、文档索引、阅读位置、已导入资料和设备凭据。云端数据及外部原目录保留，未上传的本机改动无法恢复。'),
+          content: SingleChildScrollView(child: Text('待同步或待处理项目\n$pending\n\n移除后会清理此账号的本机学习记录、文档库、问答、文档索引、阅读位置、已导入资料和设备凭据。云端数据及外部原目录保留，未上传的本机改动无法恢复。')),
           actions: [
             Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
             FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('移除本机副本')),
@@ -262,6 +261,49 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
     }
   }
 
+  Widget _libraryProgress(LibraryCloudState library, Color muted, SyncConnectionState connection) {
+    final controller = ref.read(libraryCloudProvider.notifier);
+    final rows = library.progress.values;
+    final total = rows.fold<int>(0, (n, r) => n + r.total);
+    final completed = rows.fold<int>(0, (n, r) => n + r.completed);
+    final failed = rows.where((r) => r.error != null).length;
+    final detached = connection == SyncConnectionState.disconnected || connection == SyncConnectionState.revoked;
+    final status = library.paused ? '已暂停'
+        : detached ? '已断开'
+        : library.syncing ? '同步中'
+        : library.error != null || failed > 0 || library.conflicts.isNotEmpty ? '部分未完成'
+        : library.lastSuccess == null ? '等待同步' : '同步完成';
+    String speed(double bytes) => bytes >= 1048576
+        ? '${(bytes / 1048576).toStringAsFixed(1)} MB/s'
+        : '${(bytes / 1024).toStringAsFixed(1)} KB/s';
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      const SizedBox(height: 8),
+      Text('知识库：$status · 异常 $failed 项 · 冲突 ${library.conflicts.length} 项'),
+      if (library.syncing && total > 0) ...[
+        const SizedBox(height: 6),
+        ProgressBar(value: 100 * completed / total),
+        Text('已处理 $completed / $total 个文件 · 剩余 ${total - completed} 个'),
+      ],
+      if (library.syncing) Text('上传 ${speed(library.uploadSpeed)} · 下载 ${speed(library.downloadSpeed)}',
+          style: TextStyle(fontSize: 12.5, color: muted)),
+      if (library.error != null) Text(library.error!, style: TextStyle(fontSize: 12.5, color: Colors.red)),
+      const SizedBox(height: 6),
+      Wrap(spacing: 8, runSpacing: 6, children: [
+        Button(onPressed: library.paused ? controller.resume : controller.pause,
+          child: Text(library.paused ? '继续资料同步' : '暂停资料同步')),
+        if (failed > 0 || library.error != null)
+          Button(onPressed: library.paused || library.syncing ? null : controller.retryFailed, child: const Text('重试失败项')),
+        if (rows.isNotEmpty)
+          Button(onPressed: () => setState(() => _details = !_details), child: Text(_details ? '收起详情' : '查看详情')),
+      ]),
+      if (_details)
+        for (final row in rows)
+          Padding(padding: const EdgeInsets.only(top: 6), child: Text(
+            '${row.name} · ${row.phase}${row.total > 0 ? " ${row.completed}/${row.total}" : ""}${row.error == null ? "" : " · ${row.error}"}',
+            style: TextStyle(fontSize: 12.5, color: row.error == null ? muted : Colors.red))),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final st = ref.watch(syncStatusProvider);
@@ -395,14 +437,7 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                   '待同步操作：${st.pendingCount} 条 · 待处理冲突：${st.conflictCount} 条',
                   style: TextStyle(fontSize: 12.5, color: muted),
                 ),
-                Text(
-                  switch (library.transferProgress) {
-                    final progress? => '校验「${progress.name}」 ${progress.completed}/${progress.total}',
-                    null => library.syncing ? '知识库：正在同步资料' : library.error ??
-                        (library.lastSuccess == null ? '知识库：等待同步' : '知识库：同步完成'),
-                  },
-                  style: TextStyle(fontSize: 12.5, color: library.error == null ? muted : Colors.red),
-                ),
+                _libraryProgress(library, muted, st.connection),
                 for (final item in library.items)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
@@ -485,6 +520,7 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                           '${c['entity']} / ${c['record_id']}',
                           style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                         ),
+                        if (c['group_id'] != null) const Text('此操作将处理整组路线修订'),
                         if (c['message'] != null)
                           Text(c['message'] as String, style: TextStyle(fontSize: 12, color: muted)),
                         const SizedBox(height: 6),
@@ -493,14 +529,14 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
                           children: [
                             Button(
                               onPressed: () async {
-                                await syncCtl.resolveConflictUseServer(c['entity'] as String, c['record_id'] as String);
+                                await syncCtl.resolveConflictUseServer(c['entity'] as String, c['record_id'] as String, source: c['source'] as String);
                                 if (mounted) setState(() {});
                               },
-                              child: const Text('采用服务端/导入版本'),
+                              child: Text(c['source'] == 'import' ? '采用导入版本' : '采用服务端版本'),
                             ),
                             FilledButton(
                               onPressed: () async {
-                                await syncCtl.resolveConflictKeepLocal(c['entity'] as String, c['record_id'] as String);
+                                await syncCtl.resolveConflictKeepLocal(c['entity'] as String, c['record_id'] as String, source: c['source'] as String);
                                 if (mounted) setState(() {});
                               },
                               child: const Text('保留本机修改'),

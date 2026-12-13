@@ -18,6 +18,7 @@ class LibraryPackage {
   static const _maxBytes = 8 * 1024 * 1024 * 1024;
   static const _maxEntries = 100000;
   static const _ignored = {
+    '.flstudy-recovery',
     '.git',
     '.hg',
     '.svn',

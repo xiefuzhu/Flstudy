@@ -162,7 +162,7 @@ class LibraryController extends Notifier<LibraryState> {
       if (!ref.mounted) return;
       _publish(result, dirs);
       if (ref.read(accountSpaceProvider)?.isBound == true) {
-        ref.read(syncControllerProvider).onLibraryChanged();
+        ref.read(syncControllerProvider).onLibraryChanged(kind: rootsChanged ? 'all' : 'library', changedDirs: dirs);
       }
       Log.info('libraries reloaded: ${dirs.join(', ')}');
     } catch (e, st) {

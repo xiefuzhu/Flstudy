@@ -85,7 +85,7 @@ bool handleAppShortcut(KeyEvent event, WidgetRef ref, {required TargetPlatform p
   // Ctrl+F: Find in page when reader is active
   if (ctrl && !shift && !alt && key == LogicalKeyboardKey.keyF) {
     final nav = ref.read(navigationProvider);
-    if (nav.view == AppView.reader && nav.page != null) {
+    if (ref.read(learningNavProvider).knowledgeVisible && nav.view == AppView.reader && nav.page != null) {
       final sel = ref.read(readerSelectionProvider).trim();
       ref.read(findProvider.notifier).open(initial: sel.isNotEmpty && !sel.contains('\n') ? sel : null);
       return true;
@@ -123,20 +123,20 @@ bool handleAppShortcut(KeyEvent event, WidgetRef ref, {required TargetPlatform p
   // Alt+Left / Alt+Right: Back / Forward
   if (mac && ctrl && !alt && !shift) {
     if (key == LogicalKeyboardKey.bracketLeft) {
-      ref.read(navigationProvider.notifier).back();
+      ref.read(learningNavProvider.notifier).back();
       return true;
     }
     if (key == LogicalKeyboardKey.bracketRight) {
-      ref.read(navigationProvider.notifier).forward();
+      ref.read(learningNavProvider.notifier).forward();
       return true;
     }
   }
   if (alt && !ctrl && !shift && key == LogicalKeyboardKey.arrowLeft) {
-    ref.read(navigationProvider.notifier).back();
+    ref.read(learningNavProvider.notifier).back();
     return true;
   }
   if (alt && !ctrl && !shift && key == LogicalKeyboardKey.arrowRight) {
-    ref.read(navigationProvider.notifier).forward();
+    ref.read(learningNavProvider.notifier).forward();
     return true;
   }
 

@@ -2,7 +2,9 @@ import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
+import '../features/flashcards/review_controller.dart';
 import '../features/learning/plan_import.dart';
+import '../features/reader/find/find_controller.dart';
 import '../features/library/library_sync_store.dart';
 import '../features/sync/account_scope.dart';
 
@@ -34,6 +36,8 @@ class LearningNavState {
   });
 
   final LearningTab tab;
+  bool get knowledgeVisible => tab == LearningTab.knowledge && !settingsOpen && !reviewActive;
+  bool get canBack => settingsOpen || reviewActive || tab != LearningTab.today;
 
   /// 是否正在查看工作台级设置页。
   final bool settingsOpen;
@@ -66,43 +70,73 @@ class LearningNavNotifier extends Notifier<LearningNavState> {
   @override
   LearningNavState build() => const LearningNavState();
 
+  LearningTab _reviewSource = LearningTab.flashcards;
+
+  void _closeFind() {
+    final find = ref.read(findProvider);
+    if (find.open || find.active) ref.read(findProvider.notifier).close();
+  }
+
   void selectTab(LearningTab tab) {
-    state = state.copyWith(tab: tab, settingsOpen: false, reviewActive: false);
+    if (state.settingsOpen) closeSettings();
+    if (state.reviewActive) closeReview();
+    if (tab != LearningTab.knowledge) _closeFind();
+    if (state.tab != tab) state = LearningNavState(tab: tab);
   }
 
   void openSettings({String? section}) {
-    ref.read(navigationProvider.notifier).openSettings(section: section);
-    state = state.copyWith(settingsOpen: true, reviewActive: false);
+    if (state.reviewActive) closeReview();
+    _closeFind();
+    ref.read(navigationProvider.notifier).showSettings(section: section);
+    state = state.copyWith(settingsOpen: true);
   }
 
   void closeSettings() {
     if (!state.settingsOpen) return;
-    final nav = ref.read(navigationProvider);
-    if (nav.view == AppView.settings) {
-      if (nav.canBack) {
-        ref.read(navigationProvider.notifier).back();
-      } else {
-        ref.read(navigationProvider.notifier).goHome(push: false);
-      }
-    }
     state = state.copyWith(settingsOpen: false);
+    ref.read(navigationProvider.notifier).dismissSettings();
   }
 
-  /// 进入闪卡复习页。
   void openReview({String? deckId, bool includeDeckNew = false}) {
-    state = state.copyWith(
+    if (state.reviewActive) return;
+    if (state.settingsOpen) closeSettings();
+    _closeFind();
+    _reviewSource = state.tab;
+    state = LearningNavState(
       tab: LearningTab.flashcards,
-      settingsOpen: false,
       reviewActive: true,
       reviewDeckId: deckId,
-      clearReviewDeckId: deckId == null,
       reviewIncludeDeckNew: includeDeckNew,
     );
   }
 
   void closeReview() {
     if (!state.reviewActive) return;
-    state = state.copyWith(reviewActive: false, clearReviewDeckId: true);
+    ref.read(reviewControllerProvider.notifier).endSession();
+    state = LearningNavState(tab: _reviewSource);
+  }
+
+  void back() {
+    if (ref.read(findProvider).open) {
+      _closeFind();
+    } else if (state.settingsOpen) {
+      closeSettings();
+    } else if (state.reviewActive) {
+      closeReview();
+    } else if (state.knowledgeVisible && ref.read(navigationProvider).view == AppView.reader) {
+      final reader = ref.read(navigationProvider.notifier);
+      if (ref.read(navigationProvider).canBack) {
+        reader.back();
+      } else {
+        reader.goHome(push: false);
+      }
+    } else {
+      selectTab(LearningTab.today);
+    }
+  }
+
+  void forward() {
+    if (state.knowledgeVisible) ref.read(navigationProvider.notifier).forward();
   }
 }
 

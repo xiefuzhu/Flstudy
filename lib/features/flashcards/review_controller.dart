@@ -97,7 +97,10 @@ class ReviewController extends Notifier<ReviewSessionState> {
   @override
   ReviewSessionState build() => const ReviewSessionState();
 
+  late ({CardReviewState? state, int version}) _displayed;
+
   void start({String? deckId, bool includeDeckNew = false}) {
+    if (state.sessionId != null && !state.finished) endSession();
     final reviewRepo = ref.read(reviewRepositoryProvider);
     final deckRepo = ref.read(deckRepositoryProvider);
     final queue = reviewRepo.buildQueue(deckId: deckId, includeDeckNew: includeDeckNew);
@@ -107,12 +110,13 @@ class ReviewController extends Notifier<ReviewSessionState> {
     }
     final sessionId = reviewRepo.startSession(scope: deckId == null ? 'all' : 'deck', deckId: deckId);
     final firstId = queue.first;
+    _displayed = reviewRepo.snapshot(firstId);
     state = ReviewSessionState(
       sessionId: sessionId,
       deckId: deckId,
       queue: queue,
       currentCard: deckRepo.card(firstId),
-      currentState: reviewRepo.state(firstId),
+      currentState: _displayed.state,
       previews: reviewRepo.previewRatings(firstId),
       isFlipped: false,
       hasRevealed: false,
@@ -121,7 +125,8 @@ class ReviewController extends Notifier<ReviewSessionState> {
   }
 
   /// 在正反面之间自由翻转。首次翻到背面时解锁三档评分按钮。
-  void toggleFlip() {
+  void toggleFlip({String? token}) {
+    if (token != null && token != state.currentActionToken) return;
     if (state.currentCard == null || state.finished) return;
     final nextFlipped = !state.isFlipped;
     state = state.copyWith(
@@ -137,23 +142,31 @@ class ReviewController extends Notifier<ReviewSessionState> {
     }
   }
 
-  void submit(Rating rating) {
+  void submit(Rating rating, {required String token}) {
     final sid = state.sessionId;
     final card = state.currentCard;
-    if (sid == null || card == null || state.queue.isEmpty) return;
+    if (sid == null || card == null || state.queue.isEmpty || state.queue.first != card.id ||
+        state.finished || !state.hasRevealed || token != state.currentActionToken) {
+      return;
+    }
 
     final reviewRepo = ref.read(reviewRepositoryProvider);
     final deckRepo = ref.read(deckRepositoryProvider);
-    final outcome = reviewRepo.submitRating(
+    final unchanged = deckRepo.card(card.id)?.sameContent(card) == true;
+    final outcome = unchanged ? reviewRepo.submitRating(
       sessionId: sid,
       cardId: card.id,
-      actionToken: state.currentActionToken,
+      actionToken: token,
       rating: rating,
-    );
-    if (outcome.duplicate || outcome.decision == null) return;
+      displayed: _displayed,
+    ) : null;
+    if (outcome?.duplicate == true) return;
+    if (!unchanged) {
+      ref.read(noticeProvider.notifier).show('卡片已修改或删除，已跳过本次评分');
+    }
 
     final nextQueue = List<String>.of(state.queue)..removeAt(0);
-    if (outcome.decision!.reinsertInSession) {
+    if (outcome?.decision?.reinsertInSession == true) {
       // 忘记更早重现（2张后），模糊/未毕业巩固稍晚重现（3-4张后）
       final gap = switch (rating) {
         Rating.forgot => 2,
@@ -164,10 +177,14 @@ class ReviewController extends Notifier<ReviewSessionState> {
       nextQueue.insert(insertPos, card.id);
     }
 
-    final completed = state.completedCount + 1;
-    final familiar = state.familiarCount + (rating == Rating.familiar ? 1 : 0);
-    final fuzzy = state.fuzzyCount + (rating == Rating.fuzzy ? 1 : 0);
-    final forgot = state.forgotCount + (rating == Rating.forgot ? 1 : 0);
+    final completed = state.completedCount + (unchanged ? 1 : 0);
+    final familiar = state.familiarCount + (unchanged && rating == Rating.familiar ? 1 : 0);
+    final fuzzy = state.fuzzyCount + (unchanged && rating == Rating.fuzzy ? 1 : 0);
+    final forgot = state.forgotCount + (unchanged && rating == Rating.forgot ? 1 : 0);
+
+    while (nextQueue.isNotEmpty && deckRepo.card(nextQueue.first) == null) {
+      nextQueue.removeAt(0);
+    }
 
     if (nextQueue.isEmpty) {
       reviewRepo.finishSession(sid);
@@ -189,10 +206,12 @@ class ReviewController extends Notifier<ReviewSessionState> {
     }
 
     final nextId = nextQueue.first;
+    _displayed = reviewRepo.snapshot(nextId);
     state = state.copyWith(
       queue: nextQueue,
       currentCard: deckRepo.card(nextId),
-      currentState: reviewRepo.state(nextId),
+      currentState: _displayed.state,
+      clearCurrentState: _displayed.state == null,
       previews: reviewRepo.previewRatings(nextId),
       isFlipped: false,
       hasRevealed: false,

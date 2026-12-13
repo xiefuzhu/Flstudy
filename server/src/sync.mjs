@@ -53,63 +53,106 @@ function validateOp(op) {
   if (op.kind === 'review' && (op.entity !== 'review_log' || typeof op.payload?.card_id !== 'string')) {
     throw new SyncError('答题操作格式错误');
   }
+  for (const field of ['predecessor_id', 'group_id']) {
+    const id = op[field];
+    if (id != null && (typeof id !== 'string' || !id || id.length > 120)) throw new SyncError(`${field} 无效`);
+  }
   if (op.payload != null && typeof op.payload !== 'object') throw new SyncError('payload 应为对象');
 }
 
-/**
- * 按顺序应用一批操作。每项操作单独一个事务：应用、登记幂等结果、推进账号游标。
- * 同一请求里对同一记录的连续操作可设 chain=true，以前一项操作得到的版本作为基础版本。
- * @returns {Promise<object[]>} 每项操作的结果
- */
+/** 已提交的前驱可以来自上个请求。过期分支只写历史，不借用胜出设备的排程。 */
+async function applyOne(c, { accountId, deviceId, op, now, chain }) {
+  const key = chainKey(op);
+  const args = [accountId, op.op_id];
+  const previous = await c.query('SELECT result FROM applied_ops WHERE account_id=$1 AND op_id=$2', args);
+  if (previous.rowCount > 0) {
+    const { chain_key, group_id, ...result } = previous.rows[0].result;
+    if ((chain_key && chain_key !== key) || (group_id ?? null) !== (op.group_id ?? null)) {
+      throw new SyncError('操作标识已用于其他记录或修订', 409);
+    }
+    return { ...result, duplicate: true };
+  }
+
+  let base = Number(op.base_version ?? 0);
+  let parent = (op.chain || op.predecessor_id) ? chain.get(key) : null;
+  if (op.predecessor_id && parent?.op_id !== op.predecessor_id) {
+    const r = await c.query('SELECT result FROM applied_ops WHERE account_id=$1 AND op_id=$2', [accountId, op.predecessor_id]);
+    parent = r.rows[0]?.result;
+    if (!parent || parent.chain_key !== key) throw new SyncError('缺少同一记录的前驱操作', 409);
+  }
+  if (parent) {
+    if (parent.status === 'ok') base = parent.state_version ?? parent.version;
+    else if (parent.status === 'superseded' && op.kind === 'review') base = -1;
+    else return { op_id: op.op_id, status: 'conflict', blocked: true, message: '前一项修改存在冲突，等待处理' };
+  }
+  const context = { accountId, deviceId, op, base };
+  let res;
+  if (op.entity === 'postpone') res = await applyPostpone(c, { ...context, now: now() });
+  else if (op.kind === 'review') res = await applyReview(c, context);
+  else res = await applyGeneric(c, context);
+  res = { op_id: op.op_id, ...res };
+  if (res.status === 'ok' || res.status === 'superseded') {
+    await c.query('INSERT INTO applied_ops(account_id, op_id, result) VALUES ($1, $2, $3)',
+      [...args, JSON.stringify({ ...res, wrote: undefined, chain_key: key, group_id: op.group_id })]);
+  }
+  return res;
+}
+
+/** 整组失败返回同一快照下的所有旧记录。回滚后仍持有账号锁，其他设备不会插入中间状态。 */
+async function revisionConflicts(c, accountId, ops, message) {
+  const old = await c.query(`SELECT input.op_id, input.entity, input.record_id AS id,
+      COALESCE(r.version,0) AS version, COALESCE(r.deleted,true) AS deleted, r.data
+    FROM jsonb_to_recordset($2::jsonb) AS input(op_id text, entity text, record_id text)
+    LEFT JOIN records r ON r.account_id=$1 AND r.entity=input.entity AND r.record_id=input.record_id`,
+  [accountId, JSON.stringify(ops.map(({ op_id, entity, record_id }) => ({ op_id, entity, record_id })))]);
+  const byId = new Map(old.rows.map(({ op_id, ...record }) => [op_id, record]));
+  return ops.map(({ op_id }) => ({
+    op_id, status: 'conflict', message: `路线修订未提交：${message}。此选择将应用于整次路线修订`,
+    records: [byId.get(op_id)],
+  }));
+}
+
+/** 普通操作逐项提交，带 group_id 的路线修订独占一次请求和一个事务。 */
 export async function applyOps(pool, { accountId, deviceId, ops, now = () => new Date(), onChange }) {
   if (!Array.isArray(ops)) throw new SyncError('ops 应为数组');
-  if (ops.length > MAX_OPS) throw new SyncError(`单次最多提交 ${MAX_OPS} 项操作`);
+  const group = ops[0]?.group_id ?? null;
+  const limit = group ? 5000 : MAX_OPS;
+  if (ops.length > limit) throw new SyncError(`单次最多提交 ${limit} 项操作`, 413);
   ops.forEach(validateOp);
+  if (ops.some((op) => (op.group_id ?? null) !== group)) throw new SyncError('路线修订必须单独整组提交');
+  if (group && (ops.some((op) => op.kind !== 'upsert' ||
+      !['plan_version', 'plan_state', 'todo_state', 'algorithm_record', 'interview_record', 'acceptance'].includes(op.entity)) ||
+      new Set(ops.map(chainKey)).size !== ops.length)) throw new SyncError('路线修订包含无效操作');
+
   const chain = new Map();
   const results = [];
   let changed = false;
-  for (const op of ops) {
-    const key = chainKey(op);
-    let base = Number(op.base_version ?? 0);
-    if (op.chain && chain.has(key)) {
-      const prev = chain.get(key);
-      if (prev === null) {
-        results.push({ op_id: op.op_id, status: 'conflict', blocked: true, message: '前一项修改存在冲突，等待处理' });
-        continue;
+  try {
+    for (const batch of group ? [ops] : ops.map((op) => [op])) {
+      const committed = await withTx(pool, async (c) => {
+        await c.query('SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
+        if (group) await c.query('SAVEPOINT revision');
+        const pending = [];
+        for (const op of batch) {
+          const result = await applyOne(c, { accountId, deviceId, op, now, chain });
+          if (group && result.status !== 'ok') {
+            await c.query('ROLLBACK TO SAVEPOINT revision');
+            return revisionConflicts(c, accountId, batch, result.message);
+          }
+          chain.set(chainKey(op), result);
+          pending.push(result);
+        }
+        return pending;
+      });
+      for (const r of committed) {
+        if (r.wrote) changed = true;
+        delete r.wrote;
+        results.push(r);
       }
-      base = prev;
     }
-    const r = await withTx(pool, async (c) => {
-      await c.query('SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE', [accountId]);
-      const prev = await c.query('SELECT result FROM applied_ops WHERE account_id=$1 AND op_id=$2', [accountId, op.op_id]);
-      if (prev.rowCount > 0) return { ...prev.rows[0].result, duplicate: true };
-      let res;
-      if (op.entity === 'postpone') {
-        res = await applyPostpone(c, { accountId, deviceId, op, now: now() });
-      } else if (op.kind === 'review') {
-        res = await applyReview(c, { accountId, deviceId, op, base });
-      } else {
-        res = await applyGeneric(c, { accountId, deviceId, op, base });
-      }
-      res = { op_id: op.op_id, ...res };
-      // 只登记改变了服务端状态或已被接受的结果；冲突和拒绝可在处理后用新操作重试。
-      if (res.status === 'ok' || res.status === 'superseded') {
-        await c.query('INSERT INTO applied_ops(account_id, op_id, result) VALUES ($1, $2, $3)', [
-          accountId,
-          op.op_id,
-          JSON.stringify({ ...res, wrote: undefined }),
-        ]);
-      }
-      return res;
-    });
-    if (r.wrote) changed = true;
-    delete r.wrote;
-    if (r.status === 'ok') chain.set(key, op.kind === 'review' ? r.state_version : r.version);
-    else if (r.status === 'superseded') chain.set(key, r.records?.[0]?.version ?? null);
-    else chain.set(key, null);
-    results.push(r);
+  } finally {
+    if (changed) onChange?.(accountId);
   }
-  if (changed && onChange) onChange(accountId);
   return results;
 }
 
@@ -132,6 +175,12 @@ async function applyGeneric(c, { accountId, deviceId, op, base }) {
         // 活跃资格只来自这个固定主键。保存内容与指针使用独立记录，允许离线基线分批到达。
         if (data.instance_id != null && (typeof data.instance_id !== 'string' || !INSTANCE_ID.test(data.instance_id) ||
             typeof data.version_id !== 'string' || !isLearningDayKey(data.start_day_key))) return reject('活跃路线指针无效');
+        if (data.instance_id != null && curV === base) {
+          const instance = await getRecord(c, accountId, 'plan_state', data.instance_id);
+          if ((op.group_id || instance) && (!instance || instance.deleted || instance.data?.version_id !== data.version_id)) {
+            return reject('当前路线指针与实例版本不匹配');
+          }
+        }
       } else if (INSTANCE_ID.test(op.record_id)) {
         if (data.instance_id != null || typeof data.version_id !== 'string' || !isLearningDayKey(data.start_day_key) ||
             !readPauseIntervals(data.pauses_json)) return reject('学习实例数据无效');

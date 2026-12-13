@@ -55,7 +55,7 @@ class DeckRepository {
     });
   }
 
-  List<Flashcard> cards({String? deckId, String query = ''}) {
+  List<Flashcard> cards({String? deckId, String query = '', int? limit, int offset = 0}) {
     final where = <String>[];
     final args = <Object?>[];
     if (deckId != null) {
@@ -67,11 +67,14 @@ class DeckRepository {
       final q = '%${query.trim()}%';
       args.addAll([q, q, q]);
     }
-    return [
-      for (final r in db.queryRecords('card',
-          where: where.isEmpty ? '1=1' : where.join(' AND '), args: args, orderBy: 'sort_order, created_at'))
-        Flashcard.fromRow(r),
-    ];
+    if (limit != null && (limit < 1 || offset < 0)) throw ArgumentError('分页参数无效');
+    final rows = db.db.select(
+      'SELECT * FROM card WHERE deleted=0'
+      '${where.isEmpty ? '' : ' AND ${where.join(' AND ')}'}'
+      ' ORDER BY sort_order, created_at, id${limit == null ? '' : ' LIMIT ? OFFSET ?'}',
+      [...args, if (limit != null) ...[limit, offset]],
+    );
+    return [for (final row in rows) Flashcard.fromRow(row)];
   }
 
   Flashcard? card(String id) {

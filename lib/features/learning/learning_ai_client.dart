@@ -58,7 +58,7 @@ enum AssistantKind {
 
 /// 应用内学习 AI 客户端：调用自托管后端（使用相同的设备令牌和账号上下文）。
 class LearningAiClient {
-  LearningAiClient(this._syncClient, {this.aiTimeout = const Duration(seconds: 75)});
+  LearningAiClient(this._syncClient, {this.aiTimeout = const Duration(seconds: 210)});
 
   final SyncClient _syncClient;
   final Duration aiTimeout;

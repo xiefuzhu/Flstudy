@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/providers.dart';
@@ -10,6 +11,9 @@ import 'learning_ai_client.dart';
 import 'learning_repository.dart';
 import 'plan_import.dart';
 import 'postpone_rules.dart';
+
+typedef StudyTask = ({String? instanceId, String? taskId});
+typedef _AssistantResult = ({AssistantKind kind, String? reply, String? error});
 
 /// 今日工作台汇总状态。
 class LearningState {
@@ -79,6 +83,9 @@ class LearningState {
   final String? assistantError;
 
   bool get hasPlan => plan != null && selection != null && progress != null;
+
+  StudyTask get task => (instanceId: selection?.instanceId, taskId: currentDay?.taskId);
+  bool get canStudy => progress?.canStudy(currentDay?.day ?? 0) == true;
 
   bool get allTodosDone {
     final day = currentDay;
@@ -197,6 +204,13 @@ final learningControllerProvider = NotifierProvider<LearningController, Learning
 class LearningController extends Notifier<LearningState> {
   StreamSubscription<Set<String>>? _dbSub;
   Timer? _codingTicker;
+  late ValueNotifier<int> _elapsed;
+  ValueListenable<int> get elapsed => _elapsed;
+  Duration _active = Duration.zero;
+  DateTime? _startedInterval;
+  final _submissions = <StudyTask>{};
+  final _questions = <StudyTask, AssistantKind>{};
+  final _answers = <StudyTask, _AssistantResult>{};
   Timer? _dayTicker;
   ({PlanSelection selection, PlanDay day})? _timerOwner;
 
@@ -206,6 +220,13 @@ class LearningController extends Notifier<LearningState> {
     _dbSub?.cancel();
     _codingTicker?.cancel();
     _timerOwner = null;
+    _active = Duration.zero;
+    _startedInterval = null;
+    _elapsed = ValueNotifier(0);
+    _submissions.clear();
+    _questions.clear();
+    _answers.clear();
+    ref.onDispose(_elapsed.dispose);
     _dbSub = db.changes.listen((_) => refresh());
     ref.onDispose(() {
       _dbSub?.cancel();
@@ -226,6 +247,8 @@ class LearningController extends Notifier<LearningState> {
     final plan = sel == null ? null : _repo.planVersion(sel.versionId);
     final prog = _repo.progress();
     final day = (plan != null && prog != null) ? plan.dayAt(prog.displayDay) : null;
+    final task = (instanceId: sel?.instanceId, taskId: day?.taskId);
+    final answer = _answers[task];
     final stats = _reviewRepo.todayStats();
 
     final todoMap = <String, bool>{};
@@ -272,16 +295,22 @@ class LearningController extends Notifier<LearningState> {
       timerRunning: prev?.timerRunning ?? false,
       timerStartedAt: prev?.timerStartedAt,
       timerElapsedSeconds: prev?.timerElapsedSeconds ?? 0,
-      submittingCode: prev?.submittingCode ?? false,
-      assistantBusy: prev?.assistantBusy ?? false,
-      assistantReply: prev?.assistantReply,
-      assistantKind: prev?.assistantKind ?? AssistantKind.explain,
-      assistantError: prev?.assistantError,
+      submittingCode: _submissions.contains(task),
+      assistantBusy: _questions.containsKey(task),
+      assistantReply: answer?.reply,
+      assistantKind: _questions[task] ?? answer?.kind ?? AssistantKind.explain,
+      assistantError: answer?.error,
     );
   }
 
   void refresh() {
-    state = _snapshot(prev: state);
+    final next = _snapshot(prev: state);
+    if (_timerOwner != null && (next.task != state.task || !next.canStudy)) {
+      // 在切换任务或暂停路线时结算原任务，计时不能随当前选择漂移。
+      finishCodingTimer();
+      return;
+    }
+    state = next;
   }
 
   void _scheduleDayRefresh() {
@@ -333,10 +362,21 @@ class LearningController extends Notifier<LearningState> {
 
   // ---- Todo 与验收 ----
 
+  bool stillCurrent(LearningState previous) {
+    final selected = _repo.selection();
+    return previous.task == state.task && previous.todayKey == _repo.todayKey &&
+        previous.selection?.instanceId == selected?.instanceId &&
+        previous.selection?.versionId == selected?.versionId &&
+        previous.selection?.startDayKey == selected?.startDayKey &&
+        previous.selection?.paused == selected?.paused &&
+        previous.progress?.plannedDay == _repo.progress()?.plannedDay;
+  }
+
   void toggleTodo(PlanTodo todo) {
     final sel = state.selection;
     final day = state.currentDay;
     if (sel == null || day == null) return;
+    if (!state.canStudy || !day.todos.any((t) => t.id == todo.id) || !stillCurrent(state)) return;
     if (todo.category == TodoCategory.flashcard) {
       ref.read(noticeProvider.notifier).show('「${todo.title}」由闪卡进度自动勾选，完成今日新卡与到期旧卡后自动打勾');
       return;
@@ -398,47 +438,58 @@ class LearningController extends Notifier<LearningState> {
 
   // ---- 独立编码计时器 ----
 
+  Duration _elapsedAt(DateTime now) {
+    final start = _startedInterval;
+    return start == null || now.isBefore(start) ? _active : _active + now.difference(start);
+  }
+
   void startCodingTimer() {
-    if (state.timerRunning || state.progress?.paused == true) return;
-    final selection = state.selection;
-    final day = state.currentDay;
-    if (selection == null || day == null) return;
+    if (state.timerRunning || !state.canStudy || !stillCurrent(state)) return;
+    final selection = state.selection!;
+    final day = state.currentDay!;
     _timerOwner ??= (selection: selection, day: day);
-    final started = state.timerStartedAt ?? _now();
-    state = state.copyWith(timerRunning: true, timerStartedAt: started);
+    _startedInterval = _now();
+    state = state.copyWith(timerRunning: true, timerStartedAt: state.timerStartedAt ?? _startedInterval);
     _codingTicker?.cancel();
     _codingTicker = Timer.periodic(const Duration(seconds: 1), (_) {
-      state = state.copyWith(timerElapsedSeconds: state.timerElapsedSeconds + 1);
+      // 仅计时面板监听秒数，学习页不需要每秒重算统计。
+      _elapsed.value = _elapsedAt(_now()).inSeconds;
     });
   }
 
   void pauseCodingTimer() {
     if (!state.timerRunning) return;
     _codingTicker?.cancel();
-    state = state.copyWith(timerRunning: false);
+    _active = _elapsedAt(_now());
+    _startedInterval = null;
+    _elapsed.value = _active.inSeconds;
+    state = state.copyWith(timerRunning: false, timerElapsedSeconds: _active.inSeconds);
   }
 
-  /// 结束并保存本次编码计时（至少 1 分钟或用户手动记录）。
   void finishCodingTimer() {
-    _codingTicker?.cancel();
-    final elapsed = state.timerElapsedSeconds;
-    final start = state.timerStartedAt ?? _now().subtract(Duration(seconds: elapsed));
+    final end = _now();
+    final seconds = _elapsedAt(end).inSeconds;
     final owner = _timerOwner;
-    _timerOwner = null;
-    if (owner != null && elapsed > 0) {
-      // 不足 1 分钟按 1 分钟计，保留真实计时记录
-      final end = elapsed < 60 ? start.add(const Duration(minutes: 1)) : _now();
-      _repo.addCodingSession(taskId: owner.day.taskId, day: owner.day.day, start: start, end: end, owner: owner.selection);
-      ref.read(noticeProvider.notifier).show('已记录编码用时 ${(end.difference(start).inSeconds / 60).round()} 分钟');
+    if (owner != null && seconds > 0) {
+      _repo.addCodingSession(
+        taskId: owner.day.taskId, day: owner.day.day, owner: owner.selection,
+        start: state.timerStartedAt!, end: end, activeSeconds: seconds,
+      );
+      final minutes = seconds < 60 ? 1 : (seconds / 60).round();
+      ref.read(noticeProvider.notifier).show('已记录编码用时 $minutes 分钟');
     }
-    state = state.copyWith(timerRunning: false, clearTimerStartedAt: true, timerElapsedSeconds: 0);
-    refresh();
+    _codingTicker?.cancel();
+    _timerOwner = null;
+    _active = Duration.zero;
+    _startedInterval = null;
+    _elapsed.value = 0;
+    state = _snapshot();
   }
 
   /// 手动补录编码分钟数。
   void addManualCodingMinutes(int minutes) {
     final day = state.currentDay;
-    if (day == null || minutes <= 0 || state.progress?.paused == true) return;
+    if (day == null || minutes <= 0 || !state.canStudy || !stillCurrent(state)) return;
     final end = _now();
     final start = end.subtract(Duration(minutes: minutes));
     _repo.addCodingSession(taskId: day.taskId, day: day.day, start: start, end: end);
@@ -451,8 +502,10 @@ class LearningController extends Notifier<LearningState> {
   Future<CodeReviewResult?> submitCode({required String language, required String code}) async {
     final day = state.currentDay;
     final trimmed = code.trim();
-    if (state.progress?.paused == true) {
-      ref.read(noticeProvider.notifier).show('请先恢复路线', isError: true);
+    final task = state.task;
+    if (_submissions.contains(task)) return null;
+    if (!state.canStudy || !stillCurrent(state)) {
+      ref.read(noticeProvider.notifier).show('当前任务未到期、已暂停或已切换', isError: true);
       return null;
     }
     if (day == null || trimmed.isEmpty) {
@@ -467,7 +520,7 @@ class LearningController extends Notifier<LearningState> {
       language: language,
       code: trimmed,
     );
-    state = state.copyWith(submittingCode: true);
+    _submissions.add(task);
     refresh();
     try {
       if (!sync.status.isBound) {
@@ -498,7 +551,7 @@ class LearningController extends Notifier<LearningState> {
       return null;
     } finally {
       if (ref.mounted && sync.isActive) {
-        state = state.copyWith(submittingCode: false);
+        _submissions.remove(task);
         refresh();
       }
     }
@@ -508,7 +561,7 @@ class LearningController extends Notifier<LearningState> {
 
   void toggleAlgorithm(PlanDay day, {required bool done, int minutes = 0, String note = ''}) {
     final sel = state.selection;
-    if (sel == null) return;
+    if (sel == null || !canRegister(day)) return;
     try {
       _repo.setAlgorithmDone(sel.versionId, day, done: done, minutes: minutes, note: note);
       refresh();
@@ -517,9 +570,13 @@ class LearningController extends Notifier<LearningState> {
     }
   }
 
+  bool canRegister(PlanDay day) =>
+      state.plan?.dayAt(day.day)?.taskId == day.taskId &&
+      state.progress?.canStudy(day.day) == true && stillCurrent(state);
+
   void recordInterview(PlanDay day, {required String result, int? score, String note = ''}) {
     final sel = state.selection;
-    if (sel == null) return;
+    if (sel == null || !canRegister(day)) return;
     _routeAction(() {
       _repo.recordInterview(sel.versionId, day, result: result, score: score, note: note);
       ref.read(noticeProvider.notifier).show('已登记 Day ${day.day} 模拟面试结果');
@@ -529,15 +586,15 @@ class LearningController extends Notifier<LearningState> {
   // ---- 应用内学习助手 ----
 
   Future<void> askAssistant({required AssistantKind kind, String question = ''}) async {
-    state = state.copyWith(assistantBusy: true, assistantKind: kind, clearAssistantError: true);
+    final task = state.task;
+    if (_questions.containsKey(task)) return;
+    final sync = ref.read(syncControllerProvider);
+    _questions[task] = kind;
+    _answers.remove(task);
+    refresh();
     try {
-      final sync = ref.read(syncControllerProvider);
       if (!sync.status.isBound) {
-        // 未绑定同步服务时提供基于本机真实进度的离线提示，不阻断体验
-        state = state.copyWith(
-          assistantBusy: false,
-          assistantReply: _offlineGuidance(kind),
-        );
+        _answers[task] = (kind: kind, reply: _offlineGuidance(kind), error: null);
         return;
       }
       final q = question.trim().isNotEmpty
@@ -549,10 +606,15 @@ class LearningController extends Notifier<LearningState> {
             };
       final text = await sync.askAssistant(kind: kind, question: q);
       if (!ref.mounted || !sync.isActive) return;
-      state = state.copyWith(assistantBusy: false, assistantReply: text, clearAssistantError: true);
+      _answers[task] = (kind: kind, reply: text, error: null);
     } catch (e) {
-      if (!ref.mounted || e is SyncBindingChanged) return;
-      state = state.copyWith(assistantBusy: false, assistantError: '$e');
+      if (!ref.mounted || !sync.isActive || e is SyncBindingChanged) return;
+      _answers[task] = (kind: kind, reply: null, error: '$e');
+    } finally {
+      if (ref.mounted && identical(sync, ref.read(syncControllerProvider))) {
+        _questions.remove(task);
+        if (state.task == task) refresh();
+      }
     }
   }
 

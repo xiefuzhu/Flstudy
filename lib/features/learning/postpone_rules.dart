@@ -72,7 +72,18 @@ class LearningProgress {
   int get displayDay => actualDay ?? plannedDay.clamp(1, totalDays);
 
   /// 今日到期任务都已验收（不能提前学下一课）。
-  bool get todayDone => !notStarted && actualDay == null;
+  bool get todayDone => !notStarted && plannedDay > 0 && actualDay == null;
+
+  bool canStudy(int day) => !paused && !notStarted && day > 0 && day <= plannedDay;
+
+  String get statusLabel {
+    if (paused) return '路线已暂停';
+    if (notStarted) return '路线尚未开始';
+    if (finished) return '学习路线已全部完成';
+    if (postponedToday) return '今日已推迟';
+    if (todayDone) return '今日任务已验收';
+    return '学习中';
+  }
 
   /// 计划第 [day] 天对应的学习日（按目前已生效的推迟推算，此后不再推迟时成立）。
   int dayKeyOfPlanDay(int day) => addLearningDays(startDayKey, day - 1 + postponesUsed + pausedDays);

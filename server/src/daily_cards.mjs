@@ -2,6 +2,7 @@
 // daily_batches 以 (account_id, day_key) 为主键，先认领再生成，多端并发触发时每个学习日只入库一批。
 import { getRecord, listRecords, withTx, writeRecord } from './db.mjs';
 import { generateDailyCards } from './learning_ai.mjs';
+import { mapLimited } from './task_scheduler.mjs';
 import { addLearningDays, computeProgress, isLearningDayKey, learningDayKey, readPauseIntervals } from './learning_day.mjs';
 
 export const DAILY_NEW_CARDS = 10;
@@ -76,15 +77,20 @@ export async function buildLearningContext(db, accountId, now) {
 }
 
 async function readCardContext(db, accountId) {
-  const cards = await listRecords(db, accountId, 'card');
-  const fronts = new Map(cards.map((c) => [c.record_id, c.data?.front]));
-  const existingFronts = cards.map((c) => c.data?.front).filter(Boolean).slice(-300);
-  const forgot = await db.query(
-    `SELECT data->>'card_id' AS card_id FROM records
-     WHERE account_id=$1 AND entity='review_log' AND data->>'rating' IN ('forgot', 'fuzzy') ORDER BY seq DESC LIMIT 50`,
-    [accountId],
+  // 只读上下文实际所需的题面，避免每次问答加载整个卡库。
+  const recent = await db.query(
+    `SELECT data->>'front' AS front FROM records WHERE account_id=$1 AND entity='card'
+     AND NOT deleted AND data->>'front' <> '' ORDER BY seq DESC LIMIT 300`, [accountId],
   );
-  const weakPoints = [...new Set(forgot.rows.map((r) => fronts.get(r.card_id)).filter(Boolean))].slice(0, 10);
+  const existingFronts = recent.rows.map((row) => row.front);
+  const forgot = await db.query(
+    `SELECT c.data->>'front' AS front FROM (
+       SELECT data->>'card_id' AS id, seq FROM records WHERE account_id=$1 AND entity='review_log'
+       AND NOT deleted AND data->>'rating' IN ('forgot','fuzzy') ORDER BY seq DESC LIMIT 50
+     ) r JOIN records c ON c.account_id=$1 AND c.entity='card' AND c.record_id=r.id AND NOT c.deleted
+     ORDER BY r.seq DESC`, [accountId],
+  );
+  const weakPoints = [...new Set(forgot.rows.map((r) => r.front).filter(Boolean))].slice(0, 10);
   return { existingFronts, weakPoints };
 }
 
@@ -319,31 +325,47 @@ export async function uncarryDailyBatch(tx, accountId, day, instanceId = null) {
   return true;
 }
 
-/** 定时检查：04:00 换日后的第一次检查为每个账号预生成当天新卡。返回停止函数。 */
-export function startDailyScheduler({ pool, model, intervalMs, now = () => new Date(), retries, onChange, log }) {
-  let running = false;
-  const tick = async () => {
-    if (running) return;
-    running = true;
-    try {
-      const t = now();
-      const dayKey = learningDayKey(t);
-      const r = await pool.query(
-        `SELECT a.id FROM accounts a LEFT JOIN daily_batches b ON b.account_id=a.id AND b.day_key=$1 WHERE b.account_id IS NULL`,
-        [dayKey],
-      );
-      for (const row of r.rows) {
-        if (learningDayKey(now()) !== dayKey) break;
-        await ensureDailyBatch({ pool, model, accountId: row.id, now, trigger: 'schedule', retries, onChange, log });
+/** 在首次检查和换日后补齐缺失批次。失败按分钟指数退避，上限 30 分钟。 */
+export function startDailyScheduler({
+  pool, model, intervalMs, now = () => new Date(), retries, onChange, log,
+  concurrency = 3, run = ensureDailyBatch,
+}) {
+  let stopped = false;
+  let running;
+  const check = async () => {
+    const dayKey = learningDayKey(now());
+    const r = await pool.query(
+      `SELECT a.id FROM accounts a LEFT JOIN daily_batches b ON b.account_id=a.id AND b.day_key=$1
+       WHERE b.account_id IS NULL
+          OR (b.status='generating' AND b.updated_at < now() - $2 * interval '1 millisecond')
+          OR (b.status='failed' AND b.updated_at < now() - least(30, power(2, least(5, b.attempts - 1))) * interval '1 minute')
+       ORDER BY b.updated_at NULLS FIRST, a.id`,
+      [dayKey, STALE_MS],
+    );
+    await mapLimited(r.rows, concurrency, async ({ id }) => {
+      if (stopped || learningDayKey(now()) !== dayKey) return;
+      try {
+        await run({ pool, model, accountId: id, now, trigger: 'schedule', retries, onChange, log });
+      } catch (error) {
+        log?.({ msg: 'daily_account_failed', account: id, error: error.code ?? 'unknown' });
       }
-    } catch (e) {
-      log?.({ msg: 'daily_scheduler_error', error: e.message });
-    } finally {
-      running = false;
-    }
+    });
+  };
+  const tick = () => {
+    if (stopped) return;
+    running ??= check().catch((error) => log?.({ msg: 'daily_scheduler_error', error: error.code ?? 'unknown' }))
+      .finally(() => { running = undefined; });
+    return running;
   };
   const timer = setInterval(tick, intervalMs);
   timer.unref?.();
   const first = tick();
-  return { stop: () => clearInterval(timer), tick, first };
+  return {
+    tick, first,
+    stop() {
+      stopped = true;
+      clearInterval(timer);
+      return running;
+    },
+  };
 }

@@ -117,7 +117,7 @@ class _LearningAssistantCardState extends State<LearningAssistantCard> {
                   selectionControls: platformTextSelectionControls(),
                   magnifierConfiguration: platformTextMagnifierConfiguration(),
                   contextMenuBuilder: platformTextContextMenuBuilder,
-                  placeholder: '输入问题（如：如何拆解今天的任务？）…',
+                  placeholder: '输入学习问题…',
                   onSubmitted: (_) => widget.busy ? null : widget.onAsk(_kind, _inputCtrl.text),
                 ),
               ),

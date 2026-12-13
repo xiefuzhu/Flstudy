@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 
@@ -69,24 +71,54 @@ Future<void> syncLibraryActivity(
   final chat = ChatHistoryRepo(db);
   const cursorKey = 'library_activity_cursor';
   try {
-    while (current()) {
-      final operations = activity.pending(limit: 2);
-      if (operations.isEmpty) break;
-      final result = await client.jsonRequest(
-        url,
-        'POST',
-        '/v1/library/activity/push',
-        token: token,
-        body: {
-          'ops': [for (final op in operations) op.toJson()],
-        },
-      );
-      if (!current()) return;
-      final acknowledged = (result['ack'] as List).whereType<String>().toSet();
-      if (operations.any((op) => !acknowledged.contains(op.opId))) {
-        throw const FormatException('同步确认不完整');
+    var skipped = 0;
+    var sequence = 0;
+    Future<void> push(List<LibraryActivityOperation> ops) async {
+      if (ops.isEmpty || !current()) return;
+      try {
+        final result = await client.jsonRequest(url, 'POST', '/v1/library/activity/push', token: token,
+            body: {'ops': [for (final op in ops) op.toJson()]});
+        if (!current()) return;
+        final acknowledged = (result['ack'] as List).whereType<String>().toSet();
+        if (ops.any((op) => !acknowledged.contains(op.opId))) {
+          throw const FormatException('同步确认不完整');
+        }
+        activity.acknowledge(ops.map((op) => op.opId));
+      } on SyncApiException catch (e) {
+        if (!{400, 409, 413, 422}.contains(e.statusCode)) rethrow;
+        if (ops.length == 1) {
+          skipped++;
+          return;
+        }
+        final middle = ops.length ~/ 2;
+        await push(ops.sublist(0, middle));
+        await push(ops.sublist(middle));
       }
-      activity.acknowledge(operations.map((op) => op.opId));
+    }
+
+    while (current()) {
+      final rows = db.db.select('SELECT * FROM library_activity_outbox WHERE sequence>? ORDER BY sequence LIMIT 20', [sequence]);
+      if (rows.isEmpty) break;
+      final batch = <LibraryActivityOperation>[];
+      var bytes = 0;
+      for (final row in rows) {
+        sequence = row['sequence'] as int;
+        final raw = row['payload'] as String;
+        final length = utf8.encode(raw).length;
+        final payload = jsonDecode(raw) as Map<String, dynamic>;
+        if (length > 512 * 1024 || ['content', 'reasoning'].any((key) => (payload[key] as String?)?.length != null && (payload[key] as String).length > 240000)) {
+          skipped++;
+          continue;
+        }
+        if (bytes + length > 1500 * 1024) {
+          await push(batch);
+          batch.clear();
+          bytes = 0;
+        }
+        bytes += length;
+        batch.add(LibraryActivityOperation(opId: row['op_id'] as String, kind: row['kind'] as String, payload: payload));
+      }
+      await push(batch);
     }
     if (!current()) return;
     final saved = db.db.select('SELECT value FROM schema_meta WHERE key=?', [
@@ -123,8 +155,9 @@ Future<void> syncLibraryActivity(
         );
       });
       cursor = next;
-      if (result['more'] != true) return;
+      if (result['more'] != true) break;
     }
+    if (current() && skipped > 0) throw StateError('$skipped 条阅读或问答记录超限或被拒绝，已保留在本机，其余记录已同步');
   } on SyncApiException catch (error) {
     // 老服务仍支持学习记录和知识库文件，同步队列等服务升级后上传。
     if (error.statusCode != 404) rethrow;

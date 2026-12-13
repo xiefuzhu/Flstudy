@@ -303,15 +303,19 @@ Future<void> showShareInbox(BuildContext context, WidgetRef ref) async {
         body: body,
       );
   try {
-    final response = await request(
-      'GET',
-      '/v1/shares/inbox?pending=1&limit=100',
-    );
-    if (!context.mounted || !session.isActive) return;
-    final invites = (response['invites'] as List)
-        .cast<Map>()
-        .where((row) => row['status'] == 'pending')
-        .toList();
+    final invites = <Map>[];
+    int? before;
+    do {
+      final response = await request('GET',
+          '/v1/shares/inbox?pending=1&limit=100${before == null ? '' : '&before=$before'}');
+      if (!context.mounted || !session.isActive) return;
+      invites.addAll((response['invites'] as List).cast<Map>().where((row) => row['status'] == 'pending'));
+      final next = response['next_before'] as int?;
+      if (next != null && (next < 0 || (before != null && next >= before))) {
+        throw const FormatException('分享邀请分页游标无效');
+      }
+      before = next;
+    } while (before != null);
     final id = await showDialog<String>(
       context: context,
       builder: (ctx) {

@@ -113,6 +113,48 @@ void main() {
       expect(await file.exists(), isTrue);
       expect(p.basename(file.path), 'Flstudy-0.2.0-windows-x64-setup.exe');
       expect(reported, payload.length);
+      expect(await service.verifyDownloadedInstaller(release, file), isTrue);
+      await file.writeAsString('changed after download');
+      expect(await service.verifyDownloadedInstaller(release, file), isFalse);
+    });
+
+    test('missing, unreachable, malformed or ambiguous checksums stop before download', () async {
+      final dir = await Directory.systemTemp.createTemp('flstudy_update_sums_');
+      addTearDown(() => dir.delete(recursive: true));
+      final release = UpdateService.parseReleaseJson(sampleRelease, platform: TargetPlatform.windows)!;
+      final missing = UpdateService.parseReleaseJson({
+        ...sampleRelease,
+        'assets': (sampleRelease['assets'] as List).skip(1).toList(),
+      }, platform: TargetPlatform.windows)!;
+      final digest = sha256.convert([1]).toString();
+      final entry = '$digest  ${release.platformAsset!.name}';
+      var installerRequests = 0;
+      for (final response in [
+        null,
+        http.Response(entry, 404),
+        http.Response('<html>error</html>', 200),
+        http.Response('$digest  other.exe', 200),
+        http.Response('bad-line\n$entry', 200),
+        http.Response('$entry\n$entry', 200),
+        http.Response('$digest  other/${release.platformAsset!.name}', 200),
+        http.Response.bytes([0xff], 200),
+      ]) {
+        final service = UpdateService(client: MockClient((req) async {
+          if (!req.url.path.endsWith('SHA256SUMS.txt')) installerRequests++;
+          if (response == null) throw const SocketException('offline');
+          return response;
+        }));
+        await expectLater(
+          service.downloadInstaller(release, targetDir: dir),
+          throwsA(isA<UpdateException>()),
+        );
+        await expectLater(
+          service.downloadInstaller(missing, targetDir: dir),
+          throwsA(isA<UpdateException>()),
+        );
+      }
+      expect(installerRequests, 0);
+      expect(await dir.list().isEmpty, isTrue);
     });
 
     test('deletes corrupted installer when SHA-256 mismatches', () async {
@@ -137,7 +179,7 @@ void main() {
         () => service.downloadInstaller(release, targetDir: tempDir),
         throwsA(isA<UpdateException>()),
       );
-      expect(await File(p.join(tempDir.path, 'Flstudy-0.2.0-windows-x64-setup.exe')).exists(), isFalse);
+      expect(await tempDir.list().isEmpty, isTrue);
     });
   });
 
@@ -193,6 +235,10 @@ void main() {
       expect(s1.status, UpdateStatus.available);
       expect(s1.showBanner, isTrue);
       expect(s1.release?.version, '0.9.0');
+      expect(await container.read(updateControllerProvider.notifier).launchDownloadedInstaller(), isFalse);
+      expect(await container.read(updateControllerProvider.notifier).openDownloadInBrowser(), isFalse);
+      expect(container.read(updateControllerProvider).error, contains('SHA-256'));
+      expect(container.read(updateControllerProvider).downloadedFilePath, isNull);
 
       // 忽略该版本后隐藏横幅并持久化 ignoredVersion
       container.read(updateControllerProvider.notifier).ignoreCurrentRelease();

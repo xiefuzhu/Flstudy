@@ -48,11 +48,12 @@ class CodingTimerPanel extends StatelessWidget {
               const Icon(FluentIcons.timer, size: 15),
               const SizedBox(width: 6),
               Text('独立编码计时', style: theme.typography.bodyStrong),
-              const Spacer(),
-              Text(
+              const SizedBox(width: 8),
+              Expanded(child: Text(
                 '已记 $recordedMinutes / 目标 $targetMinutes 分钟',
+                textAlign: TextAlign.end,
                 style: theme.typography.caption?.copyWith(color: muted),
-              ),
+              )),
             ],
           ),
           const SizedBox(height: 10),

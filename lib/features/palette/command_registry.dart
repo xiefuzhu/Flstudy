@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -14,7 +13,7 @@ import '../../core/paths.dart';
 import '../ai/ai_controller.dart';
 import '../ai/index/embed_indexer.dart';
 import '../ai/ui/ai_config_guard.dart';
-import '../library/android_library_import.dart';
+import '../library/library_root_picker.dart';
 import '../library/library_controller.dart';
 import '../library/library_transfer.dart';
 import '../library/manifest_generator.dart';
@@ -25,7 +24,6 @@ import '../reader/navigation/navigation_controller.dart';
 import '../reader/ui/reader_view.dart';
 import '../search/models.dart';
 import '../settings/settings_controller.dart';
-import '../sync/account_scope.dart';
 
 // ------------------------------------------------------------------ Submodes
 
@@ -337,7 +335,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       title: '跳转到标题',
       description: '当前页大纲导航',
       keywords: ['outline', 'heading', '目录', '大纲'],
-      isEnabled: (r) => r.read(navigationProvider).view == AppView.reader && r.read(navigationProvider).page != null,
+      isEnabled: (r) => r.read(learningNavProvider).knowledgeVisible && r.read(navigationProvider).view == AppView.reader && r.read(navigationProvider).page != null,
       run: (ctx, ref) {
         ref.read(paletteProvider.notifier).pushSubmode(const DynamicSubmode(
               title: '跳转到标题',
@@ -351,10 +349,10 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       category: '导航',
       title: '后退',
       keywords: ['back', '返回'],
-      isEnabled: (r) => r.read(navigationProvider).canBack,
+      isEnabled: (r) => r.read(learningNavProvider).canBack,
       run: (ctx, ref) {
         ref.read(paletteProvider.notifier).close();
-        ref.read(navigationProvider.notifier).back();
+        ref.read(learningNavProvider.notifier).back();
       },
     ),
     AppCommand(
@@ -362,10 +360,10 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       category: '导航',
       title: '前进',
       keywords: ['forward'],
-      isEnabled: (r) => r.read(navigationProvider).canForward,
+      isEnabled: (r) => r.read(learningNavProvider).knowledgeVisible && r.read(navigationProvider).canForward,
       run: (ctx, ref) {
         ref.read(paletteProvider.notifier).close();
-        ref.read(navigationProvider.notifier).forward();
+        ref.read(learningNavProvider.notifier).forward();
       },
     ),
     AppCommand(
@@ -501,7 +499,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       title: '在本页查找',
       description: 'Ctrl+F',
       keywords: ['find', 'ctrl+f'],
-      isEnabled: (r) => r.read(navigationProvider).view == AppView.reader && r.read(navigationProvider).page != null,
+      isEnabled: (r) => r.read(learningNavProvider).knowledgeVisible && r.read(navigationProvider).view == AppView.reader && r.read(navigationProvider).page != null,
       run: (ctx, ref) {
         ref.read(paletteProvider.notifier).close();
         final sel = ref.read(readerSelectionProvider).trim();
@@ -598,13 +596,13 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
         final title = ref.read(aiControllerProvider).session?.title ?? '当前对话';
         ref.read(paletteProvider.notifier).pushSubmode(ConfirmSubmode(
               title: '删除当前对话',
-              message: '确定要删除会话「$title」吗？此操作不可撤销。',
+              message: '仅在本机隐藏会话「$title」？其他设备仍可查看该会话。',
               confirmLabel: '删除',
               destructive: true,
               onConfirm: (_) {
                 ref.read(aiControllerProvider.notifier).deleteCurrentSession();
                 ref.read(paletteProvider.notifier).close();
-                ref.read(noticeProvider.notifier).show('已删除对话');
+                ref.read(noticeProvider.notifier).show('已在本机隐藏对话');
               },
             ));
       },
@@ -615,7 +613,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       title: '就当前页提问',
       description: '检索范围优先当前阅读页面',
       keywords: ['page', 'ask'],
-      isEnabled: (r) => r.read(navigationProvider).view == AppView.reader && r.read(navigationProvider).location != null,
+      isEnabled: (r) => r.read(learningNavProvider).knowledgeVisible && r.read(navigationProvider).view == AppView.reader && r.read(navigationProvider).location != null,
       run: (ctx, ref) async {
         final ok = await ensureAiReady(ctx, ref, requireChat: true);
         if (!ok) return;
@@ -1128,7 +1126,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       keywords: ['settings', 'setting', 'preferences', 'config', '设置'],
       run: (ctx, ref) {
         ref.read(paletteProvider.notifier).close();
-        ref.read(navigationProvider.notifier).openSettings();
+        ref.read(learningNavProvider.notifier).openSettings();
       },
     ),
     AppCommand(
@@ -1162,7 +1160,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       run: (ctx, ref) {
         final transfer = ref.read(libraryTransferProvider);
         ref.read(paletteProvider.notifier).close();
-        return transfer.importPackage();
+        return transfer.importPackage(ctx);
       },
     ),
     for (final share in [false, true])
@@ -1281,23 +1279,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       keywords: ['root', 'folder', 'add'],
       run: (ctx, ref) async {
         ref.read(paletteProvider.notifier).close();
-        if (Platform.isAndroid) {
-          await importAndroidLibrary(ref, ctx);
-          return;
-        }
-        if (ref.read(accountSpaceProvider)?.isBound == true) {
-          await ref.read(libraryTransferProvider).adoptFolders(ctx);
-          return;
-        }
-        final dir = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库根目录');
-        if (dir == null || dir.trim().isEmpty) return;
-        final norm = dir.replaceAll('\\', '/');
-        final roots = List<String>.of(ref.read(settingsProvider).libraryRoots);
-        if (!roots.contains(norm)) {
-          roots.add(norm);
-          ref.read(settingsProvider.notifier).set('libraryRoots', roots);
-          ref.read(noticeProvider.notifier).show('已添加文档库根目录：$norm');
-        }
+        await chooseLibraryRoot(ctx, ref);
       },
     ),
     AppCommand(
@@ -1318,7 +1300,7 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
                     onSelect: (_) {
                       ref.read(paletteProvider.notifier).pushSubmode(ConfirmSubmode(
                             title: '移除库根目录',
-                            message: '确定从配置中移除「$r」吗？不会删除磁盘上的任何文件。',
+                            message: '移除「$r」并停止该目录及其子库的双向同步？本机原件和云端资料均保留。',
                             confirmLabel: '移除',
                             destructive: true,
                             onConfirm: (_) {

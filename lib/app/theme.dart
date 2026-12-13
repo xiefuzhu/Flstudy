@@ -69,7 +69,9 @@ const _desktopPresetBodyFonts = <String>{
   final fallback =
       tabletFont.fallbackFamilies.isEmpty ? null : tabletFont.fallbackFamilies;
   if (_desktopPresetBodyFonts.contains(trimmed)) {
-    return (family: tabletFont.primaryFamily, fallback: fallback);
+    // 平板布局在桌面预览时没有 Android 字体通道，沿用宿主字体。
+    final family = tabletFont.primaryFamily ?? (Platform.isAndroid ? null : _bodyFont(trimmed));
+    return (family: family, fallback: fallback);
   }
   return (family: trimmed, fallback: fallback);
 }

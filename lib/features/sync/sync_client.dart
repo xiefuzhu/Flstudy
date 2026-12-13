@@ -38,6 +38,7 @@ class ServerAccountInfo {
     required this.deviceId,
     required this.head,
     required this.dayKey,
+    this.capabilities = const {},
   });
 
   final String accountId;
@@ -45,6 +46,7 @@ class ServerAccountInfo {
   final String deviceId;
   final int head;
   final int dayKey;
+  final Set<String> capabilities;
 }
 
 class ServerRecord {
@@ -201,6 +203,10 @@ class SyncClient {
       deviceId: body['device_id'] as String,
       head: (body['head'] as num?)?.toInt() ?? 0,
       dayKey: (body['day_key'] as num?)?.toInt() ?? 0,
+      capabilities: {
+        for (final entry in (body['capabilities'] as Map? ?? const {}).entries)
+          if (entry.value == true && entry.key is String) entry.key as String,
+      },
     );
   }
 

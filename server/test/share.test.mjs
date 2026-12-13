@@ -74,7 +74,7 @@ test('指定账号分享冻结选择、隔离学习记录并幂等接收独立�
   const references = ['reading/docs/one.md#章节', 'reading/docs/two.md', 'reading/docs/three.md'];
   const plan = { id: 'route-a', title: '冻结路线', source_md: '# 冻结路线', is_sample: 0, imported_at: clock.getTime(),
     progress: 'private-progress', parsed_json: JSON.stringify({ title: '冻结路线', private: 'private-plan', days: [{
-      day: 1, taskId: 'day1', phase: '阶段', title: '任务', description: '描述', acceptance: '验收', references,
+      day: 1, taskId: 'day1', stableKey: 'stable-day', phase: '阶段', title: '任务', description: '描述', acceptance: '验收', references,
       todos: [{ id: 'todo1', title: '阅读', minutes: 10, category: 'reading', done: true }], reviewLog: 'private-review',
     }] }) };
   const upsert = (entity, id, payload, baseVersion = 0, opId = `${entity}-${id}`) => ({
@@ -193,6 +193,7 @@ test('指定账号分享冻结选择、隔离学习记录并幂等接收独立�
   const parsed = JSON.parse(learning[1].data.parsed_json);
   assert.equal(parsed.private, undefined);
   assert.equal(parsed.days[0].reviewLog, undefined);
+  assert.equal(parsed.days[0].stableKey, 'stable-day');
   assert.equal(parsed.days[0].todos[0].done, undefined);
   assert.deepEqual(parsed.days[0].references, references);
 

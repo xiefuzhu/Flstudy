@@ -5,6 +5,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
 import { nextSeq, withTx } from './db.mjs';
+import { AccountScheduler, blobMaintenance, mapLimited } from './task_scheduler.mjs';
 
 const SHA256 = /^[0-9a-f]{64}$/u;
 const ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/u;
@@ -36,7 +37,7 @@ export function isLibraryPath(p) {
 
 const pathKey = (p) => p.toLowerCase().normalize('NFC');
 
-function parseOperation(kind, input) {
+function parseOperation(kind, input, limit = 2000) {
   if (!isObject(input) || !isId(input.op_id) || !isId(input.library_id) || !isInt(input.base_version)) {
     throw new LibraryError('op_id、library_id 或 base_version 无效');
   }
@@ -47,8 +48,8 @@ function parseOperation(kind, input) {
   if (typeof name !== 'string' || !name.trim() || Buffer.byteLength(name) > 240 || INVALID_TEXT.test(name)) {
     throw new LibraryError('库名称无效');
   }
-  if (!Array.isArray(upserts) || !Array.isArray(deletes) || upserts.length + deletes.length > 2000) {
-    throw new LibraryError('upserts/deletes 应为数组，单次最多变更 2000 个文件');
+  if (!Array.isArray(upserts) || !Array.isArray(deletes) || upserts.length + deletes.length > limit) {
+    throw new LibraryError(`upserts/deletes 应为数组，单次最多变更 ${limit} 个文件`);
   }
   const ids = new Set();
   const keys = new Set();
@@ -72,6 +73,16 @@ function parseOperation(kind, input) {
     ids.add(id);
   }
   return { ...op, name, upserts: files, deletes };
+}
+
+// 大清单由线程池统一校验所有片段的文件 ID、路径冲突和内容指纹。
+export function prepareManifest(input, staged = false) {
+  const op = parseOperation('commit', input, staged ? 50000 : 2000);
+  return {
+    op,
+    fingerprint: digest(JSON.stringify({ kind: 'commit', op })),
+    rows: JSON.stringify(op.upserts.map((f) => ({ ...f, path_key: pathKey(f.path) }))),
+  };
 }
 
 /** 单区间：闭区间、开放结尾或后缀；无效或不可满足时返回 null。 */
@@ -105,7 +116,7 @@ function integerParam(value, fallback, name) {
   return Number(value);
 }
 
-export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange }) {
+export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange, workers, files = new AccountScheduler(8) }) {
   const blobDir = (account) => path.join(directory, digest(account));
   const blobPath = (account, sha) => path.join(blobDir(account), sha);
 
@@ -119,13 +130,14 @@ export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange
     const temp = path.join(dir, `.upload-${randomUUID()}`);
     const file = await open(temp, 'wx', 0o600);
     let size = 0;
-    const hash = createHash('sha256');
+    // 小文件就地增量计算，较大文件和未知长度的流由工作线程只读校验临时文件。
+    const hash = !workers || Number(contentLength) <= 65536 ? createHash('sha256') : null;
     try {
       try {
         for await (const chunk of req.iterator({ destroyOnReturn: false })) {
           size += chunk.length;
           if (size > maxBlobBytes) throw new LibraryError('文件超过上传上限', 413, 'blob_too_large');
-          hash.update(chunk);
+          hash?.update(chunk);
           for (let offset = 0; offset < chunk.length;) {
             const { bytesWritten } = await file.write(chunk, offset, chunk.length - offset);
             if (!bytesWritten) throw new Error('文件写入未完成');
@@ -133,18 +145,18 @@ export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange
           }
         }
         if (!req.complete) throw new LibraryError('上传未完成');
-        if (hash.digest('hex') !== sha) throw new LibraryError('文件内容摘要不匹配', 422, 'digest_mismatch');
         await file.sync();
       } finally {
         await file.close();
       }
-      return await withTx(pool, async (tx) => {
-        await tx.query('SELECT 1 FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [account]);
+      const actual = hash ? hash.digest('hex') : await workers.run(account, { kind: 'digest', filename: temp });
+      if (actual !== sha) throw new LibraryError('文件内容摘要不匹配', 422, 'digest_mismatch');
+      return await blobMaintenance.run(account, async () => {
         // 同卷硬链接不会覆盖已发布内容，上传临时文件独立于 GC。
         await link(temp, blobPath(account, sha)).catch((e) => { if (e.code !== 'EEXIST') throw e; });
         const saved = await stat(blobPath(account, sha));
         if (!saved.isFile() || saved.size !== size) throw new Error('已发布的文件大小不匹配');
-        await tx.query(`INSERT INTO library_blobs(account_id, sha256, size, upload_pending) VALUES ($1,$2,$3,TRUE)
+        await pool.query(`INSERT INTO library_blobs(account_id, sha256, size, upload_pending) VALUES ($1,$2,$3,TRUE)
           ON CONFLICT (account_id, sha256) DO UPDATE SET upload_pending=TRUE`, [account, sha, size]);
         return { sha256: sha, size };
       });
@@ -186,18 +198,25 @@ export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange
     }
   }
 
-  async function commitFiles(tx, account, op) {
+  // 路径由不可变摘要定位。磁盘检查在账号写锁外完成，提交时重新验证账号所有权，防止并发回收。
+  async function inspectBlobs(account, shaList) {
+    const missing = new Set();
+    if (!shaList.length) return missing;
+    const { rows } = await pool.query(
+      'SELECT sha256, size FROM library_blobs WHERE account_id=$1 AND sha256=ANY($2::text[])', [account, shaList]);
+    await mapLimited(rows, files.limit, async ({ sha256: sha, size }) => files.run(account, async () => {
+      const info = await lstat(blobPath(account, sha)).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
+      if (!info?.isFile() || info.size !== size) missing.add(sha);
+    }));
+    return missing;
+  }
+
+  async function commitFiles(tx, account, op, shaList, missing, rows) {
     const { library_id: id, upserts, deletes } = op;
-    const shaList = [...new Set(upserts.map((f) => f.sha256))];
     if (shaList.length) {
       const owned = await tx.query('SELECT sha256, size FROM library_blobs WHERE account_id=$1 AND sha256=ANY($2::text[])', [account, shaList]);
       const sizes = new Map(owned.rows.map((r) => [r.sha256, r.size]));
-      const missing = new Set(upserts.filter((f) => !sizes.has(f.sha256)).map((f) => f.sha256));
-      for (const sha of shaList) {
-        if (missing.has(sha)) continue;
-        const info = await stat(blobPath(account, sha)).catch((e) => { if (e.code === 'ENOENT') return null; throw e; });
-        if (!info?.isFile() || info.size !== sizes.get(sha)) missing.add(sha);
-      }
+      for (const sha of shaList) if (!sizes.has(sha)) missing.add(sha);
       if (missing.size) throw new LibraryError('请先上传清单所需文件', 409, 'missing_blob', { missing: [...missing] });
       if (upserts.some((f) => sizes.get(f.sha256) !== f.size)) {
         throw new LibraryError('清单大小与已上传文件不一致', 422, 'size_mismatch');
@@ -210,23 +229,42 @@ export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange
     }
     if (upserts.length) {
       const keys = upserts.map((f) => pathKey(f.path));
-      const conflict = await tx.query(`SELECT 1 FROM library_files f JOIN unnest($3::text[]) AS u(key)
-        ON (f.path_key=u.key OR starts_with(f.path_key, u.key || '/') OR starts_with(u.key, f.path_key || '/'))
-        WHERE f.account_id=$1 AND f.library_id=$2 LIMIT 1`, [account, id, keys]);
+      // 按路径组件排序后父文件紧邻第一个子项，大批增量无需做两份清单的笛卡尔积。
+      const conflict = await tx.query(`WITH paths AS (
+          SELECT path_key FROM library_files WHERE account_id=$1 AND library_id=$2
+          UNION ALL SELECT unnest($3::text[])
+        ), neighbors AS (
+          SELECT path_key, lag(path_key) OVER (ORDER BY string_to_array(path_key, '/') COLLATE "C") AS prev FROM paths
+        ) SELECT 1 FROM neighbors WHERE path_key=prev OR starts_with(path_key, prev || '/') LIMIT 1`, [account, id, keys]);
       if (conflict.rowCount) throw new LibraryError('文件路径与现有文件或目录冲突', 409, 'path_conflict');
       await tx.query(`INSERT INTO library_files(account_id, library_id, id, path, path_key, sha256)
         SELECT $1,$2,u.id,u.path,u.path_key,u.sha256
         FROM jsonb_to_recordset($3::jsonb) AS u(id text, path text, path_key text, sha256 text)`,
-      [account, id, JSON.stringify(upserts.map((f, i) => ({ ...f, path_key: keys[i] })))]);
+      [account, id, rows]);
       await tx.query(`UPDATE library_blobs SET upload_pending=FALSE
         WHERE account_id=$1 AND sha256=ANY($2::text[]) AND upload_pending IS DISTINCT FROM FALSE`, [account, shaList]);
     }
   }
 
-  async function operation(account, kind, input) {
-    const op = parseOperation(kind, input);
+  async function operation(account, kind, input, fingerprints = null) {
+    let prepared;
+    if (kind === 'commit') {
+      if (workers && (fingerprints || input?.upserts?.length > 256 || input?.deletes?.length > 256)) {
+        try {
+          prepared = await workers.run(account, { kind: 'manifest', input, staged: !!fingerprints });
+        } catch (e) {
+          if (e.status === 400 || e.status === 409) throw new LibraryError(e.message, e.status, e.code);
+          throw e;
+        }
+      } else {
+        prepared = prepareManifest(input, !!fingerprints);
+      }
+    }
+    const op = prepared?.op ?? parseOperation(kind, input);
     const { op_id: opId, library_id: id, base_version: base } = op;
-    const fingerprint = digest(JSON.stringify({ kind, op }));
+    const fingerprint = prepared?.fingerprint ?? digest(JSON.stringify({ kind, op }));
+    const hashes = [...new Set(op.upserts?.map((f) => f.sha256))];
+    const missing = await inspectBlobs(account, hashes);
     const saved = await withTx(pool, async (tx) => {
       await tx.query('SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE', [account]);
       const prev = (await tx.query('SELECT fingerprint, result FROM library_ops WHERE account_id=$1 AND op_id=$2', [account, opId])).rows[0];
@@ -254,21 +292,84 @@ export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange
       await tx.query(`INSERT INTO libraries(account_id, library_id, version, name, trashed_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6)
         ON CONFLICT (account_id, library_id) DO UPDATE SET version=EXCLUDED.version, name=EXCLUDED.name,
         trashed_at=EXCLUDED.trashed_at, expires_at=EXCLUDED.expires_at`, [account, id, row.version, row.name, row.trashed_at, row.expires_at]);
-      if (kind === 'commit') await commitFiles(tx, account, op);
+      if (kind === 'commit') await commitFiles(tx, account, op, hashes, missing, prepared.rows);
       const seq = await nextSeq(tx, account);
       const result = { op_id: opId, ...state(id, row), seq };
       const change = { ...state(id, row), seq, base_version: base, kind, upserts: op.upserts ?? [], deletes: op.deletes ?? [] };
       await tx.query('INSERT INTO library_changes(account_id, seq, change) VALUES ($1,$2,$3)', [account, seq, JSON.stringify(change)]);
-      await tx.query('INSERT INTO library_ops(account_id, op_id, fingerprint, result) VALUES ($1,$2,$3,$4)', [account, opId, fingerprint, JSON.stringify(result)]);
+      await tx.query('INSERT INTO library_ops(account_id, op_id, fingerprint, result, stage_fingerprints) VALUES ($1,$2,$3,$4,$5)',
+        [account, opId, fingerprint, JSON.stringify(result), fingerprints]);
+      if (fingerprints) await tx.query('DELETE FROM library_staging WHERE account_id=$1 AND op_id=$2', [account, opId]);
       return { result, changed: true };
     });
     if (saved.changed) onChange(account);
     return saved.result;
   }
 
+  function validateParts(input) {
+    if (!isInt(input?.part_count) || !input.part_count || input.part_count > 64) {
+      throw new LibraryError('片段总数应在 1 到 64 之间');
+    }
+  }
+
+  const reused = () => new LibraryError('op_id 已用于不同操作', 409, 'op_id_reused');
+
+  async function stage(account, input) {
+    validateParts(input);
+    const { part_count: count, part_index: index } = input;
+    if (!isInt(index) || index >= count) throw new LibraryError('清单片段序号无效');
+    const op = parseOperation('commit', input);
+    const serialized = JSON.stringify(op);
+    const fingerprint = digest(serialized);
+    const ack = { op_id: op.op_id, part_index: index, part_count: count, staged: true };
+    const previous = (await pool.query('SELECT stage_fingerprints FROM library_ops WHERE account_id=$1 AND op_id=$2',
+      [account, op.op_id])).rows[0];
+    if (previous) {
+      if (previous.stage_fingerprints?.length !== count || previous.stage_fingerprints[index] !== fingerprint) throw reused();
+      return ack;
+    }
+    const part = await pool.query(`INSERT INTO library_staging(account_id, op_id, part_index, part_count, fingerprint, payload)
+      VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (account_id,op_id,part_index) DO UPDATE SET updated_at=now()
+      WHERE library_staging.fingerprint=EXCLUDED.fingerprint AND library_staging.part_count=EXCLUDED.part_count`,
+    [account, op.op_id, index, count, fingerprint, serialized]);
+    if (!part.rowCount) throw reused();
+    return ack;
+  }
+
+  async function publish(account, input) {
+    validateParts(input);
+    const op = parseOperation('publish', input);
+    const { part_count: count } = input;
+    const { rows } = await pool.query(`SELECT part_index, part_count, payload, fingerprint FROM library_staging
+      WHERE account_id=$1 AND op_id=$2 ORDER BY part_index`, [account, op.op_id]);
+    if (rows.length !== count) {
+      // 响应丢失重放或并发发布时，成功结果与删除暂存分片在同一个事务中可见。
+      const previous = (await pool.query('SELECT result, stage_fingerprints FROM library_ops WHERE account_id=$1 AND op_id=$2',
+        [account, op.op_id])).rows[0];
+      if (previous) {
+        if (previous.stage_fingerprints?.length !== count || previous.result.library_id !== op.library_id ||
+            previous.result.version !== op.base_version + 1) throw reused();
+        return previous.result;
+      }
+      throw new LibraryError('请重新上传完整的清单片段', 409, 'missing_parts');
+    }
+    const name = rows[0].payload.name;
+    const merged = { ...op, name, upserts: [], deletes: [] };
+    for (const [index, row] of rows.entries()) {
+      const part = row.payload;
+      if (row.part_index !== index || row.part_count !== count || part.library_id !== op.library_id ||
+          part.base_version !== op.base_version || part.name !== name) throw reused();
+      merged.upserts.push(...part.upserts);
+      merged.deletes.push(...part.deletes);
+    }
+    return operation(account, 'commit', merged, rows.map((part) => part.fingerprint));
+  }
+
   // 清理资格只来自到期清单，保留库的删除状态、版本及变更日志。
   async function collectExpiredTrash() {
     const cutoff = now();
+    await pool.query("DELETE FROM library_staging WHERE updated_at < now() - interval '1 day'");
     const { rows: accounts } = await pool.query(`SELECT account_id FROM library_blob_gc
       UNION SELECT l.account_id FROM libraries l
       WHERE l.trashed_at IS NOT NULL AND l.expires_at <= $1 AND EXISTS (
@@ -276,9 +377,9 @@ export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange
       ORDER BY account_id`, [cutoff]);
     const counts = { releasedFiles: 0, removedBlobs: 0 };
     const failures = [];
-    for (const { account_id: account } of accounts) {
+    await mapLimited(accounts, 2, ({ account_id: account }) => blobMaintenance.run(account, async () => {
       try {
-        counts.releasedFiles += await withTx(pool, async (tx) => {
+        const releasedFiles = await withTx(pool, async (tx) => {
           await tx.query('SELECT 1 FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [account]);
           const { rows: [released] } = await tx.query(`WITH batch AS (
             SELECT f.library_id, f.id FROM library_files f JOIN libraries l USING (account_id, library_id)
@@ -302,36 +403,35 @@ export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange
           [account, GC_BATCH_SIZE]);
           return released.count;
         });
-        counts.removedBlobs += await withTx(pool, async (tx) => {
-          await tx.query('SELECT 1 FROM accounts WHERE id=$1 FOR NO KEY UPDATE', [account]);
-          const { rows } = await tx.query(`SELECT q.sha256 FROM library_blob_gc q WHERE q.account_id=$1
+        counts.releasedFiles += releasedFiles;
+        const { rows } = await pool.query(`SELECT q.sha256 FROM library_blob_gc q WHERE q.account_id=$1
             AND NOT EXISTS (SELECT 1 FROM library_blobs b WHERE b.account_id=$1 AND b.sha256=q.sha256)
             ORDER BY q.sha256 LIMIT $2`, [account, GC_BATCH_SIZE]);
-          if (!rows.length) return 0;
-          const dir = blobDir(account);
-          if (!(await lstat(dir)).isDirectory()) throw new Error('知识库账号存储目录不可用');
-          const removed = [];
-          for (const { sha256: sha } of rows) {
+        if (!rows.length) return;
+        const dir = blobDir(account);
+        if (!(await lstat(dir)).isDirectory()) throw new Error('知识库账号存储目录不可用');
+        const removed = [];
+        await mapLimited(rows, files.limit, ({ sha256: sha }) =>
+          files.run(account, async () => {
             try {
               // 已打开的下载继续通过文件句柄读取；平台拒绝删除时保留队列下次重试。
               await unlink(blobPath(account, sha));
             } catch (e) {
               if (e.code !== 'ENOENT') {
                 failures.push(e);
-                continue;
+                return;
               }
             }
             removed.push(sha);
-          }
-          // 账号目录不可用时保留队列，以便存储卷恢复后重试。
-          if (!(await lstat(dir)).isDirectory()) throw new Error('知识库账号存储目录不可用');
-          await tx.query('DELETE FROM library_blob_gc WHERE account_id=$1 AND sha256=ANY($2::text[])', [account, removed]);
-          return removed.length;
-        });
+          }, { background: true }));
+        // 账号目录不可用时保留队列，以便存储卷恢复后重试。
+        if (!(await lstat(dir)).isDirectory()) throw new Error('知识库账号存储目录不可用');
+        await pool.query('DELETE FROM library_blob_gc WHERE account_id=$1 AND sha256=ANY($2::text[])', [account, removed]);
+        counts.removedBlobs += removed.length;
       } catch (e) {
         failures.push(e);
       }
-    }
+    }, { background: true }));
     if (failures.length) throw new AggregateError(failures, `知识库回收清理失败：${failures[0].message}`);
     return counts;
   }
@@ -367,7 +467,7 @@ export function createLibrarySync({ pool, directory, maxBlobBytes, now, onChange
   }
 
   return {
-    operation, pull, manifest, collectExpiredTrash,
+    operation, stage, publish, pull, manifest, collectExpiredTrash,
     async blob(req, res, pathname, account) {
       const sha = pathname.slice(BLOB_PREFIX.length);
       if (!isSha(sha)) throw new LibraryError('应提供 64 位小写 SHA-256');

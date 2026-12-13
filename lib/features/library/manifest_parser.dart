@@ -284,7 +284,10 @@ List<TocNode> retitleToc(List<TocNode> toc, Map<String, PageMeta> metas) => [
 bool containsMarkdown(String dir) {
   try {
     for (final e in Directory(dir).listSync(recursive: true, followLinks: false)) {
-      if (e is File && e.path.toLowerCase().endsWith('.md')) return true;
+      if (e is File && e.path.toLowerCase().endsWith('.md') &&
+          !p.split(p.relative(e.path, from: dir)).any((segment) => segment.toLowerCase() == '.flstudy-recovery')) {
+        return true;
+      }
     }
   } catch (_) {}
   return false;

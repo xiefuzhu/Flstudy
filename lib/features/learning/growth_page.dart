@@ -1,4 +1,5 @@
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/foundation.dart' show mapEquals;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/learning_navigation.dart';
@@ -20,15 +21,19 @@ class GrowthPage extends ConsumerWidget {
     final resultCtrl = TextEditingController(text: existing?['result'] as String? ?? '通过');
     final scoreCtrl = TextEditingController(text: existing?['score']?.toString() ?? '');
     final noteCtrl = TextEditingController(text: existing?['note'] as String? ?? '');
-    final saved = await showDialog<bool>(
+    final original = ref.read(learningControllerProvider);
+    final repo = ref.read(learningRepositoryProvider);
+    String? error;
+    await showDialog<bool>(
       context: context,
-      builder: (ctx) => ContentDialog(
+      builder: (ctx) => StatefulBuilder(builder: (ctx, update) => ContentDialog(
         title: Text('登记模拟面试 · Day ${day.day}'),
         content: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              if (error != null) InfoBar(title: Text(error!), severity: InfoBarSeverity.warning),
               Text('主题：${day.interview}', style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600)),
               const SizedBox(height: 4),
               const Text('说明：模拟面试由专人线下辅助，应用仅登记计划与结果。', style: TextStyle(fontSize: 12)),
@@ -69,18 +74,35 @@ class GrowthPage extends ConsumerWidget {
         ),
         actions: [
           Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
-          FilledButton(onPressed: () => Navigator.of(ctx).pop(true), child: const Text('保存登记')),
+          FilledButton(
+            onPressed: () {
+              if (!context.mounted || !identical(repo, ref.read(learningRepositoryProvider))) {
+                update(() => error = '账号已切换，请保留输入并关闭窗口');
+                return;
+              }
+              final ctl = ref.read(learningControllerProvider.notifier);
+              ctl.refresh();
+              if (!ctl.stillCurrent(original) || !ctl.canRegister(day) ||
+                  !mapEquals(existing, ref.read(learningControllerProvider).interviewRecords[day.day])) {
+                update(() => error = '路线或面试记录已更新，请保留输入并重新确认');
+                return;
+              }
+              final score = int.tryParse(scoreCtrl.text.trim());
+              if (scoreCtrl.text.trim().isNotEmpty && (score == null || score < 0 || score > 100)) {
+                update(() => error = '请填写 0 到 100 之间的整数评分，或留空');
+                return;
+              }
+              ctl.recordInterview(day,
+                result: resultCtrl.text.trim().isEmpty ? '已完成' : resultCtrl.text.trim(),
+                score: score, note: noteCtrl.text.trim(),
+              );
+              Navigator.of(ctx).pop(true);
+            },
+            child: const Text('保存登记'),
+          ),
         ],
-      ),
+      )),
     );
-    if (saved == true) {
-      ref.read(learningControllerProvider.notifier).recordInterview(
-            day,
-            result: resultCtrl.text.trim().isEmpty ? '已完成' : resultCtrl.text.trim(),
-            score: int.tryParse(scoreCtrl.text.trim()),
-            note: noteCtrl.text.trim(),
-          );
-    }
   }
 
   @override
@@ -167,7 +189,7 @@ class GrowthPage extends ConsumerWidget {
             runSpacing: 10,
             children: [
               _MiniStat(label: '已验收天数', value: '${st.acceptedDays.length} / ${plan?.totalDays ?? 0}'),
-              _MiniStat(label: '已用推迟', value: '${st.postponeDayKeys.length} / 3 天'),
+              _MiniStat(label: '累计推迟', value: '${st.postponeDayKeys.length} 天'),
               _MiniStat(label: '今日总用时', value: '${st.totalStudyMinutesToday} min'),
               _MiniStat(label: '算法完成', value: '${st.algorithmDone} / ${st.algorithmTotal}'),
               _MiniStat(label: '面试已登记', value: '${st.interviewRecords.length} / ${plan?.interviewDays.length ?? 0}'),
@@ -239,7 +261,7 @@ class GrowthPage extends ConsumerWidget {
                         ),
                     ],
                   ),
-            trailing: '已用 ${st.postponeDayKeys.length} / 3 天',
+            trailing: '连续 ${progress?.consecutivePostpones ?? 0} / 3 天',
           ),
           const SizedBox(height: 12),
 
@@ -250,12 +272,12 @@ class GrowthPage extends ConsumerWidget {
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  for (final d in plan.algorithmDays.take(20))
+                  for (final d in plan.algorithmDays)
                     Builder(
                       builder: (context) {
                         final rec = st.algorithmRecords[d.day];
                         final done = (rec?['done'] as int? ?? 0) == 1;
-                        final unlocked = progress == null || d.day <= progress.plannedDay;
+                        final unlocked = progress?.canStudy(d.day) == true;
                         final dateStr = progress == null ? '' : formatDayKey(progress.dayKeyOfPlanDay(d.day));
                         return Padding(
                           padding: const EdgeInsets.symmetric(vertical: 4),
@@ -328,7 +350,7 @@ class GrowthPage extends ConsumerWidget {
                                 ),
                               ),
                               Button(
-                                onPressed: () => _showInterviewDialog(context, ref, d, rec),
+                                onPressed: progress?.canStudy(d.day) == true ? () => _showInterviewDialog(context, ref, d, rec) : null,
                                 child: Text(rec == null ? '登记结果' : '修改'),
                               ),
                             ],

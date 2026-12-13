@@ -33,10 +33,11 @@ class BackupConflict {
 
 /// 导入预览：数量、将新增的记录、重复（相同内容可跳过）和冲突。
 class BackupImportPlan {
-  BackupImportPlan._(this.counts, this._toInsert, this.duplicates, this.conflicts, this.recomputedLearningKeys);
+  BackupImportPlan._(this.counts, this._items, this._toInsert, this.duplicates, this.conflicts, this.recomputedLearningKeys);
 
   /// 备份内各实体数量。
   final Map<String, int> counts;
+  final List<_Item> _items;
   final List<_Item> _toInsert;
 
   /// 相同 ID 且内容相同的记录数（重复导入时跳过）。
@@ -284,6 +285,7 @@ BackupImportPlan planBackupImport(LearningDatabase db, String jsonText) {
       'sessions': sessions.length,
       'logs': logs.length,
     },
+    items,
     toInsert,
     dup,
     conflicts,
@@ -294,25 +296,34 @@ BackupImportPlan planBackupImport(LearningDatabase db, String jsonText) {
 /// 确认导入：一个本地事务写入新记录并登记待同步；失败整体回滚。冲突项保留目标端数据并登记待处理。
 BackupImportResult commitBackupImport(LearningDatabase db, BackupImportPlan plan) {
   return db.transaction(() {
-    for (final it in plan._toInsert) {
-      db.upsertRecord(it.entity, {'id': it.id, ...it.row});
-    }
-    for (final c in plan.conflicts) {
+    var inserted = 0;
+    var duplicates = 0;
+    var conflicts = 0;
+    // 预览与确认之间可能收到远端推送。事务内对所有项重新判重，避免覆盖新增或已删除的记录。
+    for (final it in plan._items) {
+      final record = db.getRecord(it.entity, it.id, includeDeleted: true);
+      if (record == null) {
+        db.upsertRecord(it.entity, {'id': it.id, ...it.row});
+        inserted++;
+        continue;
+      }
+      final local = record['deleted'] == 1 ? null : db.recordPayload(it.entity, it.id);
+      if (local != null && _sameContent(local, it.row)) {
+        duplicates++;
+        continue;
+      }
+      conflicts++;
       db.recordConflict(
-        entity: c.entity,
-        recordId: c.id,
-        local: c.local,
-        server: c.incoming,
-        serverVersion: db.serverVersionOf(c.entity, c.id),
+        entity: it.entity,
+        recordId: it.id,
+        local: local,
+        server: it.row,
+        serverVersion: record['server_version'] as int,
         message: '备份导入：同 ID 内容不同，已保留本机数据',
         source: 'import',
       );
     }
-    return BackupImportResult(
-      inserted: plan._toInsert.length,
-      duplicates: plan.duplicates,
-      conflicts: plan.conflicts.length,
-    );
+    return BackupImportResult(inserted: inserted, duplicates: duplicates, conflicts: conflicts);
   });
 }
 

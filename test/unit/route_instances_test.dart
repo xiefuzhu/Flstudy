@@ -40,6 +40,39 @@ void main() {
     expect(repo.routeInstances(next.id).single.instanceId, instance.instanceId);
   });
 
+  test('离线连续修订 A 到 B 到 C，各次修订按依赖顺序成组，基线只按自身回执推进', () {
+    final db = LearningDatabase.inMemory();
+    addTearDown(db.close);
+    final repo = LearningRepository(db, now: () => learningDayStartOfKey(20261205));
+    final a = repo.importPlan(route('版本 A'));
+    final b = parsePlanMarkdown(route('版本 B'));
+    final c = parsePlanMarkdown(route('版本 C'));
+    repo.selectPlan(a.id, 20261203);
+    final instance = repo.selection()!.instanceId;
+    repo.applyRevision(RouteRevisionPreview(a, b), instance, {});
+    repo.applyRevision(RouteRevisionPreview(b, c), instance, {});
+    final groups = <String>{};
+    for (final (index, version) in [a, b, c].indexed) {
+      final batch = db.readyBatch();
+      if (index == 0) {
+        expect(batch.every((op) => op.groupId == null), isTrue);
+      } else {
+        final group = batch.first.groupId!;
+        expect(groups.add(group), isTrue);
+        expect(batch.every((op) => op.groupId == group), isTrue);
+        expect(batch[batch.length - 3].recordId, 'revision-$instance-${version.id}');
+      }
+      expect(batch[batch.length - 2].recordId, instance);
+      expect(batch.last.recordId, 'current');
+      expect(batch.last.payload['version_id'], version.id);
+      expect(batch.last.baseVersion, index);
+      for (final op in batch) {
+        db.acknowledge(op, op.baseVersion + 1);
+      }
+    }
+    expect(db.outboxCount(), 0);
+  });
+
   test('7 天同一版本的两个实例共享任务 ID，但进度和推迟额度独立', () {
     final db = LearningDatabase.inMemory();
     addTearDown(db.close);

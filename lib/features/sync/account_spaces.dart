@@ -9,6 +9,7 @@ import 'package:sqlite3/sqlite3.dart';
 import '../../core/atomic_file.dart';
 import '../../core/learning_database.dart';
 import '../../core/paths.dart';
+import '../library/library_sync_store.dart';
 import '../settings/credential_store.dart';
 import 'sync_client.dart';
 import 'sync_controller.dart' show legacySyncTokenTarget, syncTokenTarget;
@@ -101,10 +102,26 @@ class AccountSpaces extends ChangeNotifier {
     return spaces;
   }
 
+  bool _pairing = false;
+
+  Future<void> pair(SyncClient client, String url, String code, String name) async {
+    if (_pairing) throw StateError('另一个配对请求正在进行');
+    _pairing = true;
+    final origin = active;
+    try {
+      final result = await client.pair(serverUrl: url, code: code, deviceName: name);
+      // 配对码已消费，界面销毁也必须保存结果。期间若用户已切换账号，保留当前选择。
+      addOrUpdateBinding(url, result, deviceName: name, activate: isCurrent(origin));
+    } finally {
+      _pairing = false;
+    }
+  }
+
   void addOrUpdateBinding(
     String normalizedUrl,
     PairResult result, {
     required String deviceName,
+    bool activate = true,
   }) {
     if (normalizeServerUrl(normalizedUrl).isEmpty ||
         result.accountId.trim().isEmpty ||
@@ -140,7 +157,14 @@ class AccountSpaces extends ChangeNotifier {
     } finally {
       db.close();
     }
-    _select(space, {..._saved, space.key: space});
+    final saved = {..._saved, space.key: space};
+    if (activate || space.key == _active.key) {
+      _select(space, saved);
+    } else {
+      _persist(_active, saved);
+      _saved[space.key] = space;
+      notifyListeners();
+    }
   }
 
   void switchTo(AccountSpace space) {
@@ -173,6 +197,36 @@ SELECT (SELECT COUNT(*) FROM sync_outbox AS o WHERE state <> 'conflict' OR NOT E
     } finally {
       db.close();
     }
+  }
+
+  String pendingSummary(AccountSpace space) {
+    String count(String path, String sql) {
+      if (!File(path).existsSync()) return '未知';
+      try {
+        final db = sqlite3.open(path, mode: OpenMode.readOnly);
+        try {
+          return db.select(sql).single.values.first.toString();
+        } finally {
+          db.close();
+        }
+      } on SqliteException {
+        return '未知';
+      }
+    }
+
+    final learning = count(space.learningDbFile, "SELECT COUNT(*) FROM sync_outbox WHERE state <> 'conflict'");
+    final conflicts = count(space.learningDbFile, 'SELECT COUNT(*) FROM sync_conflict');
+    final messages = count(space.dbFile, "SELECT COUNT(*) FROM library_activity_outbox WHERE kind='chat_message'");
+    final reading = count(space.dbFile, "SELECT COUNT(*) FROM library_activity_outbox WHERE kind='reading_position'");
+    var documents = '未知';
+    try {
+      final store = LibrarySyncStore(directory: space.directory, accountId: space.accountId);
+      documents = '待处理 ${store.pendingCount} 个库，文档冲突 ${store.conflicts.length} 个，'
+          '未上传文件数${store.hasLocalSources ? "未知（未重新扫描）" : "待核实"}';
+    } catch (_) {
+      // 清单不可读时不能视作已同步。
+    }
+    return '学习记录 $learning 条，学习冲突 $conflicts 条\n问答 $messages 条，阅读位置 $reading 条\n资料：$documents';
   }
 
   void remove(AccountSpace space) {

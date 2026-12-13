@@ -65,22 +65,19 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     walk(toc, prefix);
   }
 
-  void _selectTab(LearningTab tab, NavState nav) {
+  void _selectTab(LearningTab tab) {
     final lnav = ref.read(learningNavProvider);
     final alreadyInKnowledge = !lnav.settingsOpen && !lnav.reviewActive && lnav.tab == LearningTab.knowledge;
     if (tab == LearningTab.knowledge && !alreadyInKnowledge) {
       setState(() => _knowledgeDrawerExpanded = true);
     }
     ref.read(learningNavProvider.notifier).selectTab(tab);
-    if (tab == LearningTab.knowledge && nav.view == AppView.settings) {
-      ref.read(navigationProvider.notifier).goHome(push: false);
-    }
   }
 
-  void _toggleKnowledgeDrawer(NavState nav, bool inKnowledge) {
+  void _toggleKnowledgeDrawer(bool inKnowledge) {
     if (!inKnowledge) {
       setState(() => _knowledgeDrawerExpanded = true);
-      _selectTab(LearningTab.knowledge, nav);
+      _selectTab(LearningTab.knowledge);
       return;
     }
     setState(() => _knowledgeDrawerExpanded = !_knowledgeDrawerExpanded);
@@ -110,7 +107,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
 
     if (!settings.sidebarVisible) {
       if (settings.sidebarCollapsedMode == 'iconBar') {
-        return _buildIconRail(theme, borderColor, bgColor, nav, lnav, activeNavKey, hasUpdate);
+        return _buildIconRail(theme, borderColor, bgColor, lnav, activeNavKey, hasUpdate);
       }
       return const SizedBox.shrink(key: ValueKey('desktop-nav-rail'));
     }
@@ -132,7 +129,8 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     }
 
     final showKnowledgeDrawer = inKnowledge && _knowledgeDrawerExpanded;
-    final maxSidebarWidth = (MediaQuery.sizeOf(context).width * 0.36).clamp(180.0, 420.0);
+    final available = MediaQuery.sizeOf(context).width;
+    final maxSidebarWidth = (available * (available < 800 ? 0.28 : 0.36)).clamp(180.0, 420.0);
     final effectiveWidth = _width.clamp(160.0, maxSidebarWidth);
 
     return Row(
@@ -196,11 +194,11 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
                                   size: 10,
                                   color: theme.resources.textFillColorSecondary,
                                 ),
-                                onPressed: () => _toggleKnowledgeDrawer(nav, inKnowledge),
+                                onPressed: () => _toggleKnowledgeDrawer(inKnowledge),
                               ),
                             )
                           : null,
-                      onTap: () => _selectTab(tab, nav),
+                      onTap: () => _selectTab(tab),
                     ),
                   ),
 
@@ -399,7 +397,6 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     FluentThemeData theme,
     Color borderColor,
     Color bgColor,
-    NavState nav,
     LearningNavState lnav,
     String activeNavKey,
     bool hasUpdate,
@@ -437,7 +434,7 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
                   if (tab == LearningTab.knowledge && !lnav.settingsOpen && lnav.tab == LearningTab.knowledge) {
                     ref.read(settingsProvider.notifier).set('sidebar.visible', true);
                   } else {
-                    _selectTab(tab, nav);
+                    _selectTab(tab);
                   }
                 },
               ),

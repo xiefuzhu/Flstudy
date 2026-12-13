@@ -125,14 +125,13 @@ double dotProduct(Float32List a, Float32List b) {
 }
 
 class _StoredRow {
-  _StoredRow(this.libKey, this.versionId, this.page, this.lang, this.anchor, this.breadcrumb, this.text, this.blob);
+  _StoredRow(this.libKey, this.versionId, this.page, this.lang, this.anchor, this.contentHash, this.blob);
   final String libKey;
   final String versionId;
   final String page;
   final String lang;
   final String anchor;
-  final String breadcrumb;
-  final String text;
+  final String contentHash;
   final Uint8List blob;
 }
 
@@ -160,7 +159,8 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
   bool get isConfigured {
     final s = ref.read(settingsProvider);
     final key = ref.read(credentialStoreProvider).read(CredentialStore.embeddingTarget);
-    return s.embedBaseUrl.trim().isNotEmpty && s.embedModel.trim().isNotEmpty && key != null && key.trim().isNotEmpty;
+    return s.embedBaseUrl.trim().isNotEmpty && s.embedModel.trim().isNotEmpty &&
+        (OpenAiClient.isLocalBaseUrl(s.embedBaseUrl) || (key?.trim().isNotEmpty ?? false));
   }
 
   String _currentModelKey() {
@@ -223,25 +223,51 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
     List<_StoredRow> rows,
     Float32List queryVec,
     int topN,
+    Map<(String, String), (Library, LibraryVersion)> targets,
   ) {
     return Isolate.run(() {
+      final scores = [
+        for (final r in rows) (row: r, score: dotProduct(queryVec, decodeVector(r.blob))),
+      ]..sort((a, b) => b.score.compareTo(a.score));
+      final candidates = scores.take(topN);
+      final pages = <(String, String), Set<String>>{};
+      for (final r in candidates) {
+        (pages[(r.row.libKey, r.row.versionId)] ??= {}).add(r.row.page);
+      }
+
+      // 文件监听与索引重建可能滞后。只复读命中的页面，丢弃已移除或内容变化的块。
+      final live = <(String, String, String, String, String, String), DocChunk>{};
+      for (final entry in pages.entries) {
+        final (lib, version) = targets[entry.key]!;
+        final subset = LibraryVersion(
+          id: version.id, label: version.label, dir: version.dir, absDir: version.absDir,
+          toc: [
+            for (final page in version.orderedPages.where(entry.value.contains))
+              TocNode(title: version.titleOf(page) ?? page, page: page),
+          ],
+        );
+        if (lib.format == LibraryFormat.contract) loadPageMetas(subset);
+        for (final ch in DocChunker.chunkVersion(lib, subset)) {
+          live[(lib.key, version.id, ch.page, ch.lang, ch.anchor, ch.contentHash)] = ch;
+        }
+      }
       final out = <VectorSearchHit>[];
-      for (final r in rows) {
-        final vec = decodeVector(r.blob);
-        final score = dotProduct(queryVec, vec);
+      for (final item in candidates) {
+        final r = item.row;
+        final current = live[(r.libKey, r.versionId, r.page, r.lang, r.anchor, r.contentHash)];
+        if (current == null) continue;
         out.add(VectorSearchHit(
           libKey: r.libKey,
           versionId: r.versionId,
           page: r.page,
           lang: r.lang,
           anchor: r.anchor,
-          breadcrumb: r.breadcrumb,
-          text: r.text,
-          score: score,
+          breadcrumb: current.breadcrumb,
+          text: current.displayText,
+          score: item.score,
         ));
       }
-      out.sort((a, b) => b.score.compareTo(a.score));
-      return out.take(topN).toList();
+      return out;
     });
   }
 
@@ -287,7 +313,7 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
   Future<void> _indexOne(Library lib, _IndexRequest request) async {
     final s = ref.read(settingsProvider);
     final apiKey = ref.read(credentialStoreProvider).read(CredentialStore.embeddingTarget) ?? '';
-    if (s.embedBaseUrl.trim().isEmpty || s.embedModel.trim().isEmpty || apiKey.trim().isEmpty) {
+    if (!isConfigured) {
       state = {...state, lib.key: const LibraryIndexStatus(kind: IndexStateKind.unconfigured)};
       return;
     }
@@ -331,8 +357,19 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
       if (allowEmbedding) {
         db.execute('DELETE FROM chunk WHERE lib_id=? AND version_id=? AND embed_model != ?',
             [lib.key, version.id, modelKey]);
-        for (final e in existingMap.entries) {
-          if (!wantedKeys.contains(e.key)) db.execute('DELETE FROM chunk WHERE id=?', [e.value]);
+      }
+      // 停止自动生成向量后，仍需移除失效索引，且不调用模型。
+      final obsolete = existingMap.entries.where((e) => !wantedKeys.contains(e.key));
+      if (obsolete.isNotEmpty) {
+        db.execute('BEGIN');
+        try {
+          for (final e in obsolete) {
+            db.execute('DELETE FROM chunk WHERE id=?', [e.value]);
+          }
+          db.execute('COMMIT');
+        } catch (_) {
+          db.execute('ROLLBACK');
+          rethrow;
         }
       }
 
@@ -468,18 +505,20 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
   }) async {
     final s = ref.read(settingsProvider);
     final apiKey = ref.read(credentialStoreProvider).read(CredentialStore.embeddingTarget) ?? '';
-    if (s.embedBaseUrl.trim().isEmpty || s.embedModel.trim().isEmpty || apiKey.trim().isEmpty) {
+    if (!isConfigured) {
       return (hits: const <VectorSearchHit>[], notice: '向量索引不可用，仅关键词结果（未配置嵌入模型）');
     }
 
-    final scopes = <(String libKey, String versionId)>[];
+    final targets = <(String, String), (Library, LibraryVersion)>{};
     if (!allLibraries && currentLibrary != null) {
-      scopes.add((currentLibrary.key, (currentVersion ?? currentLibrary.defaultVersion).id));
+      final version = currentVersion ?? currentLibrary.defaultVersion;
+      targets[(currentLibrary.key, version.id)] = (currentLibrary, version);
     } else {
       for (final l in libraries) {
-        scopes.add((l.key, l.defaultVersion.id));
+        targets[(l.key, l.defaultVersion.id)] = (l, l.defaultVersion);
       }
     }
+    final scopes = targets.keys;
     if (scopes.isEmpty) return (hits: const <VectorSearchHit>[], notice: null);
 
     // Check if any target library is currently indexing or failed.
@@ -492,6 +531,10 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
 
     final db = ref.read(databaseProvider);
     final modelKey = _currentModelKey();
+    final generation = ref.read(libraryProvider).generation;
+    bool current() => ref.mounted && ref.read(libraryProvider).generation == generation &&
+        _currentModelKey() == modelKey && isConfigured;
+    const outdated = (hits: <VectorSearchHit>[], notice: '文档库或模型已变化，请重新检索');
 
     // Embed the query.
     Float32List queryVec;
@@ -510,11 +553,13 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
       return (hits: const <VectorSearchHit>[], notice: '向量检索失败（$e），当前仅关键词结果');
     }
 
+    if (!current()) return outdated;
+
     // Read candidate vectors from SQLite for matching model & dim.
     final rows = <_StoredRow>[];
     for (final (lk, vid) in scopes) {
       final rs = db.db.select(
-        'SELECT lib_id, version_id, page_path, lang, anchor, breadcrumb, text, vector FROM chunk WHERE lib_id=? AND version_id=? AND embed_model=? AND dim=?',
+        'SELECT lib_id, version_id, page_path, lang, anchor, content_hash, vector FROM chunk WHERE lib_id=? AND version_id=? AND embed_model=? AND dim=?',
         [lk, vid, modelKey, queryDim],
       );
       for (final r in rs) {
@@ -526,8 +571,7 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
           r['page_path'] as String,
           r['lang'] as String? ?? 'zh',
           r['anchor'] as String? ?? '',
-          r['breadcrumb'] as String? ?? '',
-          r['text'] as String? ?? '',
+          r['content_hash'] as String,
           blob,
         ));
       }
@@ -542,8 +586,8 @@ class EmbedIndexer extends Notifier<Map<String, LibraryIndexStatus>> {
       return (hits: const <VectorSearchHit>[], notice: '向量索引尚未就绪，当前仅关键词结果');
     }
 
-    final scored = await _scoreVectorsInIsolate(rows, queryVec, topN);
-
-    return (hits: scored, notice: null);
+    final scored = await _scoreVectorsInIsolate(rows, queryVec, topN, targets);
+    if (!current()) return outdated;
+    return (hits: scored, notice: scored.isEmpty ? '原文档已变化，请重新建立向量索引' : null);
   }
 }

@@ -103,20 +103,6 @@ class _AppShellState extends ConsumerState<AppShell> {
     final androidWide = android &&
         MediaQuery.sizeOf(context).width - viewPadding.horizontal >= androidWideLayoutWidth;
 
-    // 文档阅读或设置跳转时，自动同步到工作台一级导航（保证快捷键/命令面板直接打开文档）
-    ref.listen(navigationProvider, (prev, next) {
-      if (next.view == AppView.reader && (prev?.view != AppView.reader || prev?.location != next.location)) {
-        final cur = ref.read(learningNavProvider);
-        if (cur.tab != LearningTab.knowledge || cur.settingsOpen || cur.reviewActive) {
-          ref.read(learningNavProvider.notifier).selectTab(LearningTab.knowledge);
-        }
-      } else if (next.view == AppView.settings && prev?.view != AppView.settings) {
-        if (!ref.read(learningNavProvider).settingsOpen) {
-          ref.read(learningNavProvider.notifier).openSettings(section: next.settingsSection);
-        }
-      }
-    });
-
     // 同步控制器的状态提示（如推迟被服务端拒绝、并发答题排程覆盖、冲突、设备撤销）冒泡展示
     ref.listen(syncStatusProvider.select((s) => s.lastNotice), (_, next) {
       if (next != null && next.isNotEmpty) {
@@ -159,9 +145,9 @@ class _AppShellState extends ConsumerState<AppShell> {
         LearningTab.growth => GrowthPage(showSettingsAction: android && !androidWide),
       };
       return RepaintBoundary(
-        child: TickerMode(
-          enabled: isCurrent,
-          child: page,
+        child: ExcludeFocus(
+          excluding: !isCurrent,
+          child: TickerMode(enabled: isCurrent, child: page),
         ),
       );
     }
@@ -288,7 +274,7 @@ class _AppShellState extends ConsumerState<AppShell> {
               onComplete: () => ref.read(paletteProvider.notifier).closeOobe(),
               onCompleteAndImport: () {
                 ref.read(paletteProvider.notifier).closeOobe();
-                ref.read(libraryTransferProvider).importPackage();
+                ref.read(libraryTransferProvider).importPackage(context);
               },
             ),
         ],
@@ -388,14 +374,14 @@ class _TitleBar extends ConsumerWidget {
             message: '后退 (Alt+←)',
             child: IconButton(
               icon: const Icon(FluentIcons.back, size: 11),
-              onPressed: nav.canBack ? () => ref.read(navigationProvider.notifier).back() : null,
+              onPressed: lnav.canBack ? ref.read(learningNavProvider.notifier).back : null,
             ),
           ),
           Tooltip(
             message: '前进 (Alt+→)',
             child: IconButton(
               icon: const Icon(FluentIcons.forward, size: 11),
-              onPressed: nav.canForward ? () => ref.read(navigationProvider.notifier).forward() : null,
+              onPressed: lnav.knowledgeVisible && nav.canForward ? ref.read(learningNavProvider.notifier).forward : null,
             ),
           ),
           // Drag area + double-click maximize/restore

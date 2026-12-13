@@ -210,7 +210,8 @@ symbols：问题中涉及的 API/类/函数名，没有则为空数组。''';
     // 1. Keyword rewrite via chat model (if configured & enabled).
     var keywords = <String>[];
     var symbols = <String>[];
-    if (rewriteEnabled && chatBaseUrl.trim().isNotEmpty && chatModel.trim().isNotEmpty && chatApiKey.trim().isNotEmpty) {
+    if (rewriteEnabled && chatBaseUrl.trim().isNotEmpty && chatModel.trim().isNotEmpty &&
+        (chatApiKey.trim().isNotEmpty || OpenAiClient.isLocalBaseUrl(chatBaseUrl))) {
       try {
         final raw = await _client.chatComplete(
           baseUrl: chatBaseUrl,
@@ -266,17 +267,20 @@ symbols：问题中涉及的 API/类/函数名，没有则为空数组。''';
 
     // 4. Await vector recall.
     final vecRes = await vectorFuture;
-    final libMap = {for (final l in libraries) l.key: l};
+    final byVersion = {for (final (lib, ver, _) in targets) (lib.key, ver.id): (lib, ver)};
     final vectorChunks = <RetrievedChunk>[];
     for (final vh in vecRes.hits) {
-      final lib = libMap[vh.libKey];
-      final ver = lib?.version(vh.versionId);
+      final target = byVersion[(vh.libKey, vh.versionId)];
+      if (target == null) continue;
+      final (lib, ver) = target;
+      final path = ver.absPath(vh.page);
+      if (!p.isWithin(ver.absDir, path) || !File(path).existsSync()) continue;
       vectorChunks.add(RetrievedChunk(
         libKey: vh.libKey,
-        libName: lib?.name ?? vh.libKey,
+        libName: lib.name,
         versionId: vh.versionId,
         page: vh.page,
-        pageTitle: ver?.titleOf(vh.page) ?? p.basenameWithoutExtension(vh.page),
+        pageTitle: ver.titleOf(vh.page) ?? p.basenameWithoutExtension(vh.page),
         lang: vh.lang,
         anchor: vh.anchor,
         breadcrumb: vh.breadcrumb,

@@ -2,6 +2,7 @@ import 'package:flstudy/app/providers.dart';
 import 'package:flstudy/core/learning_database.dart';
 import 'package:flstudy/features/flashcards/deck_repository.dart';
 import 'package:flstudy/features/flashcards/models.dart';
+import 'package:flstudy/features/flashcards/review_controller.dart';
 import 'package:flstudy/features/flashcards/review_page.dart';
 import 'package:flstudy/features/settings/credential_store.dart';
 import 'package:flstudy/features/settings/settings_controller.dart';
@@ -10,6 +11,54 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  test('删除队中及当前卡片时清空预览，旧展示令牌不能评分下一张', () {
+    final db = LearningDatabase.inMemory();
+    final container = ProviderContainer(overrides: [learningDatabaseProvider.overrideWithValue(db)]);
+    addTearDown(() {
+      container.dispose();
+      db.close();
+    });
+    final decks = container.read(deckRepositoryProvider);
+    decks.createDeck('单元测试', id: 'deck');
+    for (var i = 1; i <= 3; i++) {
+      decks.saveCard(id: 'card-$i', deckId: 'deck', front: '题目 $i', back: '答案 $i');
+    }
+    final ctl = container.read(reviewControllerProvider.notifier);
+    ReviewSessionState current() => container.read(reviewControllerProvider);
+    ctl.start(deckId: 'deck', includeDeckNew: true);
+    final first = current().currentActionToken;
+    ctl.submit(Rating.familiar, token: first);
+    expect(current().completedCount, 0);
+    ctl.reveal();
+    decks.deleteCards(['card-2']);
+    ctl.submit(Rating.familiar, token: first);
+    expect(current().currentCard!.id, 'card-3');
+    expect(current().currentState, isNull);
+    ctl.reveal();
+    ctl.submit(Rating.familiar, token: first);
+    expect(current().completedCount, 1);
+    decks.deleteCards(['card-3']);
+    ctl.submit(Rating.familiar, token: current().currentActionToken);
+    expect(current().finished, isTrue);
+    expect(current().currentCard, isNull);
+    expect(current().previews, isEmpty);
+    expect(db.queryRecords('review_log'), hasLength(1));
+  });
+
+  test('查询超过 80 张的牌组时可继续分页并限定搜索条件', () {
+    final db = LearningDatabase.inMemory();
+    addTearDown(db.close);
+    final decks = DeckRepository(db);
+    decks.createDeck('测试', id: 'deck');
+    for (var i = 1; i <= 85; i++) {
+      decks.saveCard(id: 'card-$i', deckId: 'deck', front: '题目 $i', back: '答案 $i');
+    }
+    final last = decks.cards(deckId: 'deck', limit: 40, offset: 80);
+    expect(last, hasLength(5));
+    expect(last.last.id, 'card-85');
+    expect(decks.cards(query: '题目 85', limit: 40).single.id, 'card-85');
+  });
+
   testWidgets('FSRS 闪卡支持正反面反复翻转、三档评分与本地同步入队', (tester) async {
     final db = LearningDatabase.inMemory();
     final fixedNow = DateTime.utc(2026, 12, 9, 2, 0); // 上海 10:00
@@ -62,6 +111,8 @@ void main() {
 
     // 4. 第 1 张点「模糊」：插回本轮队列继续巩固，切到第 2 张且回到正面
     await tester.tap(find.byKey(const ValueKey('rate-fuzzy')));
+    await tester.tap(find.byKey(const ValueKey('rate-fuzzy')));
+    expect(db.getRecord('review_state', 'c2'), isNull);
     await tester.pumpAndSettle();
     expect(find.text('HashMap 扩容倍数？'), findsOneWidget);
     expect(find.text('翻转查看答案'), findsOneWidget);

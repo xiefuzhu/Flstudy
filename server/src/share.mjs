@@ -6,6 +6,7 @@ import path from 'node:path';
 import { sha256 } from './auth.mjs';
 import { getRecord, nextSeq, withTx, writeRecord } from './db.mjs';
 import { isLibraryPath } from './library_sync.mjs';
+import { AccountScheduler, blobMaintenance, mapLimited } from './task_scheduler.mjs';
 
 const MAX_FILES = 2000;
 const MAX_MARKDOWN_BYTES = 16 * 1024 * 1024;
@@ -72,8 +73,8 @@ function routeContent(data) {
   const days = parsed.days.map((day) => {
     if (!isObject(day) || !Number.isSafeInteger(day.day) || !Array.isArray(day.todos) ||
       !['taskId', 'phase', 'title', 'description', 'acceptance'].every((key) => typeof day[key] === 'string')) throw invalid();
-    const { taskId, phase, title, description, acceptance, algorithm, interview, milestone, references = [] } = day;
-    if (![algorithm, interview, milestone].every((text) => text == null || typeof text === 'string') ||
+    const { taskId, stableKey, phase, title, description, acceptance, algorithm, interview, milestone, references = [] } = day;
+    if (![stableKey, algorithm, interview, milestone].every((text) => text == null || typeof text === 'string') ||
       !Array.isArray(references) || !references.every((ref) => typeof ref === 'string')) throw invalid();
     const todos = day.todos.map((todo) => {
       if (!isObject(todo) || typeof todo.id !== 'string' || typeof todo.title !== 'string' || !Number.isSafeInteger(todo.minutes) ||
@@ -81,7 +82,7 @@ function routeContent(data) {
       const { id, title, minutes, category } = todo;
       return { id, title, minutes, category };
     });
-    return { day: day.day, taskId, phase, title, description, acceptance, todos, algorithm, interview, milestone, references };
+    return { day: day.day, taskId, stableKey, phase, title, description, acceptance, todos, algorithm, interview, milestone, references };
   });
   const isSample = parsed.isSample === true;
   return {
@@ -104,7 +105,7 @@ function localPath(target) {
 }
 
 // 识别常见 Markdown 行内链接和引用式链接，跳过代码及未使用的引用定义。
-function attachmentPaths(text, documentPath) {
+export function attachmentPaths(text, documentPath) {
   const definitions = new Map();
   const normalizeLabel = (label) => label.trim().toLowerCase().replace(/\s+/gu, ' ');
   let fence = null;
@@ -192,7 +193,7 @@ async function routeReferences(tx, sender, references, libraries) {
   });
 }
 
-export function createShares({ pool, directory, now, onChange }) {
+export function createShares({ pool, directory, now, onChange, workers, files: limiter = new AccountScheduler(8) }) {
   const blobDir = (account) => path.join(directory, sha256(account));
   function blobPath(account, sha) {
     if (!isHash(sha)) throw new Error('存储摘要无效');
@@ -220,19 +221,24 @@ export function createShares({ pool, directory, now, onChange }) {
         if (!isDocument(file.path)) throw new ShareError('只能直接选择 Markdown 文章');
         markdownBytes += file.size;
         if (markdownBytes > MAX_MARKDOWN_BYTES) throw new ShareError('单次分享的 Markdown 正文过大', 413, 'share_markdown_too_large');
+      }
+      const dependenciesByFile = await mapLimited(rows, limiter.limit, (file) => limiter.run(sender, async () => {
         const filename = blobPath(sender, file.sha256);
         await verifyBlob(filename, file.size);
-        for (const key of attachmentPaths(await readFile(filename, 'utf8'), file.path)) dependencyKeys.add(key);
+        return workers ? workers.run(sender, { kind: 'attachments', filename, documentPath: file.path })
+          : attachmentPaths(await readFile(filename, 'utf8'), file.path);
+      }));
+      for (const [index, keys] of dependenciesByFile.entries()) {
+        for (const key of keys) dependencyKeys.add(key);
         if (dependencyKeys.size > MAX_FILES) throw new ShareError('正文中的附件引用过多', 413, 'too_many_files');
-        files.push(fileEntry(file, 'document'));
+        files.push(fileEntry(rows[index], 'document'));
       }
       if (dependencyKeys.size) {
         const dependencies = await tx.query(`${foundFiles} AND f.path_key=ANY($3::text[]) ORDER BY f.path_key`,
           [sender, library_id, [...dependencyKeys]]);
-        for (const file of dependencies.rows) {
-          await verifyBlob(blobPath(sender, file.sha256), file.size);
-          files.push(fileEntry(file, 'attachment'));
-        }
+        await mapLimited(dependencies.rows, limiter.limit, (file) =>
+          limiter.run(sender, () => verifyBlob(blobPath(sender, file.sha256), file.size)));
+        for (const file of dependencies.rows) files.push(fileEntry(file, 'attachment'));
       }
       fileCount += files.length;
       if (fileCount > MAX_FILES) throw new ShareError('分享文件过多', 413, 'too_many_files');
@@ -266,14 +272,32 @@ export function createShares({ pool, directory, now, onChange }) {
     }
   }
 
+  // 磁盘内容检查与 Markdown 解析不占用事务；发布时再复核所有库、路线和引用映射。
+  async function verifySnapshot(tx, sender, snap) {
+    const changed = () => new ShareError('分享内容已变化，请重新预览', 409, 'share_preview_changed');
+    const versions = new Map(snap.libraries.map((lib) => [lib.library_id, lib.version]));
+    if (versions.size) {
+      const { rows } = await tx.query(`SELECT library_id, version FROM libraries
+        WHERE account_id=$1 AND library_id=ANY($2::text[]) AND trashed_at IS NULL`, [sender, [...versions.keys()]]);
+      if (rows.length !== versions.size || rows.some((row) => versions.get(row.library_id) !== row.version)) throw changed();
+    }
+    if (snap.route) {
+      const record = await getRecord(tx, sender, 'plan_version', snap.route.source_route_version_id);
+      if (!record || record.deleted || record.version !== snap.route.version) throw changed();
+      const references = await routeReferences(tx, sender, snap.route.references.map((ref) => ref.reference), snap.libraries);
+      if (JSON.stringify(references) !== JSON.stringify(snap.route.references)) throw changed();
+    }
+  }
+
   async function preview(sender, body) {
     const selection = parseSelection(body, sender);
-    return withTx(pool, async (tx) => {
+    await requireRecipient(pool, selection.recipient_id);
+    const snap = await snapshot(pool, sender, selection);
+    await withTx(pool, async (tx) => {
       await tx.query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY');
-      await requireRecipient(tx, selection.recipient_id);
-      const snap = await snapshot(tx, sender, selection);
-      return { ...summary(snap), preview_token: sha256(JSON.stringify([sender, snap])) };
+      await verifySnapshot(tx, sender, snap);
     });
+    return { ...summary(snap), preview_token: sha256(JSON.stringify([sender, snap])) };
   }
 
   async function invite(sender, body) {
@@ -282,18 +306,25 @@ export function createShares({ pool, directory, now, onChange }) {
     if (!isId(op_id) || !isHash(preview_token)) throw new ShareError('op_id 或 preview_token 无效');
     const recipient = selection.recipient_id;
     const fingerprint = sha256(JSON.stringify([selection, preview_token]));
+    async function previous(db) {
+      const prev = (await db.query(`SELECT id, fingerprint, received_seq FROM share_invites
+        WHERE sender_id=$1 AND op_id=$2`, [sender, op_id])).rows[0];
+      if (!prev) return null;
+      if (prev.fingerprint !== fingerprint) throw new ShareError('op_id 已用于不同邀请', 409, 'op_id_reused');
+      return { invite_id: prev.id, seq: prev.received_seq };
+    }
+    const existing = await previous(pool);
+    if (existing) return existing;
+    const snap = await snapshot(pool, sender, selection);
+    const token = sha256(JSON.stringify([sender, snap]));
     const saved = await withTx(pool, async (tx) => {
       // 同时锁定双方，按固定顺序避免双向发送死锁；发送者的内容与同账号同步写入串行。
       await tx.query('SELECT id FROM accounts WHERE id=ANY($1::text[]) ORDER BY id FOR NO KEY UPDATE', [[sender, recipient]]);
-      const prev = (await tx.query(`SELECT id, fingerprint, received_seq FROM share_invites
-        WHERE sender_id=$1 AND op_id=$2`, [sender, op_id])).rows[0];
-      if (prev) {
-        if (prev.fingerprint !== fingerprint) throw new ShareError('op_id 已用于不同邀请', 409, 'op_id_reused');
-        return { result: { invite_id: prev.id, seq: prev.received_seq }, changed: false };
-      }
+      const prev = await previous(tx);
+      if (prev) return { result: prev, changed: false };
       await requireRecipient(tx, recipient);
-      const snap = await snapshot(tx, sender, selection);
-      if (sha256(JSON.stringify([sender, snap])) !== preview_token) {
+      await verifySnapshot(tx, sender, snap);
+      if (token !== preview_token) {
         throw new ShareError('分享内容已变化，请重新预览', 409, 'share_preview_changed');
       }
       if (snap.route) {
@@ -334,21 +365,19 @@ export function createShares({ pool, directory, now, onChange }) {
     return { invites, next_before: rows.length > invites.length ? rows[invites.length - 1].received_seq : null };
   }
 
-  async function copyBlobs(tx, sender, recipient, libraries) {
+  async function copyBlobs(sender, recipient, libraries) {
     const files = new Map(libraries.flatMap((l) => l.files.map((f) => [f.sha256, f.size])));
-    if (!files.size) return;
+    if (!files.size) return [];
     await mkdir(blobDir(recipient), { recursive: true, mode: 0o700 });
-    for (const [sha, size] of files) {
+    await mapLimited([...files], limiter.limit, ([sha, size]) => limiter.run(recipient, async () => {
       const source = blobPath(sender, sha);
       const dest = blobPath(recipient, sha);
       await verifyBlob(source, size);
       // 不可变 blob 同卷发布。回滚后保留链接，避免删掉已被并发上传引用的文件。
       await link(source, dest).catch((e) => { if (e.code !== 'EEXIST') throw e; });
       await verifyBlob(dest, size);
-    }
-    await tx.query(`INSERT INTO library_blobs(account_id, sha256, size)
-      SELECT $1,u.sha256,u.size FROM jsonb_to_recordset($2::jsonb) AS u(sha256 text, size bigint)
-      ON CONFLICT DO NOTHING`, [recipient, JSON.stringify([...files].map(([sha256, size]) => ({ sha256, size })))]);
+    }));
+    return [...files].map(([sha256, size]) => ({ sha256, size }));
   }
 
   async function copyLibrary(tx, recipient, library) {
@@ -371,15 +400,26 @@ export function createShares({ pool, directory, now, onChange }) {
 
   async function accept(recipient, body) {
     if (!isObject(body) || !isId(body.invite_id)) throw new ShareError('invite_id 无效');
-    const id = body.invite_id;
+    return blobMaintenance.run(recipient, () => acceptInvitation(recipient, body.invite_id));
+  }
+
+  async function acceptInvitation(recipient, id) {
+    // 固定快照和源文件 pin 在完成接收前不可变。先复制，入库前重新确认收件人和邀请状态。
+    const frozen = (await pool.query(`SELECT sender_id, snapshot, result FROM share_invites
+      WHERE id=$1 AND recipient_id=$2`, [id, recipient])).rows[0];
+    if (!frozen) throw new ShareError('分享邀请不存在', 404, 'share_invite_not_found');
+    if (frozen.result) return frozen.result;
+    const snap = frozen.snapshot;
+    const blobs = await copyBlobs(frozen.sender_id, recipient, snap.libraries);
     const saved = await withTx(pool, async (tx) => {
       await tx.query('SELECT 1 FROM accounts WHERE id=$1 FOR UPDATE', [recipient]);
-      const row = (await tx.query(`SELECT sender_id, snapshot, result FROM share_invites
+      const row = (await tx.query(`SELECT result FROM share_invites
         WHERE id=$1 AND recipient_id=$2 FOR UPDATE`, [id, recipient])).rows[0];
       if (!row) throw new ShareError('分享邀请不存在', 404, 'share_invite_not_found');
       if (row.result) return { result: row.result, changed: false };
-      const snap = row.snapshot;
-      await copyBlobs(tx, row.sender_id, recipient, snap.libraries);
+      if (blobs.length) await tx.query(`INSERT INTO library_blobs(account_id, sha256, size)
+        SELECT $1,u.sha256,u.size FROM jsonb_to_recordset($2::jsonb) AS u(sha256 text, size bigint)
+        ON CONFLICT DO NOTHING`, [recipient, JSON.stringify(blobs)]);
       const libraries = [];
       for (const library of snap.libraries) libraries.push(await copyLibrary(tx, recipient, library));
       let route = null;
@@ -404,7 +444,11 @@ export function createShares({ pool, directory, now, onChange }) {
       await tx.query('DELETE FROM share_blob_pins WHERE invite_id=$1', [id]);
       return { result, changed: true };
     });
-    if (saved.changed) onChange(recipient);
+    if (saved.changed) {
+      onChange(recipient);
+      if (snap.libraries.length) onChange(recipient, 'library');
+      if (snap.route) onChange(recipient, 'learning');
+    }
     return saved.result;
   }
 

@@ -96,6 +96,8 @@ class SettingsController extends Notifier<AppSettings> {
         (!p.equals(target, all) && !p.isWithin(all, target) && !p.isWithin(target, all));
   }).toList();
 
+  bool canAddRoot(String root) => _safeRoots([root]).isNotEmpty;
+
   List<String> _safeRoots(List<String> roots) {
     final space = _space;
     if (space == null) return roots;

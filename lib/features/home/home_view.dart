@@ -1,7 +1,6 @@
 import 'dart:collection';
 import 'dart:io';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
@@ -16,7 +15,7 @@ import '../library/models.dart';
 import '../library/sharing_dialog.dart';
 import '../library/validator/library_validator.dart';
 import '../reader/navigation/navigation_controller.dart';
-import '../settings/settings_controller.dart';
+import '../library/library_root_picker.dart';
 
 /// Home view: responsive library card overview (FR-HOME-01..06).
 class HomeView extends ConsumerWidget {
@@ -31,27 +30,7 @@ class HomeView extends ConsumerWidget {
   final void Function(Library lib) onValidateLibrary;
   final bool mac;
 
-  Future<void> _addRoot(BuildContext context, WidgetRef ref) async {
-    final dir = await FilePicker.getDirectoryPath(dialogTitle: '选择文档库文件夹（支持空文件夹）');
-    if (!context.mounted || dir == null || dir.trim().isEmpty) return;
-    final norm = dir.replaceAll('\\', '/');
-    final roots = List<String>.of(ref.read(settingsProvider).libraryRoots);
-    if (roots.any((r) => r.toLowerCase() == norm.toLowerCase())) {
-      ref.read(noticeProvider.notifier).show('该文档库文件夹已在列表中：$norm');
-      return;
-    }
-    roots.add(norm);
-    ref.read(settingsProvider.notifier).set('libraryRoots', roots);
-    final updated = ref.read(settingsProvider).libraryRoots;
-    if (updated.any((r) => r.toLowerCase() == norm.toLowerCase())) {
-      ref.read(noticeProvider.notifier).show('已指定文档库文件夹：$norm');
-      if (ref.read(syncStatusProvider).isBound) {
-        ref.read(syncControllerProvider).onLibraryChanged();
-      }
-    } else {
-      ref.read(noticeProvider.notifier).show('不能选择软件内部账号数据目录，请选择其他本机文件夹', isError: true);
-    }
-  }
+  Future<void> _addRoot(BuildContext context, WidgetRef ref) => chooseLibraryRoot(context, ref);
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -70,7 +49,7 @@ class HomeView extends ConsumerWidget {
       return PlatformSelectionArea(
         child: _EmptyHome(
           onAddRoot: () => _addRoot(context, ref),
-          onImportPackage: transfer.importPackage,
+          onImportPackage: () => transfer.importPackage(context),
           onImport: onImportLibrary,
         ),
       );
@@ -86,7 +65,7 @@ class HomeView extends ConsumerWidget {
           Text('${libState.libraries.length} 个本地文档库', style: theme.typography.caption),
           const SizedBox(height: 16),
           Wrap(spacing: 10, runSpacing: 8, children: [
-            FilledButton(onPressed: transfer.importPackage, child: const Text('导入资料包')),
+            FilledButton(onPressed: () => transfer.importPackage(context), child: const Text('导入资料包')),
             Button(onPressed: () => _addRoot(context, ref), child: const Text('指定文档库文件夹')),
             Button(onPressed: onImportLibrary, child: const Text('从网站制作文档库')),
           ]),
@@ -155,7 +134,7 @@ class HomeView extends ConsumerWidget {
               const Spacer(),
               Button(onPressed: () => _addRoot(context, ref), child: const Text('指定文件夹')),
               const SizedBox(width: 8),
-              Button(onPressed: transfer.importPackage, child: const Text('导入资料包')),
+              Button(onPressed: () => transfer.importPackage(context), child: const Text('导入资料包')),
             ],
           ),
           const SizedBox(height: 18),

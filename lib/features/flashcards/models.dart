@@ -308,6 +308,11 @@ class Flashcard {
   final int? batchDayKey;
   final int createdAt;
 
+  bool sameContent(Flashcard other) =>
+      id == other.id && deckId == other.deckId && front == other.front && back == other.back &&
+      source == other.source && batchDayKey == other.batchDayKey && createdAt == other.createdAt &&
+      tags.length == other.tags.length && tags.indexed.every((e) => other.tags[e.$1] == e.$2);
+
   factory Flashcard.fromRow(Map<String, Object?> r) => Flashcard(
         id: r['id'] as String,
         deckId: r['deck_id'] as String? ?? '',

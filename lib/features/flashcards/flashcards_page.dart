@@ -23,6 +23,13 @@ class FlashcardsPage extends ConsumerStatefulWidget {
 class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
   String? _selectedDeckId;
   String _search = '';
+  static const _pageSize = 40;
+  int _page = 0;
+
+  void _selectDeck(String? id) => setState(() {
+    _selectedDeckId = id;
+    _page = 0;
+  });
 
   Future<void> _showCreateDeckDialog() async {
     final nameCtrl = TextEditingController();
@@ -58,102 +65,109 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
         ],
       ),
     );
-    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+    if (mounted && ok == true && nameCtrl.text.trim().isNotEmpty) {
       final deck = ref.read(deckRepositoryProvider).createDeck(nameCtrl.text.trim(), description: descCtrl.text.trim());
-      setState(() => _selectedDeckId = deck.id);
+      _selectDeck(deck.id);
     }
   }
 
   Future<void> _showEditCardDialog({String? deckId, Flashcard? existing}) async {
     final deckRepo = ref.read(deckRepositoryProvider);
     final decks = deckRepo.decks();
-    var chosenDeck = existing?.deckId ?? deckId ?? (decks.isNotEmpty ? decks.first.id : null);
-    if (chosenDeck == null) {
-      final created = deckRepo.createDeck('默认卡组');
-      chosenDeck = created.id;
-    }
+    var chosenDeck = existing?.deckId ?? deckId ?? decks.firstOrNull?.id;
+    final baseVersion = existing == null ? 0 : deckRepo.db.serverVersionOf('card', existing.id);
+    String? error;
     final frontCtrl = TextEditingController(text: existing?.front ?? '');
     final backCtrl = TextEditingController(text: existing?.back ?? '');
     final tagsCtrl = TextEditingController(text: existing?.tags.join(', ') ?? '');
 
     final action = await showDialog<String>(
       context: context,
-      builder: (ctx) => ContentDialog(
-        title: Text(existing == null ? '新建闪卡' : '编辑闪卡'),
-        content: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              const Text('正面（问题）', style: TextStyle(fontSize: 13)),
-              const SizedBox(height: 4),
-              TextBox(
-                controller: frontCtrl,
-                selectionControls: platformTextSelectionControls(),
-                magnifierConfiguration: platformTextMagnifierConfiguration(),
-                contextMenuBuilder: platformTextContextMenuBuilder,
-                minLines: 2,
-                maxLines: 4,
-                autofocus: true,
-              ),
-              const SizedBox(height: 8),
-              const Text('背面（答案）', style: TextStyle(fontSize: 13)),
-              const SizedBox(height: 4),
-              TextBox(
-                controller: backCtrl,
-                selectionControls: platformTextSelectionControls(),
-                magnifierConfiguration: platformTextMagnifierConfiguration(),
-                contextMenuBuilder: platformTextContextMenuBuilder,
-                minLines: 3,
-                maxLines: 6,
-              ),
-              const SizedBox(height: 8),
-              const Text('标签（逗号分隔，可选）', style: TextStyle(fontSize: 13)),
-              const SizedBox(height: 4),
-              TextBox(
-                controller: tagsCtrl,
-                selectionControls: platformTextSelectionControls(),
-                magnifierConfiguration: platformTextMagnifierConfiguration(),
-                contextMenuBuilder: platformTextContextMenuBuilder,
-                placeholder: '如：集合, ArrayList',
-              ),
-            ],
+      builder: (ctx) => StatefulBuilder(builder: (ctx, update) {
+        void save(String action) {
+          if (!mounted || !ctx.mounted) return;
+          if (frontCtrl.text.trim().isEmpty || backCtrl.text.trim().isEmpty) {
+            update(() => error = '请填写问题和答案');
+            return;
+          }
+          if (chosenDeck != null && deckRepo.deck(chosenDeck!) == null) {
+            update(() => error = '卡组已经删除，请复制输入内容后重新选择卡组');
+            return;
+          }
+          if (existing != null && (deckRepo.db.serverVersionOf('card', existing.id) != baseVersion ||
+              deckRepo.card(existing.id)?.sameContent(existing) != true)) {
+            update(() => error = '卡片已修改或删除，未覆盖新版本。请复制输入内容后重新打开卡片');
+            return;
+          }
+          chosenDeck ??= deckRepo.createDeck('默认卡组').id;
+          deckRepo.saveCard(
+            id: existing?.id,
+            deckId: chosenDeck!,
+            front: frontCtrl.text.trim(),
+            back: backCtrl.text.trim(),
+            tags: tagsCtrl.text.split(RegExp(r'[,，]')).map((s) => s.trim()).where((s) => s.isNotEmpty).toList(),
+          );
+          Navigator.of(ctx).pop(action);
+        }
+        return ContentDialog(
+          title: Text(existing == null ? '新建闪卡' : '编辑闪卡'),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (error != null) InfoBar(title: Text(error!), severity: InfoBarSeverity.warning, isLong: true),
+                const Text('正面（问题）', style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 4),
+                TextBox(
+                  controller: frontCtrl,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
+                  contextMenuBuilder: platformTextContextMenuBuilder,
+                  minLines: 2,
+                  maxLines: 4,
+                  autofocus: true,
+                ),
+                const SizedBox(height: 8),
+                const Text('背面（答案）', style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 4),
+                TextBox(
+                  controller: backCtrl,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
+                  contextMenuBuilder: platformTextContextMenuBuilder,
+                  minLines: 3,
+                  maxLines: 6,
+                ),
+                const SizedBox(height: 8),
+                const Text('标签（逗号分隔，可选）', style: TextStyle(fontSize: 13)),
+                const SizedBox(height: 4),
+                TextBox(
+                  controller: tagsCtrl,
+                  selectionControls: platformTextSelectionControls(),
+                  magnifierConfiguration: platformTextMagnifierConfiguration(),
+                  contextMenuBuilder: platformTextContextMenuBuilder,
+                  placeholder: '如：集合, ArrayList',
+                ),
+              ],
+            ),
           ),
-        ),
-        actions: [
-          Button(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-          if (existing == null)
-            Button(onPressed: () => Navigator.of(ctx).pop('save'), child: const Text('仅保存')),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(existing == null ? 'save_and_review' : 'save'),
-            child: Text(existing == null ? '保存并立即复习' : '保存'),
-          ),
-        ],
-      ),
+          actions: [
+            Button(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+            if (existing == null)
+              Button(onPressed: () => save('save'), child: const Text('仅保存')),
+            FilledButton(
+              onPressed: () => save(existing == null ? 'save_and_review' : 'save'),
+              child: Text(existing == null ? '保存并立即复习' : '保存'),
+            ),
+          ],
+        );
+      }),
     );
-    if ((action == 'save' || action == 'save_and_review') &&
-        frontCtrl.text.trim().isNotEmpty &&
-        backCtrl.text.trim().isNotEmpty) {
-      final tags = tagsCtrl.text
-          .split(RegExp(r'[,，]'))
-          .map((s) => s.trim())
-          .where((s) => s.isNotEmpty)
-          .toList();
-      deckRepo.saveCard(
-        id: existing?.id,
-        deckId: chosenDeck,
-        front: frontCtrl.text.trim(),
-        back: backCtrl.text.trim(),
-        tags: tags,
-      );
-      ref.read(learningControllerProvider.notifier).refresh();
-      setState(() {});
-      if (action == 'save_and_review' && mounted) {
-        ref.read(learningNavProvider.notifier).openReview(
-              deckId: chosenDeck,
-              includeDeckNew: true,
-            );
-      }
+    if (!mounted || action == null) return;
+    ref.read(learningControllerProvider.notifier).refresh();
+    if (action == 'save_and_review') {
+      ref.read(learningNavProvider.notifier).openReview(deckId: chosenDeck, includeDeckNew: true);
     }
   }
 
@@ -163,13 +177,13 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
       type: FileType.custom,
       allowedExtensions: const ['json'],
     );
-    if (res == null || res.files.isEmpty || res.files.single.path == null) return;
+    if (!mounted || res == null || res.files.isEmpty || res.files.single.path == null) return;
     final db = ref.read(learningDatabaseProvider);
     final syncStatus = ref.read(syncStatusProvider);
     try {
       final jsonText = await File(res.files.single.path!).readAsString();
-      final plan = planBackupImport(db, jsonText);
       if (!mounted) return;
+      final plan = planBackupImport(db, jsonText);
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => ContentDialog(
@@ -196,7 +210,7 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
           ],
         ),
       );
-      if (confirmed == true) {
+      if (mounted && confirmed == true) {
         final out = commitBackupImport(db, plan);
         ref.read(noticeProvider.notifier).show(
               '导入完成：新增 ${out.inserted} 条，跳过 ${out.duplicates} 条，冲突 ${out.conflicts} 条',
@@ -212,12 +226,12 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
 
   @override
   Widget build(BuildContext context) {
-    final learning = ref.watch(learningControllerProvider);
+    final stats = ref.watch(learningControllerProvider.select((s) => s.cardStats));
     final deckRepo = ref.watch(deckRepositoryProvider);
     final decks = deckRepo.decks();
     final counts = deckRepo.cardCounts();
-    final cards = deckRepo.cards(deckId: _selectedDeckId, query: _search);
-    final stats = learning.cardStats;
+    final cards = deckRepo.cards(deckId: _selectedDeckId, query: _search, offset: _page * _pageSize, limit: _pageSize + 1);
+    final hasNext = cards.length > _pageSize;
     final syncStatus = ref.watch(syncStatusProvider);
     final theme = FluentTheme.of(context);
     final pageBg = theme.scaffoldBackgroundColor;
@@ -307,13 +321,13 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
               _DeckChip(
                 label: '全部卡片 (${counts.values.fold(0, (a, b) => a + b)})',
                 selected: _selectedDeckId == null,
-                onTap: () => setState(() => _selectedDeckId = null),
+                onTap: () => _selectDeck(null),
               ),
               for (final d in decks)
                 _DeckChip(
                   label: '${d.name} (${counts[d.id] ?? 0})',
                   selected: _selectedDeckId == d.id,
-                  onTap: () => setState(() => _selectedDeckId = d.id),
+                  onTap: () => _selectDeck(d.id),
                   onReview: () => ref.read(learningNavProvider.notifier).openReview(
                         deckId: d.id,
                         includeDeckNew: true,
@@ -331,24 +345,41 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
               padding: EdgeInsets.only(left: 10),
               child: Icon(FluentIcons.search, size: 14),
             ),
-            onChanged: (v) => setState(() => _search = v),
+            onChanged: (v) => setState(() {
+              _search = v;
+              _page = 0;
+            }),
           ),
           const SizedBox(height: 12),
 
+          if (_page > 0 || hasNext)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  Button(onPressed: _page == 0 ? null : () => setState(() => _page--), child: const Text('上一页')),
+                  Text('第 ${_page + 1} 页'),
+                  Button(onPressed: hasNext ? () => setState(() => _page++) : null, child: const Text('下一页')),
+                ],
+              ),
+            ),
           if (cards.isEmpty)
             Card(
               padding: const EdgeInsets.all(24),
               borderRadius: BorderRadius.circular(8),
               child: Center(
                 child: Text(
-                  '暂无闪卡。可以导入 mc00Flash 备份、手动新建卡片，或绑定服务等待每日 04:00 新卡生成。',
+                  _page > 0 ? '本页卡片已移除，请返回上一页' : _search.isNotEmpty ? '没有匹配的卡片' : '暂无闪卡。可以导入 mc00Flash 备份、手动新建卡片，或绑定服务等待每日 04:00 新卡生成。',
                   style: theme.typography.body?.copyWith(fontSize: 13, color: muted),
                   textAlign: TextAlign.center,
                 ),
               ),
             )
           else
-            for (final c in cards.take(80))
+            for (final c in cards.take(_pageSize))
               Padding(
                 padding: const EdgeInsets.only(bottom: 8),
                 child: Card(
@@ -400,8 +431,14 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                         child: IconButton(
                           icon: const Icon(FluentIcons.delete, size: 14),
                           onPressed: () {
+                            if (deckRepo.card(c.id)?.sameContent(c) != true) {
+                              ref.read(noticeProvider.notifier).show('卡片已变化，请重新确认删除');
+                              return;
+                            }
                             deckRepo.deleteCards([c.id]);
-                            setState(() {});
+                            setState(() {
+                              if (_page > 0 && cards.length == 1) _page--;
+                            });
                           },
                         ),
                       ),

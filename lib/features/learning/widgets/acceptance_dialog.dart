@@ -4,7 +4,7 @@ import '../../../app/platform_text_menu.dart';
 import '../plan_import.dart';
 
 /// 独立确认验收对话框：提交结果摘要后才正式验收当前核心任务并推进路线。
-Future<String?> showAcceptanceDialog(BuildContext context, {required PlanDay day}) {
+Future<String?> showAcceptanceDialog(BuildContext context, {required PlanDay day, bool Function(String)? onConfirm}) {
   final controller = TextEditingController();
   return showDialog<String>(
     context: context,
@@ -77,6 +77,10 @@ Future<String?> showAcceptanceDialog(BuildContext context, {required PlanDay day
                 final text = controller.text.trim();
                 if (text.isEmpty) {
                   setState(() => err = '请填写验收结果摘要后再确认');
+                  return;
+                }
+                if (onConfirm != null && !onConfirm(text)) {
+                  setState(() => err = '当前任务或验收条件已更新，请保留摘要并重新确认');
                   return;
                 }
                 Navigator.of(ctx).pop(text);
