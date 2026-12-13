@@ -56,11 +56,19 @@ final libraryCloudProvider = NotifierProvider<LibraryCloud, LibraryCloudState>(
 );
 
 class LibraryCloud extends Notifier<LibraryCloudState> {
+  static const _autoRetryDelays = [
+    Duration(seconds: 5),
+    Duration(seconds: 15),
+    Duration(seconds: 30),
+  ];
+
   LibrarySyncStore? _store;
   final _pending = <String, Future<void> Function()>{};
   final _busy = <String>{};
   final _errors = <String, String>{};
   final _dirs = <String>{};
+  Timer? _retryTimer;
+  int _retryAttempt = 0;
   bool _full = false;
   bool _paused = false;
   int _epoch = 0;
@@ -70,6 +78,7 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
 
   @override
   LibraryCloudState build() {
+    _cancelAutoRetry();
     final space = ref.watch(accountSpaceProvider);
     _store = space == null || !space.isBound
         ? null
@@ -78,12 +87,14 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
             accountId: space.accountId,
           );
     ref.onDispose(() {
+      _cancelAutoRetry();
       _epoch++;
       _pending.clear();
       _store?.cancelTransfers();
     });
     ref.listen(settingsProvider.select((s) => s.libraryRoots), (before, after) {
       if (before == null || !before.any((dir) => !after.contains(dir))) return;
+      _cancelAutoRetry();
       _epoch++;
       _store?.cancelTransfers();
       _pending.clear();
@@ -95,6 +106,26 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
     } catch (e) {
       return const LibraryCloudState(error: '无法读取本机知识库同步清单');
     }
+  }
+
+  void _cancelAutoRetry() {
+    _retryTimer?.cancel();
+    _retryTimer = null;
+    _retryAttempt = 0;
+  }
+
+  void _scheduleAutoRetry(int epoch, bool Function() isCurrent) {
+    if (!ref.mounted || _paused || epoch != _epoch || !isCurrent() || _retryAttempt >= _autoRetryDelays.length) {
+      return;
+    }
+    _retryTimer?.cancel();
+    final delay = _autoRetryDelays[_retryAttempt];
+    _retryAttempt++;
+    _retryTimer = Timer(delay, () {
+      if (ref.mounted && !_paused && epoch == _epoch && isCurrent()) {
+        ref.read(syncControllerProvider).onLibraryChanged(kind: 'retry');
+      }
+    });
   }
 
   LibraryCloudState _snapshot(
@@ -136,6 +167,7 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
   }
 
   void pause() {
+    _cancelAutoRetry();
     _paused = true;
     _epoch++;
     _pending.clear();
@@ -144,6 +176,7 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
   }
 
   void resume() {
+    _cancelAutoRetry();
     _paused = false;
     _refresh();
     ref.read(syncControllerProvider).onLibraryChanged();
@@ -151,6 +184,7 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
 
   void retryFailed() {
     if (_paused) return;
+    _cancelAutoRetry();
     ref.read(syncControllerProvider).onLibraryChanged(kind: 'retry');
   }
 
@@ -170,10 +204,12 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
         uploadSpeed: _uploadSpeed, downloadSpeed: _downloadSpeed);
   }
 
-  void _enqueue(String lane, Future<void> Function() action) {
+  void _enqueue(String lane, Future<void> Function() action, {bool Function()? isCurrent}) {
     _pending[lane] = action;
     if (!_busy.add(lane)) return;
     scheduleMicrotask(() async {
+      final startEpoch = _epoch;
+      var failedTransient = false;
       try {
         while (ref.mounted && _pending.containsKey(lane)) {
           final next = _pending.remove(lane)!;
@@ -182,8 +218,12 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
           _refresh(light: true);
           try {
             await next();
+            failedTransient = false;
           } catch (e) {
-            if (ref.mounted && epoch == _epoch) _errors[lane] = '同步未完成：$e';
+            if (ref.mounted && epoch == _epoch) {
+              _errors[lane] = '同步未完成：$e';
+              failedTransient = e is! SyncApiException || !e.isUnauthorized;
+            }
           }
         }
       } finally {
@@ -195,6 +235,13 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
             _errors[lane] = '无法读取知识库同步清单';
             _refresh(light: true);
           }
+          if (_busy.isEmpty && !_paused && startEpoch == _epoch) {
+            if (_errors.isEmpty) {
+              _cancelAutoRetry();
+            } else if (failedTransient && isCurrent != null) {
+              _scheduleAutoRetry(startEpoch, isCurrent);
+            }
+          }
         }
       }
     });
@@ -203,11 +250,12 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
   void request(String url, String token, bool Function() isCurrent, {String kind = 'all', Set<String>? changedDirs}) {
     final store = _store;
     if (store == null || !isCurrent() || _paused) return;
+    if (kind != 'retry') _cancelAutoRetry();
     final epoch = _epoch;
     bool current() => ref.mounted && epoch == _epoch && !_paused && isCurrent();
     final all = kind == 'all' || kind == 'retry';
     if (all || kind == 'activity') {
-      _enqueue('activity', () => syncLibraryActivity(ref, url, token, current));
+      _enqueue('activity', () => syncLibraryActivity(ref, url, token, current), isCurrent: isCurrent);
     }
     if (all || kind == 'shares') {
       _enqueue('shares', () async {
@@ -219,7 +267,7 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
         } on SyncApiException catch (e) {
           if (e.statusCode != 404) rethrow;
         }
-      });
+      }, isCurrent: isCurrent);
     }
     if (!all && kind != 'library' && kind != 'shares') return;
     if (kind == 'all') _full = true;
@@ -279,7 +327,7 @@ class LibraryCloud extends Notifier<LibraryCloudState> {
         },
       );
       if (rejected.isNotEmpty) throw StateError(rejected.join('\n'));
-    });
+    }, isCurrent: isCurrent);
   }
 
   Future<void> changeLibrary(

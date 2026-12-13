@@ -128,7 +128,14 @@ class _ReviewPageState extends ConsumerState<ReviewPage> {
                     ),
                     ]),
                     Wrap(spacing: 10, runSpacing: 4, crossAxisAlignment: WrapCrossAlignment.center, children: [
-                    _SyncPill(status: syncStatus),
+                    _SyncPill(
+                      status: syncStatus,
+                      onRetry: syncStatus.isBound && syncStatus.connection != SyncConnectionState.revoked
+                          ? () => ref
+                              .read(syncControllerProvider)
+                              .syncNow(ensureDailyCards: false, includeLibrary: false)
+                          : null,
+                    ),
                     Text(
                       '剩余 ${st.remainingCount} · 已答 ${st.completedCount}',
                       style: theme.typography.caption?.copyWith(fontSize: 13, color: muted),
@@ -509,9 +516,10 @@ class _RatingButton extends StatelessWidget {
 }
 
 class _SyncPill extends StatelessWidget {
-  const _SyncPill({required this.status});
+  const _SyncPill({required this.status, this.onRetry});
 
   final SyncStatus status;
+  final VoidCallback? onRetry;
 
   @override
   Widget build(BuildContext context) {
@@ -519,17 +527,29 @@ class _SyncPill extends StatelessWidget {
     final res = theme.resources;
     final muted = res.textFillColorSecondary;
 
-    final (String text, Color dotColor) = !status.isBound
-        ? ('仅本地存储', muted)
-        : status.pendingCount > 0
-            ? ('本地已存 · 待同步 ${status.pendingCount}', res.systemFillColorCaution)
-            : status.connection == SyncConnectionState.connected
-                ? ('已同步云端', res.systemFillColorSuccess)
-                : status.connection == SyncConnectionState.syncing
-                    ? ('云端同步中', theme.accentColor)
-                    : ('本地已存 · ${status.connection.label}', muted);
+    final (String text, Color dotColor, String? tip) = !status.isBound
+        ? ('仅本地存储', muted, null)
+        : status.connection == SyncConnectionState.error
+            ? (
+                status.pendingCount > 0
+                    ? '等待自动重试 · 待同步 ${status.pendingCount}'
+                    : '同步异常 · 等待重试',
+                res.systemFillColorCritical,
+                '${status.lastError ?? '网络连接异常'}\n系统会自动退避重试，点击可立即同步',
+              )
+            : status.pendingCount > 0
+                ? (
+                    '本地已存 · 待同步 ${status.pendingCount}',
+                    res.systemFillColorCaution,
+                    '点击立即推送待同步记录',
+                  )
+                : status.connection == SyncConnectionState.connected
+                    ? ('已同步云端', res.systemFillColorSuccess, '点击立即检查云端更新')
+                    : status.connection == SyncConnectionState.syncing
+                        ? ('云端同步中', theme.accentColor, null)
+                        : ('本地已存 · ${status.connection.label}', muted, '点击立即同步');
 
-    return Row(
+    final row = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
         Container(
@@ -541,6 +561,22 @@ class _SyncPill extends StatelessWidget {
         Text(text, style: theme.typography.caption?.copyWith(fontSize: 12, color: muted)),
       ],
     );
+
+    final interactive = onRetry == null
+        ? row
+        : MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: onRetry,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: row,
+              ),
+            ),
+          );
+
+    return tip == null ? interactive : Tooltip(message: tip, child: interactive);
   }
 }
 
