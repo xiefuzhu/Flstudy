@@ -287,21 +287,28 @@ void main() {
     final importPlan = planBackupImport(dbWin, backupJson);
     commitBackupImport(dbWin, importPlan);
 
-    // 同步推送，并自动触发当日 10 张新卡兜底生成
+    // 同步推送：云端自动生成闪卡默认关闭，不触发当日新卡生成
     await syncWin.syncNow();
-    expect(syncWin.status.dailyBatchStatus, 'ready');
+    expect(syncWin.status.dailyBatchStatus, isNull);
 
-    // 3. 手机端通过 SSE 实时拉取到同样的路线、旧库排程以及当天 10 张新卡；朋友账号完全隔离
-    await _waitUntil(() => ReviewRepository(dbPhone, now: () => fixedNow).todayStats().batchReady);
+    // 3. 手机端通过 SSE 实时拉取到同样的路线与旧库排程（无自动生成的每日新卡）；朋友账号完全隔离
+    await _waitUntil(() =>
+        LearningRepository(dbPhone, now: () => fixedNow).progress()?.behindDays == 2 &&
+        DeckRepository(dbPhone, now: () => fixedNow).decks().length == 1);
     final phoneStats = ReviewRepository(dbPhone, now: () => fixedNow).todayStats();
-    expect(phoneStats.newTotal, kDailyNewCards);
-    expect(LearningRepository(dbPhone, now: () => fixedNow).progress()?.behindDays, 2);
-    expect(DeckRepository(dbPhone, now: () => fixedNow).decks().length, greaterThanOrEqualTo(2));
+    expect(phoneStats.batchReady, isFalse);
+    expect(phoneStats.newTotal, 0);
+    expect(DeckRepository(dbPhone, now: () => fixedNow).decks().single.id, 'old-deck-1');
     expect(LearningRepository(dbFriend, now: () => fixedNow).selection(), isNull);
     expect(DeckRepository(dbFriend, now: () => fixedNow).decks(), isEmpty);
 
     Future<Map<String, Object?>> api(SyncController session, String method, String path, {Map<String, Object?>? body}) =>
         client.jsonRequest(harness.baseUrl, method, path, token: session.activeToken!, body: body);
+    // 兼容旧客户端直接调用 ensure 接口时，服务端返回 skipped/disabled，不生成卡片
+    final disabledDaily = await api(syncWin, 'POST', '/v1/daily-cards/ensure');
+    expect(disabledDaily['status'], 'skipped');
+    expect(disabledDaily['error'], 'disabled');
+    expect(disabledDaily['card_ids'], isEmpty);
     final firstDocument = cloudWin.documents().single;
     final reading = {'op_id': 'e2e-reading', 'kind': 'reading_position', 'payload': {
       'library_id': firstDocument.libraryId, 'document_id': firstDocument.fileId, 'anchor': '更新版', 'offset_ratio': 0.4,

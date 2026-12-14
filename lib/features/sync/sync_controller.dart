@@ -133,6 +133,7 @@ class SyncController extends ChangeNotifier {
     DateTime Function()? now,
     this.autoConnect = true,
     bool? autoRetry,
+    this.autoDailyCards = false,
     this.syncLibrary,
     this.syncLibraryChanges,
     this.debounceDuration = const Duration(milliseconds: 150),
@@ -167,6 +168,9 @@ class SyncController extends ChangeNotifier {
   final DateTime Function() _now;
   final bool autoConnect;
   final bool _autoRetry;
+
+  /// 是否允许客户端向云端请求每日自动生成闪卡（默认关闭）。
+  final bool autoDailyCards;
   final void Function(String url, String token, bool Function() isCurrent)? syncLibrary;
   final void Function(String url, String token, bool Function() isCurrent, {String kind, Set<String>? changedDirs})? syncLibraryChanges;
   final Duration debounceDuration;
@@ -272,13 +276,15 @@ class SyncController extends ChangeNotifier {
       }
     }
     if (entities.contains('sync_outbox') && _foreground && _captureBinding() != null) {
-      const dailyTriggers = {'plan_state', 'plan_version', 'postpone'};
-      if (entities.any(dailyTriggers.contains)) {
-        _pendingDailyCheckOnDebounce = true;
+      if (autoDailyCards) {
+        const dailyTriggers = {'plan_state', 'plan_version', 'postpone'};
+        if (entities.any(dailyTriggers.contains)) {
+          _pendingDailyCheckOnDebounce = true;
+        }
       }
       _debounce?.cancel();
       _debounce = Timer(debounceDuration, () {
-        final ensureDaily = _pendingDailyCheckOnDebounce;
+        final ensureDaily = autoDailyCards && _pendingDailyCheckOnDebounce;
         _pendingDailyCheckOnDebounce = false;
         if (_foreground && _captureBinding() != null && db.readyBatch(limit: 1).isNotEmpty) {
           unawaited(syncNow(ensureDailyCards: ensureDaily, includeLibrary: false));
@@ -408,10 +414,11 @@ class SyncController extends ChangeNotifier {
             connection: _syncing ? SyncConnectionState.syncing : SyncConnectionState.connected,
             clearError: true,
           ));
-          // 文档、问答、邀请与学习各有游标。断线重连时即使学习游标没变也全量补拉，并检查当日新卡批次。
+          // 文档、问答、邀请与学习各有游标。断线重连时即使学习游标没变也全量补拉。
           final remoteSeq = (ev.data['seq'] as num?)?.toInt() ?? 0;
           final dayKey = learningDayKey(_now());
-          final needsDailyCheck = _ensuredBatchDayKey != dayKey &&
+          final needsDailyCheck = autoDailyCards &&
+              _ensuredBatchDayKey != dayKey &&
               db.getRecord('card_batch', 'batch-$dayKey') == null &&
               LearningRepository(db, now: _now).progress() != null;
           if (current() && (recovered || remoteSeq > _cursor || db.outboxCount() > 0 || needsDailyCheck)) {
@@ -588,7 +595,7 @@ class SyncController extends ChangeNotifier {
       resetHeld: includeLibrary,
       scheduleRetry: true,
     );
-    if (!ok || !ensureDailyCards || !_isCurrent(binding)) return;
+    if (!ok || !ensureDailyCards || !autoDailyCards || !_isCurrent(binding)) return;
     await _ensureDailyCardsLane(binding);
   }
 
@@ -939,8 +946,9 @@ class SyncController extends ChangeNotifier {
     }
   }
 
-  /// 手动重试当日新卡生成（模型超时或结构错误后由用户触发）。
+  /// 手动重试当日新卡生成（仅在显式开启 [autoDailyCards] 时生效）。
   Future<DailyBatchStatus?> retryDailyCards() async {
+    if (!autoDailyCards) return null;
     final binding = _captureBinding();
     if (binding == null) return null;
     _ensuredBatchDayKey = null;

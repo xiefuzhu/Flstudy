@@ -111,7 +111,6 @@ class _TodayPageState extends ConsumerState<TodayPage> {
   @override
   Widget build(BuildContext context) {
     final st = ref.watch(learningControllerProvider);
-    final syncStatus = ref.watch(syncStatusProvider);
     final ctl = ref.read(learningControllerProvider.notifier);
     final theme = FluentTheme.of(context);
     final pageBg = theme.scaffoldBackgroundColor;
@@ -161,8 +160,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     final day = st.currentDay!;
     final cardStats = st.cardStats;
     final studiedToday = cardStats?.studiedToday ?? 0;
-    final todayCardTotal = cardStats?.totalToday(postponedToday: progress.postponedToday) ??
-        (progress.postponedToday ? 0 : kDailyNewCards);
+    final todayCardTotal = cardStats?.totalToday(postponedToday: progress.postponedToday) ?? 0;
     final extraTotal = cardStats?.extraTotal ?? 0;
     final oldDue = cardStats?.oldDue ?? 0;
 
@@ -202,8 +200,6 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       todayCardTotal: todayCardTotal,
       extraTotal: extraTotal,
       oldDue: oldDue,
-      batchStatus: syncStatus.dailyBatchStatus,
-      batchReady: cardStats?.batchReady ?? false,
       postponedToday: progress.postponedToday,
       codingMinutes: st.codingMinutesToday,
       codingTarget: st.codingTargetMinutes,
@@ -213,7 +209,6 @@ class _TodayPageState extends ConsumerState<TodayPage> {
       nextInterviewDays: st.daysUntilNextInterview,
       nextInterviewTopic: st.nextInterviewDay?.interview,
       onTapFlashcards: () => ref.read(learningNavProvider.notifier).openReview(),
-      onRetryDailyBatch: () => ref.read(syncControllerProvider).retryDailyCards(),
       onTapCoding: () => setState(() => _showCodingTools = !_showCodingTools),
       onTapAlgorithm: () => ref.read(learningNavProvider.notifier).selectTab(LearningTab.growth),
       onTapInterview: () => ref.read(learningNavProvider.notifier).selectTab(LearningTab.growth),
@@ -385,8 +380,6 @@ class _StatsGrid extends StatelessWidget {
     required this.todayCardTotal,
     required this.extraTotal,
     required this.oldDue,
-    required this.batchStatus,
-    required this.batchReady,
     required this.postponedToday,
     required this.codingMinutes,
     required this.codingTarget,
@@ -396,7 +389,6 @@ class _StatsGrid extends StatelessWidget {
     required this.nextInterviewDays,
     required this.nextInterviewTopic,
     required this.onTapFlashcards,
-    required this.onRetryDailyBatch,
     required this.onTapCoding,
     required this.onTapAlgorithm,
     required this.onTapInterview,
@@ -406,8 +398,6 @@ class _StatsGrid extends StatelessWidget {
   final int todayCardTotal;
   final int extraTotal;
   final int oldDue;
-  final String? batchStatus;
-  final bool batchReady;
   final bool postponedToday;
   final int codingMinutes;
   final int codingTarget;
@@ -417,7 +407,6 @@ class _StatsGrid extends StatelessWidget {
   final int? nextInterviewDays;
   final String? nextInterviewTopic;
   final VoidCallback onTapFlashcards;
-  final VoidCallback onRetryDailyBatch;
   final VoidCallback onTapCoding;
   final VoidCallback onTapAlgorithm;
   final VoidCallback onTapInterview;
@@ -438,12 +427,12 @@ class _StatsGrid extends StatelessWidget {
       _StatTile(
         title: '今日已背',
         value: showPostponedOnly ? '推迟' : '$studiedToday / $todayCardTotal',
-        subtitle: batchStatus == 'failed' && !batchReady ? '生成失败，点击重试' : flashcardSub,
+        subtitle: flashcardSub,
         progress: showPostponedOnly
             ? null
             : (todayCardTotal == 0 ? 0 : (studiedToday / todayCardTotal).clamp(0.0, 1.0)),
         progressColor: res.systemFillColorSuccess,
-        onTap: batchStatus == 'failed' && !batchReady ? onRetryDailyBatch : onTapFlashcards,
+        onTap: onTapFlashcards,
       ),
       _StatTile(
         title: '独立编码时间',

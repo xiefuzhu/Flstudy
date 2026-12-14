@@ -36,6 +36,8 @@ export function loadConfig(env = process.env) {
     modelTimeoutMs: int('MODEL_TIMEOUT_MS', 60000),
     modelRetries: int('MODEL_RETRIES', 2, 0, 16),
     pairCodeTtlMinutes: int('PAIR_CODE_TTL_MINUTES', 10),
+    /** 是否启用云端每日自动生成闪卡（默认关闭，仅在 AUTO_DAILY_CARDS=true/1 时开启）。 */
+    autoDailyCards: env.AUTO_DAILY_CARDS === 'true' || env.AUTO_DAILY_CARDS === '1',
     /** 每日出卡检查间隔，04:00 换日后为各账号预生成当天新卡。 */
     dailyCheckIntervalMs: int('DAILY_CHECK_INTERVAL_MS', 60000),
     sseHeartbeatMs: int('SSE_HEARTBEAT_MS', 25000),

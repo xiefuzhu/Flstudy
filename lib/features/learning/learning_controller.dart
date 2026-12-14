@@ -378,7 +378,7 @@ class LearningController extends Notifier<LearningState> {
     if (sel == null || day == null) return;
     if (!state.canStudy || !day.todos.any((t) => t.id == todo.id) || !stillCurrent(state)) return;
     if (todo.category == TodoCategory.flashcard) {
-      ref.read(noticeProvider.notifier).show('「${todo.title}」由闪卡进度自动勾选，完成今日新卡与到期旧卡后自动打勾');
+      ref.read(noticeProvider.notifier).show('「${todo.title}」由闪卡进度自动勾选，清空到期旧卡后自动打勾');
       return;
     }
     final next = !(state.todoDone[todo.id] ?? false);

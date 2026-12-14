@@ -232,13 +232,14 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
     final counts = deckRepo.cardCounts();
     final cards = deckRepo.cards(deckId: _selectedDeckId, query: _search, offset: _page * _pageSize, limit: _pageSize + 1);
     final hasNext = cards.length > _pageSize;
-    final syncStatus = ref.watch(syncStatusProvider);
     final theme = FluentTheme.of(context);
     final pageBg = theme.scaffoldBackgroundColor;
     final muted = theme.resources.textFillColorSecondary;
 
-    final newTotal = stats == null || stats.newTotal == 0 ? kDailyNewCards : stats.newTotal;
+    final batchReady = stats?.batchReady == true;
+    final newTotal = stats?.newTotal ?? 0;
     final newLearned = stats?.newLearned ?? 0;
+    final studiedToday = stats?.studiedToday ?? 0;
     final extraTotal = stats?.extraTotal ?? 0;
     final extraLearned = stats?.extraLearned ?? 0;
     final oldDue = stats?.oldDue ?? 0;
@@ -269,10 +270,10 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                         Text('今日闪卡复习', style: theme.typography.subtitle?.copyWith(fontWeight: FontWeight.w700)),
                         const SizedBox(height: 4),
                         Text(
-                          '今日新卡：$newLearned / $newTotal${stats?.batchReady == true ? '（已准备）' : '（等待准备）'}'
-                          '${extraTotal > 0 ? ' · 追加卡：$extraLearned / $extraTotal' : ''}'
-                          '${manualNew > 0 ? ' · 自建待学：$manualNew 张' : ''}'
-                          ' · 旧卡到期：$oldDue 张',
+                          '${batchReady && newTotal > 0 ? '今日新卡：$newLearned / $newTotal · ' : '今日已背：$studiedToday 张 · '}'
+                          '${extraTotal > 0 ? '追加卡：$extraLearned / $extraTotal · ' : ''}'
+                          '${manualNew > 0 ? '自建待学：$manualNew 张 · ' : ''}'
+                          '旧卡到期：$oldDue 张',
                           style: theme.typography.body?.copyWith(fontSize: 13, color: muted),
                         ),
                       ],
@@ -285,11 +286,6 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
                           onPressed: () => ref.read(learningNavProvider.notifier).openReview(),
                           child: const Text('开始今日复习'),
                         ),
-                        if (syncStatus.isBound && stats?.batchReady != true)
-                          Button(
-                            onPressed: () => ref.read(syncControllerProvider).retryDailyCards(),
-                            child: const Text('获取今日新卡'),
-                          ),
                         Button(
                           onPressed: _importBackup,
                           child: const Text('导入旧库备份'),
@@ -372,7 +368,7 @@ class _FlashcardsPageState extends ConsumerState<FlashcardsPage> {
               borderRadius: BorderRadius.circular(8),
               child: Center(
                 child: Text(
-                  _page > 0 ? '本页卡片已移除，请返回上一页' : _search.isNotEmpty ? '没有匹配的卡片' : '暂无闪卡。可以导入 mc00Flash 备份、手动新建卡片，或绑定服务等待每日 04:00 新卡生成。',
+                  _page > 0 ? '本页卡片已移除，请返回上一页' : _search.isNotEmpty ? '没有匹配的卡片' : '暂无闪卡。可以导入 mc00Flash 备份、手动新建卡片，或使用右侧 AI 助手生成闪卡。',
                   style: theme.typography.body?.copyWith(fontSize: 13, color: muted),
                   textAlign: TextAlign.center,
                 ),
