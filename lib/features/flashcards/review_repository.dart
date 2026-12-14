@@ -46,17 +46,13 @@ class TodayCardStats {
     return dailyRem + extraRem + manualNew + oldDue;
   }
 
-  /// 今日应背卡片总计（今日已背 + 今日剩余待背）；空白未出卡且未推迟时回退默认每日目标。
-  int totalToday({required bool postponedToday}) {
-    final total = studiedToday + remainingToday;
-    if (total == 0 && !postponedToday && !batchReady) return kDailyNewCards;
-    return total;
-  }
+  /// 今日应背卡片总计（今日已背 + 今日剩余待背）。
+  int totalToday({required bool postponedToday}) => studiedToday + remainingToday;
 
-  /// 「闪卡学习与抽背」类 Todo 是否自动完成：当天新卡学完且到期旧卡清零。
-  /// 推迟当天不生成新卡，只要求旧卡清零；批次未到时不判定完成。
+  /// 「闪卡学习与抽背」类 Todo 是否自动完成：
+  /// 若当日存在已生成的每日批次则要求新卡学完且到期旧卡清零；否则仅要求到期旧卡清零。
   bool flashcardTodoDone({required bool postponedToday}) {
-    final newDone = batchReady ? newLearned >= newTotal : postponedToday;
+    final newDone = batchReady ? newLearned >= newTotal : true;
     return newDone && oldDue == 0;
   }
 }

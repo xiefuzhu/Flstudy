@@ -272,11 +272,12 @@ void main() {
     });
 
     test('今日已背统计涵盖新背与旧卡复习，按卡片去重并在学习步骤完成前不提前计入', () {
-      // 无批次且无卡片时：非推迟回退默认目标 10，推迟时总计为 0
+      // 无批次且无卡片时：总计为 0，且无到期旧卡时闪卡 Todo 自动视为完成
       var st = reviews.todayStats();
       expect(st.studiedToday, 0);
-      expect(st.totalToday(postponedToday: false), kDailyNewCards);
+      expect(st.totalToday(postponedToday: false), 0);
       expect(st.totalToday(postponedToday: true), 0);
+      expect(st.flashcardTodoDone(postponedToday: false), isTrue);
 
       // 创建 1 张手动新卡 + 1 张到期旧卡（无每日批次）
       final manual = decks.saveCard(deckId: 'd', front: 'M1', back: 'A1');
@@ -298,6 +299,7 @@ void main() {
       st = reviews.todayStats();
       expect(st.studiedToday, 0);
       expect(st.totalToday(postponedToday: false), 2);
+      expect(st.flashcardTodoDone(postponedToday: false), isFalse);
 
       // 手动新卡首次选「模糊」仍在学习中，不提前计入今日已背
       final sid = reviews.startSession();
@@ -305,6 +307,7 @@ void main() {
       st = reviews.todayStats();
       expect(st.studiedToday, 0);
       expect(st.totalToday(postponedToday: false), 2);
+      expect(st.flashcardTodoDone(postponedToday: false), isFalse);
 
       // 再次选「熟悉」完成学习步骤后，同一张卡只计 1 张
       reviews.submitRating(sessionId: sid, cardId: manual.id, actionToken: 'm-ok', rating: Rating.familiar);
@@ -319,6 +322,7 @@ void main() {
       expect(st.oldDue, 0);
       expect(st.totalToday(postponedToday: false), 2);
       expect(st.totalToday(postponedToday: true), 2);
+      expect(st.flashcardTodoDone(postponedToday: false), isTrue);
 
       // 跨到次日 04:00 新学习日后，昨日记录不计入新一天今日已背
       now = sh(2026, 12, 9, 4, 0);

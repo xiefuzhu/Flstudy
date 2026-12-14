@@ -67,7 +67,7 @@ test('完整后端集成：双账号隔离、实时同步、冲突、并发答�
   const pgInst = await startPostgres();
   // 初始用系统当前时间，以便 scripts/device.mjs 签发的 10 分钟配对码未过期；配对完成后再切固定日期
   const clock = makeClock(new Date());
-  let srv = await startServer({ url: pgInst.url, model: createMockModel(), now: clock, scheduler: false });
+  let srv = await startServer({ url: pgInst.url, model: createMockModel(), now: clock, scheduler: false, autoDailyCards: true });
 
   t.after(async () => {
     await srv?.close().catch(() => {});
@@ -372,7 +372,7 @@ test('完整后端集成：双账号隔离、实时同步、冲突、并发答�
     // 换一个带定时任务的服务实例，时钟定位到 2026-12-23 04:00:05
     await srv.close();
     clock.set(sh(2026, 12, 23, 4, 0, 5));
-    srv = await startServer({ url: pgInst.url, model: createMockModel(), now: clock, scheduler: true, dailyCheckIntervalMs: 60000 });
+    srv = await startServer({ url: pgInst.url, model: createMockModel(), now: clock, scheduler: true, autoDailyCards: true, dailyCheckIntervalMs: 60000 });
     await srv.app.daily.first;
 
     const batches = await srv.app.pool.query('SELECT account_id, status, jsonb_array_length(card_ids) AS n FROM daily_batches WHERE day_key=20261223 ORDER BY account_id');
@@ -456,7 +456,7 @@ test('完整后端集成：双账号隔离、实时同步、冲突、并发答�
       },
     };
     clock.set(sh(2026, 12, 24, 4, 0, 5));
-    srv = await startServer({ url: pgInst.url, model: flakyModel, now: clock, scheduler: true, dailyCheckIntervalMs: 60000 });
+    srv = await startServer({ url: pgInst.url, model: flakyModel, now: clock, scheduler: true, autoDailyCards: true, dailyCheckIntervalMs: 60000 });
     await srv.app.daily.first;
 
     // 预生成失败
@@ -469,6 +469,22 @@ test('完整后端集成：双账号隔离、实时同步、冲突、并发答�
     assert.equal(retried.status, 200);
     assert.equal(retried.body.status, 'ready');
     assert.equal(retried.body.card_ids.length, 10);
+  });
+
+  await t.test('默认关闭云端自动生成闪卡：不启动定时任务且 ensure 返回 skipped/disabled', async () => {
+    await srv.close();
+    clock.set(sh(2026, 12, 25, 4, 0, 5));
+    srv = await startServer({ url: pgInst.url, model: createMockModel(), now: clock, scheduler: true, dailyCheckIntervalMs: 60000 });
+    assert.equal(srv.app.daily, null);
+
+    const res = await api(srv.base, 'POST', '/v1/daily-cards/ensure', { token: meDev1.token });
+    assert.equal(res.status, 200);
+    assert.equal(res.body.status, 'skipped');
+    assert.equal(res.body.error, 'disabled');
+    assert.deepEqual(res.body.card_ids, []);
+
+    const batches = await srv.app.pool.query('SELECT * FROM daily_batches WHERE day_key=20261225');
+    assert.equal(batches.rows.length, 0);
   });
 
   await t.test('PostgreSQL 重启后数据保留 & 逻辑备份恢复', async () => {

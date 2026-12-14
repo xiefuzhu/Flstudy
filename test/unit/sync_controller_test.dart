@@ -754,8 +754,10 @@ void main() {
     final sess = rev.startSession();
     rev.submitRating(sessionId: sess, cardId: 'c1', actionToken: 'retry-act-1', rating: Rating.familiar);
 
-    await _waitUntil(() => db.outboxCount() == 0 && server.recordsByAccount['me']?['review_state/c1'] != null);
-    expect(sync.status.connection, SyncConnectionState.connected);
+    await _waitUntil(() =>
+        db.outboxCount() == 0 &&
+        server.recordsByAccount['me']?['review_state/c1'] != null &&
+        sync.status.connection == SyncConnectionState.connected);
     expect(sync.status.lastError, isNull);
   });
 
@@ -770,6 +772,7 @@ void main() {
       now: () => server.now,
       autoConnect: true,
       autoRetry: true,
+      autoDailyCards: true,
       debounceDuration: const Duration(milliseconds: 20),
       retryDelays: const [Duration(milliseconds: 40)],
       dailyRetryDelays: const [Duration(milliseconds: 60), Duration(milliseconds: 60)],
@@ -877,5 +880,43 @@ void main() {
     await _waitUntil(() => sync.status.connection == SyncConnectionState.disconnected);
     expect(sync.status.lastError, contains('心跳超时'));
     await _waitUntil(() => server.sseOpenCount >= 2 && sync.status.connection == SyncConnectionState.connected);
+  });
+
+  test('默认关闭云端自动生成闪卡：配对、选路线、同步与手动调用均不请求 daily-cards/ensure', () async {
+    final db = LearningDatabase.inMemory();
+    final client = SyncClient();
+    final sync = SyncController(
+      db: db,
+      credentials: MemoryCredentialStore(),
+      client: client,
+      aiClient: LearningAiClient(client),
+      now: () => server.now,
+      autoConnect: true,
+      debounceDuration: const Duration(milliseconds: 20),
+    );
+    addTearDown(() {
+      sync.dispose();
+      client.close();
+      db.close();
+    });
+
+    final repo = LearningRepository(db, now: () => server.now);
+    final sampleMd = File('test/fixtures/sample_plan.md').readAsStringSync();
+    final plan = repo.importPlan(sampleMd);
+    repo.selectPlan(plan.id, learningDayKey(server.now));
+
+    await sync.pair(
+      serverUrl: server.baseUrl,
+      code: server.issueCode('me'),
+      deviceName: '电脑',
+      uploadLocalData: true,
+    );
+    await _waitUntil(() => sync.status.connection == SyncConnectionState.connected);
+    await sync.syncNow();
+    final retryRes = await sync.retryDailyCards();
+
+    expect(retryRes, isNull);
+    expect(server.dailyEnsureCallCount, 0);
+    expect(sync.status.dailyBatchStatus, isNull);
   });
 }

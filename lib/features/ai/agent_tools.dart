@@ -447,11 +447,13 @@ class LearningAgentToolkit {
       buf.writeln('- 闪卡卡组（共 ${decks.length} 个）：$summary');
     }
     if (stats != null) {
-      buf.writeln(
-        '- 今日闪卡进度：新卡 ${stats.newLearned}/${stats.newTotal}'
-        '${stats.manualNew > 0 ? "，自建待学 ${stats.manualNew} 张" : ""}'
-        '，到期旧卡待复习 ${stats.oldDue} 张',
-      );
+      final parts = <String>[
+        '今日已背 ${stats.studiedToday} 张',
+        if (stats.batchReady) '新卡 ${stats.newLearned}/${stats.newTotal}',
+        if (stats.manualNew > 0) '自建待学 ${stats.manualNew} 张',
+        '到期旧卡待复习 ${stats.oldDue} 张',
+      ];
+      buf.writeln('- 今日闪卡进度：${parts.join('，')}');
     }
     final libs = ref.read(libraryProvider).libraries;
     if (libs.isEmpty) {

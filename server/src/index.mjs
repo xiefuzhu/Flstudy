@@ -161,7 +161,8 @@ export async function createApp({
   const activity = createLibraryActivity({ pool, onChange: (id) => onChange(id, 'activity') });
 
   const stopListener = await listenForRevocation(pool.options?.connectionString ?? config.databaseUrl, hub, log);
-  const daily = scheduler
+  const dailyEnabled = config.autoDailyCards === true;
+  const daily = scheduler && dailyEnabled
     ? startDailyScheduler({ pool, model: llm, intervalMs: config.dailyCheckIntervalMs, now, retries: config.modelRetries,
         concurrency: batches.limit, run: runDaily, onChange, log })
     : null;
@@ -211,8 +212,12 @@ export async function createApp({
     'POST /v1/shares/invite': async ({ auth, body }) => shares.invite(auth.accountId, body),
     'GET /v1/shares/inbox': async ({ auth, url }) => shares.inbox(auth.accountId, url.searchParams),
     'POST /v1/shares/accept': async ({ auth, body }) => shares.accept(auth.accountId, body),
-    'POST /v1/daily-cards/ensure': async ({ auth }) =>
-      runDaily({ pool, accountId: auth.accountId, now, trigger: 'client', retries: config.modelRetries, onChange, log }),
+    'POST /v1/daily-cards/ensure': async ({ auth }) => {
+      if (!dailyEnabled) {
+        return { day_key: learningDayKey(now()), status: 'skipped', card_ids: [], error: 'disabled' };
+      }
+      return runDaily({ pool, accountId: auth.accountId, now, trigger: 'client', retries: config.modelRetries, onChange, log });
+    },
     'POST /v1/code-review': async ({ auth, body }) => codeReview(auth, body),
     'POST /v1/assistant': async ({ auth, body }) => {
       const ctx = await buildLearningContext(pool, auth.accountId, now());
