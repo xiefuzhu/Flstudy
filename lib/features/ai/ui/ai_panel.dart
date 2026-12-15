@@ -675,7 +675,7 @@ class _PendingActionCard extends StatelessWidget {
           if (action.previewMarkdown != null && action.previewMarkdown!.isNotEmpty) ...[
             const SizedBox(height: 8),
             Expander(
-              header: const Text('预览路线 Markdown', style: TextStyle(fontSize: 12)),
+              header: Text(action.previewLabel, style: const TextStyle(fontSize: 12)),
               content: ConstrainedBox(
                 constraints: const BoxConstraints(maxHeight: 200),
                 child: SingleChildScrollView(

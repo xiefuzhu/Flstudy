@@ -225,6 +225,54 @@ class ReviewController extends Notifier<ReviewSessionState> {
     );
   }
 
+  /// 卡片在复习中途被删除（如 Agent 删除闪卡）时，从当前队列移除；
+  /// 当前卡片被删则切到下一张，队列清空则结束本轮。
+  void removeCards(Set<String> ids) {
+    final sid = state.sessionId;
+    if (sid == null || state.finished || ids.isEmpty) return;
+    if (!state.queue.any(ids.contains)) return;
+    final deckRepo = ref.read(deckRepositoryProvider);
+    final nextQueue = [for (final id in state.queue) if (!ids.contains(id)) id];
+    // 与 submit 一致：跳过此前已被同步删除的队首卡，避免 currentCard 与队首错位导致无法评分。
+    while (nextQueue.isNotEmpty && deckRepo.card(nextQueue.first) == null) {
+      nextQueue.removeAt(0);
+    }
+    final currentRemoved = nextQueue.isEmpty || nextQueue.first != state.queue.first;
+    final reviewRepo = ref.read(reviewRepositoryProvider);
+
+    if (nextQueue.isEmpty) {
+      reviewRepo.finishSession(sid);
+      state = state.copyWith(
+        queue: const [],
+        clearCurrentCard: true,
+        clearCurrentState: true,
+        previews: const {},
+        isFlipped: false,
+        hasRevealed: false,
+        finished: true,
+      );
+      return;
+    }
+    if (!currentRemoved) {
+      state = state.copyWith(queue: nextQueue);
+      return;
+    }
+
+    final nextId = nextQueue.first;
+    _displayed = reviewRepo.snapshot(nextId);
+    state = state.copyWith(
+      queue: nextQueue,
+      currentCard: deckRepo.card(nextId),
+      currentState: _displayed.state,
+      clearCurrentState: _displayed.state == null,
+      previews: reviewRepo.previewRatings(nextId),
+      isFlipped: false,
+      hasRevealed: false,
+      currentActionToken: newId('act'),
+      clearLastRating: true,
+    );
+  }
+
   void endSession() {
     final sid = state.sessionId;
     if (sid != null && !state.finished) {
