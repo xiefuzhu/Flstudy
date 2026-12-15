@@ -9,6 +9,7 @@ import '../../core/atomic_file.dart';
 import '../../core/learning_day.dart';
 import '../../core/paths.dart';
 import '../flashcards/models.dart';
+import '../flashcards/review_controller.dart';
 import '../learning/learning_controller.dart';
 import '../learning/learning_repository.dart';
 import '../learning/plan_import.dart';
@@ -47,6 +48,7 @@ class PendingAgentAction {
     required this.description,
     required this.execute,
     this.previewMarkdown,
+    this.previewLabel = '预览路线 Markdown',
     this.revision,
     this.status = PendingActionStatus.pending,
     this.resultMessage,
@@ -57,6 +59,7 @@ class PendingAgentAction {
   final String title;
   final String description;
   final String? previewMarkdown;
+  final String previewLabel;
   final RouteRevisionPreview? revision;
   final String Function(Ref ref, {Set<int>? approved}) execute;
   final PendingActionStatus status;
@@ -72,6 +75,7 @@ class PendingAgentAction {
         title: title,
         description: description,
         previewMarkdown: previewMarkdown,
+        previewLabel: previewLabel,
         revision: revision,
         execute: execute,
         status: status ?? this.status,
@@ -94,7 +98,7 @@ class ToolExecutionResult {
 /// Flstudy 基础学习 Agent 工具集：
 /// - 只读查询：今日概览、路线详情、闪卡检索（自动执行）
 /// - 轻写操作：创建卡组、批量新增闪卡、勾选/取消今日 Todo（自动执行并回显结果标签）
-/// - 重写操作：生成/导入新路线、修订当前路线、推迟/撤销/暂停/切换路线（先做语法与规则校验，通过后生成待确认卡片）
+/// - 重写操作：生成/导入新路线、修订当前路线、推迟/撤销/暂停/切换路线、删除闪卡（先做语法与规则校验，通过后生成待确认卡片）
 class LearningAgentToolkit {
   static const List<Map<String, dynamic>> toolDefinitions = [
     {
@@ -292,6 +296,24 @@ class LearningAgentToolkit {
             },
           },
           'required': ['cards'],
+        },
+      },
+    },
+    {
+      'type': 'function',
+      'function': {
+        'name': 'delete_flashcards',
+        'description': '删除一张或多张闪卡（重操作：工具先核对卡片，再在界面生成确认卡片，用户点击确认后才删除并移出复习队列；已绑定账号时删除会进入同步队列）。调用前请先用 list_flashcards 获取准确的卡片 ID，原样传入，不要猜测或改写 ID。',
+        'parameters': {
+          'type': 'object',
+          'properties': {
+            'card_ids': {
+              'type': 'array',
+              'items': {'type': 'string'},
+              'description': '要删除的闪卡 ID 列表（来自 list_flashcards，单次最多 50 张）。',
+            },
+          },
+          'required': ['card_ids'],
         },
       },
     },
@@ -499,6 +521,7 @@ class LearningAgentToolkit {
         'list_flashcards' => _listFlashcards(ref, args),
         'create_deck' => _createDeck(ref, args),
         'add_flashcards' => _addFlashcards(ref, args),
+        'delete_flashcards' => _deleteFlashcards(ref, sessionId, call.id, args),
         'set_todo_done' => _setTodoDone(ref, args),
         'import_learning_route' => _importLearningRoute(ref, sessionId, call.id, args),
         'revise_active_route' => _reviseActiveRoute(ref, sessionId, call.id, args),
@@ -882,6 +905,124 @@ class LearningAgentToolkit {
         summary: '已向卡组「${targetDeck.name}」新增 $added 张闪卡${skipped > 0 ? "（跳过 $skipped 张重复）" : ""}',
         isWrite: true,
       ),
+    );
+  }
+
+  static const int _maxDeleteCards = 50;
+
+  static ToolExecutionResult _deleteFlashcards(
+    Ref ref,
+    String sessionId,
+    String callId,
+    Map<String, Object?> args,
+  ) {
+    final rawIds = args['card_ids'];
+    // ID 按原值精确匹配：备份导入可能保留首尾空格，trim 后会命中另一张卡。
+    final ids = <String>{
+      if (rawIds is List)
+        for (final id in rawIds)
+          if (id is String && id.trim().isNotEmpty) id,
+    }.toList();
+    if (ids.isEmpty) {
+      return const ToolExecutionResult(
+        payload: {'status': 'error', 'error': 'card_ids 必须是非空字符串数组，请先用 list_flashcards 查询卡片 ID'},
+        event: AgentToolEvent(toolName: 'delete_flashcards', summary: '删除闪卡失败：未提供卡片 ID', isError: true),
+      );
+    }
+    if (ids.length > _maxDeleteCards) {
+      return const ToolExecutionResult(
+        payload: {'status': 'error', 'error': '单次最多删除 $_maxDeleteCards 张闪卡，请分批删除'},
+        event: AgentToolEvent(
+          toolName: 'delete_flashcards',
+          summary: '删除闪卡失败：超出单次 $_maxDeleteCards 张上限',
+          isError: true,
+        ),
+      );
+    }
+
+    final deckRepo = ref.read(deckRepositoryProvider);
+    final found = <Flashcard>[];
+    final missing = <String>[];
+    for (final id in ids) {
+      final card = deckRepo.card(id);
+      if (card == null) {
+        missing.add(id);
+      } else {
+        found.add(card);
+      }
+    }
+    if (found.isEmpty) {
+      return ToolExecutionResult(
+        payload: {'status': 'error', 'error': '未找到任何匹配的闪卡，请先用 list_flashcards 确认卡片 ID', 'missing_ids': missing},
+        event: const AgentToolEvent(toolName: 'delete_flashcards', summary: '删除闪卡失败：未找到匹配卡片', isError: true),
+      );
+    }
+
+    final deckNames = <String, String>{
+      for (final c in found) c.deckId: deckRepo.deck(c.deckId)?.name ?? c.deckId,
+    };
+    String shorten(String s, int max) {
+      final oneLine = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+      return oneLine.length > max ? '${oneLine.substring(0, max)}…' : oneLine;
+    }
+
+    // 预览需足以独立识别每张卡：同组同题面、长题前缀相同、卡组重名时也能靠 ID/背面/标签区分。
+    final preview = [
+      for (final (i, c) in found.indexed)
+        [
+          '${i + 1}. 卡组「${deckNames[c.deckId]}」（${c.deckId}）· ID ${jsonEncode(c.id)}',
+          '   正面：${shorten(c.front, 200)}',
+          '   背面：${shorten(c.back, 120)}',
+          if (c.tags.isNotEmpty) '   标签：${c.tags.join('、')}',
+        ].join('\n'),
+    ].join('\n');
+    final deckSummary = deckNames.values.take(3).join('、') + (deckNames.length > 3 ? ' 等 ${deckNames.length} 个卡组' : '');
+    final syncNote = ref.read(accountSpaceProvider)?.isBound == true
+        ? '删除操作将进入同步队列，并移出复习队列。'
+        : '将从本机学习库删除，并移出复习队列。';
+    final desc = '将删除 ${found.length} 张闪卡（卡组：$deckSummary）。$syncNote'
+        '${missing.isNotEmpty ? '另有 ${missing.length} 个 ID 未找到，已忽略。' : ''}';
+
+    final pending = PendingAgentAction(
+      id: 'act-$callId-${DateTime.now().microsecondsSinceEpoch}',
+      sessionId: sessionId,
+      title: '删除 ${found.length} 张闪卡',
+      description: desc,
+      previewMarkdown: preview,
+      previewLabel: '待删除闪卡',
+      execute: (r, {approved}) {
+        final repo = r.read(deckRepositoryProvider);
+        if (!identical(repo, deckRepo)) {
+          throw LearningRuleException('账号已切换，请重新生成操作');
+        }
+        // 确认前卡片可能已被编辑、删除或经同步更新；任一变化都要求重新生成，避免误删。
+        for (final c in found) {
+          if (repo.card(c.id)?.sameContent(c) != true) {
+            throw LearningRuleException('闪卡「${shorten(c.front, 24)}」已变化或已被删除，请重新生成操作');
+          }
+        }
+        repo.deleteCards([for (final c in found) c.id]);
+        r.read(learningControllerProvider.notifier).refresh();
+        r.read(reviewControllerProvider.notifier).removeCards({for (final c in found) c.id});
+        return '已删除 ${found.length} 张闪卡';
+      },
+    );
+
+    return ToolExecutionResult(
+      payload: {
+        'status': 'pending_user_confirmation',
+        'to_delete_count': found.length,
+        'cards': [
+          for (final c in found) {'id': c.id, 'deck_id': c.deckId, 'front': c.front},
+        ],
+        if (missing.isNotEmpty) 'missing_ids': missing,
+        'instruction': '已在界面向用户展示删除确认卡片，请提示用户点击卡片上的「确认执行」完成删除。',
+      },
+      event: AgentToolEvent(
+        toolName: 'delete_flashcards',
+        summary: '已准备删除 ${found.length} 张闪卡，等待你确认',
+      ),
+      pendingAction: pending,
     );
   }
 
