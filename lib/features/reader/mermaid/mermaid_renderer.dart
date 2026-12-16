@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/services.dart' show rootBundle;
+import 'package:flutter/services.dart' show MissingPluginException, rootBundle;
 import 'package:path/path.dart' as p;
 import 'package:webview_windows/webview_windows.dart';
 
@@ -122,21 +122,38 @@ class MermaidRenderer {
       _msgSub = ctrl.webMessage.listen(_onMessage);
       await ctrl.loadUrl('https://mermaid.local/render.html');
 
-      await _pageReady!.future.timeout(const Duration(seconds: 10));
+      await _pageReady!.future.timeout(const Duration(seconds: 15));
       _controller = ctrl;
       _initialized = true;
       _initCompleter!.complete(true);
       return true;
+    } on MissingPluginException catch (e) {
+      Log.warn('Mermaid WebView2 plugin unavailable: $e');
+      _unavailable = true;
+      _unavailableReason = '当前运行环境不支持 WebView2 插件';
+      if (!_initCompleter!.isCompleted) _initCompleter!.complete(false);
+      return false;
     } catch (e, st) {
       Log.warn('Mermaid WebView2 init failed: $e\n$st');
-      _unavailable = true;
+      final completer = _initCompleter;
+      _initCompleter = null;
+      await _msgSub?.cancel();
+      _msgSub = null;
       _unavailableReason = 'Mermaid 渲染引擎初始化失败：$e';
-      if (!_initCompleter!.isCompleted) _initCompleter!.complete(false);
+      if (completer != null && !completer.isCompleted) completer.complete(false);
       return false;
     }
   }
 
-  void _onMessage(dynamic msg) {
+  void _onMessage(dynamic raw) {
+    dynamic msg = raw;
+    if (msg is String) {
+      try {
+        msg = jsonDecode(msg);
+      } catch (_) {
+        return;
+      }
+    }
     if (msg is! Map) return;
     if (msg['type'] == 'ready') {
       if (_pageReady != null && !_pageReady!.isCompleted) {
@@ -174,11 +191,11 @@ class MermaidRenderer {
     final job = _queue.removeAt(0);
     _active = job;
 
-    // 5-second timeout per diagram (doc 02 §7).
-    Timer(const Duration(seconds: 5), () {
+    // 12-second timeout per diagram to accommodate complex flowcharts on cold WebView2 start.
+    Timer(const Duration(seconds: 12), () {
       if (_active == job && !job.completer.isCompleted) {
         _active = null;
-        job.completer.complete(const MermaidRenderResult(error: 'Mermaid 渲染超时（5 秒）'));
+        job.completer.complete(const MermaidRenderResult(error: 'Mermaid 渲染超时（12 秒）'));
         _pump();
       }
     });

@@ -4,8 +4,8 @@
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob:; img-src 'self' data: blob:; connect-src 'none';">
 <style>
-  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; }
-  #stage { position: absolute; left: 0; top: 0; }
+  html, body { margin: 0; padding: 0; width: 1280px; height: 900px; background: transparent; overflow: visible; }
+  #stage { position: absolute; left: 0; top: 0; width: 1200px; }
 </style>
 <script src="mermaid.min.js"></script>
 </head>
@@ -16,7 +16,8 @@
   let seq = 0;
   function post(obj) {
     if (window.chrome && window.chrome.webview) {
-      window.chrome.webview.postMessage(JSON.stringify(obj));
+      // WebView2 get_WebMessageAsJson 会自动序列化对象，禁止再次 JSON.stringify 导致双重转义
+      window.chrome.webview.postMessage(obj);
     }
   }
 
@@ -31,7 +32,11 @@
         startOnLoad: false,
         securityLevel: 'strict',
         theme: req.dark ? 'dark' : 'default',
-        fontFamily: 'Microsoft YaHei UI, Segoe UI, sans-serif'
+        fontFamily: 'Microsoft YaHei UI, Segoe UI, sans-serif',
+        htmlLabels: false,
+        flowchart: { htmlLabels: false, useMaxWidth: false },
+        sequence: { useMaxWidth: false },
+        class: { htmlLabels: false }
       });
       const stage = document.getElementById('stage');
       stage.innerHTML = '';
@@ -43,24 +48,35 @@
         post({ id, error: '未生成 SVG' });
         return;
       }
-      // Measure rendered dimensions
-      const rect = svgEl.getBoundingClientRect();
-      let w = Math.ceil(rect.width || parseFloat(svgEl.getAttribute('width')) || 600);
-      let h = Math.ceil(rect.height || parseFloat(svgEl.getAttribute('height')) || 300);
-      if (w < 10) w = 600;
-      if (h < 10) h = 300;
-      svgEl.setAttribute('width', w);
-      svgEl.setAttribute('height', h);
+      // 优先从 viewBox 读取离屏精准尺寸，再回退到 getBoundingClientRect / 属性
+      let w = 0;
+      let h = 0;
+      const vb = svgEl.viewBox && svgEl.viewBox.baseVal;
+      if (vb && vb.width > 0 && vb.height > 0) {
+        w = Math.ceil(vb.width);
+        h = Math.ceil(vb.height);
+      }
+      if (w < 10 || h < 10) {
+        const rect = svgEl.getBoundingClientRect();
+        w = Math.ceil(rect.width || parseFloat(svgEl.getAttribute('width')) || 640);
+        h = Math.ceil(rect.height || parseFloat(svgEl.getAttribute('height')) || 320);
+      }
+      if (w < 10) w = 640;
+      if (h < 10) h = 320;
+      svgEl.setAttribute('width', String(w));
+      svgEl.setAttribute('height', String(h));
+      svgEl.style.maxWidth = 'none';
       if (!svgEl.getAttribute('xmlns')) {
         svgEl.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
       }
       const xml = new XMLSerializer().serializeToString(svgEl);
       const scale = 2;
       const canvas = document.createElement('canvas');
-      canvas.width = w * scale;
-      canvas.height = h * scale;
+      canvas.width = Math.min(w * scale, 4096);
+      canvas.height = Math.min(h * scale, 4096);
+      const drawScale = Math.min(canvas.width / w, canvas.height / h);
       const ctx = canvas.getContext('2d');
-      ctx.scale(scale, scale);
+      ctx.scale(drawScale, drawScale);
 
       const img = new Image();
       img.onload = function() {

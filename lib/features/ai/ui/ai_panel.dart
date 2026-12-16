@@ -3,6 +3,7 @@ import 'dart:collection';
 import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
@@ -53,6 +54,10 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   bool _inputFocused = false;
   bool _refreshingModels = false;
   int _lastHandledDraftNonce = 0;
+  bool _autoScrollToBottom = true;
+  bool _showScrollToBottomBtn = false;
+  bool _programmaticScrolling = false;
+  String? _lastSessionId;
 
   @override
   void initState() {
@@ -61,7 +66,9 @@ class _AiPanelState extends ConsumerState<AiPanel> {
       ref.read(uiStateProvider).aiPanelWidth.clamp(260.0, 720.0),
     );
     _inputFocus.addListener(_onFocusChange);
+    _scrollCtrl.addListener(_onScroll);
     final initState = ref.read(aiControllerProvider);
+    _lastSessionId = initState.session?.id;
     if (initState.draftNonce > 0 && initState.draftInput != null) {
       _lastHandledDraftNonce = initState.draftNonce;
       _applyDraft(initState.draftInput!);
@@ -85,6 +92,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   @override
   void dispose() {
     _inputFocus.removeListener(_onFocusChange);
+    _scrollCtrl.removeListener(_onScroll);
     _inputCtrl.dispose();
     _inputFocus.dispose();
     _scrollCtrl.dispose();
@@ -92,14 +100,66 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     super.dispose();
   }
 
-  void _scrollToBottom() {
+  void _onScroll() {
+    if (_programmaticScrolling || !_scrollCtrl.hasClients) return;
+    final pos = _scrollCtrl.position;
+    final distToBottom = pos.maxScrollExtent - pos.pixels;
+    if (distToBottom <= 40.0) {
+      _autoScrollToBottom = true;
+      if (_showScrollToBottomBtn && mounted) {
+        setState(() => _showScrollToBottomBtn = false);
+      }
+    } else if (distToBottom > 64.0) {
+      _autoScrollToBottom = false;
+      if (!_showScrollToBottomBtn && mounted) {
+        setState(() => _showScrollToBottomBtn = true);
+      }
+    }
+  }
+
+  bool _handleScrollNotification(ScrollNotification notification) {
+    if (_programmaticScrolling) return false;
+    final scrolledUp = (notification is UserScrollNotification && notification.direction == ScrollDirection.forward) ||
+        (notification is ScrollUpdateNotification &&
+            notification.dragDetails != null &&
+            (notification.scrollDelta ?? 0) < 0);
+    if (scrolledUp) {
+      _autoScrollToBottom = false;
+      if (!_showScrollToBottomBtn && mounted && _scrollCtrl.hasClients) {
+        final dist = _scrollCtrl.position.maxScrollExtent - _scrollCtrl.position.pixels;
+        if (dist > 24.0) {
+          setState(() => _showScrollToBottomBtn = true);
+        }
+      }
+    }
+    return false;
+  }
+
+  void _scrollToBottom({bool force = false, bool animate = false}) {
+    if (!force && !_autoScrollToBottom) return;
+    if (force) {
+      _autoScrollToBottom = true;
+      if (_showScrollToBottomBtn && mounted) {
+        setState(() => _showScrollToBottomBtn = false);
+      }
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scrollCtrl.hasClients) {
-        _scrollCtrl.animateTo(
-          _scrollCtrl.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 140),
-          curve: Curves.easeOut,
-        );
+      if (!mounted || !_scrollCtrl.hasClients) return;
+      if (!force && !_autoScrollToBottom) return;
+      final target = _scrollCtrl.position.maxScrollExtent;
+      if (animate) {
+        _programmaticScrolling = true;
+        _scrollCtrl
+            .animateTo(
+              target,
+              duration: const Duration(milliseconds: 160),
+              curve: Curves.easeOut,
+            )
+            .whenComplete(() => _programmaticScrolling = false);
+      } else {
+        _programmaticScrolling = true;
+        _scrollCtrl.jumpTo(target);
+        _programmaticScrolling = false;
       }
     });
   }
@@ -110,7 +170,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final ok = await ensureAiReady(context, ref, requireChat: true);
     if (!ok) return;
     _inputCtrl.clear();
-    _scrollToBottom();
+    _scrollToBottom(force: true);
     await ref.read(aiControllerProvider.notifier).ask(text);
     _scrollToBottom();
   }
@@ -165,6 +225,13 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final ai = ref.watch(aiControllerProvider);
     if (!ai.visible) return const SizedBox.shrink();
 
+    if (ai.session?.id != _lastSessionId) {
+      _lastSessionId = ai.session?.id;
+      _autoScrollToBottom = true;
+      _showScrollToBottomBtn = false;
+      _scrollToBottom(force: true);
+    }
+
     if (ai.draftNonce != _lastHandledDraftNonce && ai.draftInput != null) {
       _lastHandledDraftNonce = ai.draftNonce;
       _applyDraft(ai.draftInput!);
@@ -181,7 +248,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
 
     ref.listen(
-      aiControllerProvider.select((s) => s.streamingContent.length + s.messages.length + s.pendingActions.length),
+      aiControllerProvider.select((s) => s.streamingContent.length + s.streamingReasoning.length + s.messages.length + s.pendingActions.length),
       (_, _) => _scrollToBottom(),
     );
 
@@ -290,123 +357,158 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           ),
 
           Expanded(
-            child: PlatformSelectionArea(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  if (ai.vectorNotice != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
-                      child: InfoBar(
-                        title: const Text('向量检索提示'),
-                        content: Text(ai.vectorNotice!),
-                        severity: InfoBarSeverity.warning,
-                        isLong: true,
-                        action: HyperlinkButton(
-                          onPressed: _openAiSettings,
-                          child: const Text('配置嵌入模型', style: TextStyle(fontSize: 11.5)),
-                        ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (ai.vectorNotice != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 10, 0),
+                    child: InfoBar(
+                      title: const Text('向量检索提示'),
+                      content: Text(ai.vectorNotice!),
+                      severity: InfoBarSeverity.warning,
+                      isLong: true,
+                      action: HyperlinkButton(
+                        onPressed: _openAiSettings,
+                        child: const Text('配置嵌入模型', style: TextStyle(fontSize: 11.5)),
                       ),
                     ),
-
-                  // Message list + Pending confirmation cards (lazy builder + per-item repaint boundary)
-                  Expanded(
-                    child: totalItemCount == 0
-                        ? _EmptyChat(
-                            focusPage: ai.focusPage,
-                            onQuickDraft: _applyDraft,
-                          )
-                        : ListView.builder(
-                            controller: _scrollCtrl,
-                            padding: const EdgeInsets.all(12),
-                            itemCount: totalItemCount,
-                            itemBuilder: (context, index) {
-                              if (index < ai.messages.length) {
-                                final m = ai.messages[index];
-                                return RepaintBoundary(
-                                  child: _MessageBubble(
-                                    message: m,
-                                    toolEvents: m.stableId == null
-                                        ? const []
-                                        : (ai.messageToolEvents[m.stableId!] ?? const []),
-                                    style: style,
-                                    onCitationTap: _jumpCitation,
-                                    onLinkTap: _handleLink,
-                                    onLinkHover: _handleHover,
-                                  ),
-                                );
-                              }
-                              var cursor = index - ai.messages.length;
-                              if (ai.streaming) {
-                                if (cursor == 0) {
-                                  return RepaintBoundary(
-                                    child: _MessageBubble(
-                                      message: ChatMessageModel(
-                                        sessionId: ai.session?.id ?? '',
-                                        role: 'assistant',
-                                        content: ai.streamingContent.isEmpty ? '正在思考并处理…' : ai.streamingContent,
-                                        reasoning: ai.streamingReasoning,
-                                        citations: ai.streamingCitations,
-                                        createdAt: 0,
-                                      ),
-                                      toolEvents: ai.streamingToolEvents,
-                                      style: style,
-                                      streaming: true,
-                                      onCitationTap: _jumpCitation,
-                                      onLinkTap: _handleLink,
-                                      onLinkHover: _handleHover,
-                                    ),
-                                  );
-                                }
-                                cursor--;
-                              }
-                              final act = sessionActions[cursor];
-                              return RepaintBoundary(
-                                child: _PendingActionCard(
-                                  action: act,
-                                  accent: accent,
-                                  dark: dark,
-                                  borderColor: borderColor,
-                                  onConfirm: () async {
-                                    final revision = act.revision;
-                                    if (revision == null) {
-                                      ctl.confirmPendingAction(act.id);
-                                      return;
-                                    }
-                                    final approved = await showRouteRevisionDialog(context, ref, revision);
-                                    if (!mounted || approved == null || !identical(ctl, ref.read(aiControllerProvider.notifier))) return;
-                                    ctl.confirmPendingAction(act.id, approved: approved);
-                                  },
-                                  onCancel: () => ctl.cancelPendingAction(act.id),
-                                ),
-                              );
-                            },
-                          ),
                   ),
 
-                  // Error banner
-                  if (ai.error != null)
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
-                      child: InfoBar(
-                        title: const Text('请求失败'),
-                        content: Text(ai.error!),
-                        severity: InfoBarSeverity.error,
-                        action: Wrap(
-                          spacing: 6,
+                // Message list + Pending confirmation cards (lazy builder + per-item selection/repaint boundary)
+                Expanded(
+                  child: totalItemCount == 0
+                      ? _EmptyChat(
+                          focusPage: ai.focusPage,
+                          onQuickDraft: _applyDraft,
+                        )
+                      : Stack(
                           children: [
-                            Button(onPressed: ctl.retryLast, child: const Text('重试')),
-                            if (ai.errorKind == AiErrorKind.unauthorized)
-                              FilledButton(
-                                onPressed: _openAiSettings,
-                                child: const Text('打开对话模型配置'),
+                            NotificationListener<ScrollNotification>(
+                              onNotification: _handleScrollNotification,
+                              child: ListView.builder(
+                                controller: _scrollCtrl,
+                                padding: const EdgeInsets.all(12),
+                                itemCount: totalItemCount,
+                                itemBuilder: (context, index) {
+                                  if (index < ai.messages.length) {
+                                    final m = ai.messages[index];
+                                    return RepaintBoundary(
+                                      child: PlatformSelectionArea(
+                                        child: _MessageBubble(
+                                          message: m,
+                                          toolEvents: m.stableId == null
+                                              ? const []
+                                              : (ai.messageToolEvents[m.stableId!] ?? const []),
+                                          style: style,
+                                          onCitationTap: _jumpCitation,
+                                          onLinkTap: _handleLink,
+                                          onLinkHover: _handleHover,
+                                        ),
+                                      ),
+                                    );
+                                  }
+                                  var cursor = index - ai.messages.length;
+                                  if (ai.streaming) {
+                                    if (cursor == 0) {
+                                      return RepaintBoundary(
+                                        child: _MessageBubble(
+                                          message: ChatMessageModel(
+                                            sessionId: ai.session?.id ?? '',
+                                            role: 'assistant',
+                                            content: ai.streamingContent.isEmpty ? '正在思考并处理…' : ai.streamingContent,
+                                            reasoning: ai.streamingReasoning,
+                                            citations: ai.streamingCitations,
+                                            createdAt: 0,
+                                          ),
+                                          toolEvents: ai.streamingToolEvents,
+                                          style: style,
+                                          streaming: true,
+                                          onCitationTap: _jumpCitation,
+                                          onLinkTap: _handleLink,
+                                          onLinkHover: _handleHover,
+                                        ),
+                                      );
+                                    }
+                                    cursor--;
+                                  }
+                                  final act = sessionActions[cursor];
+                                  return RepaintBoundary(
+                                    child: _PendingActionCard(
+                                      action: act,
+                                      accent: accent,
+                                      dark: dark,
+                                      borderColor: borderColor,
+                                      onConfirm: () async {
+                                        final revision = act.revision;
+                                        if (revision == null) {
+                                          ctl.confirmPendingAction(act.id);
+                                          return;
+                                        }
+                                        final approved = await showRouteRevisionDialog(context, ref, revision);
+                                        if (!mounted || approved == null || !identical(ctl, ref.read(aiControllerProvider.notifier))) return;
+                                        ctl.confirmPendingAction(act.id, approved: approved);
+                                      },
+                                      onCancel: () => ctl.cancelPendingAction(act.id),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                            if (_showScrollToBottomBtn)
+                              Positioned(
+                                right: 14,
+                                bottom: 12,
+                                child: Tooltip(
+                                  message: '回到底部',
+                                  child: Button(
+                                    key: const ValueKey('ai-scroll-to-bottom-btn'),
+                                    onPressed: () => _scrollToBottom(force: true, animate: true),
+                                    style: ButtonStyle(
+                                      padding: const WidgetStatePropertyAll(
+                                        EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                                      ),
+                                      shape: WidgetStatePropertyAll(
+                                        RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(FluentIcons.chevron_down, size: 11),
+                                        SizedBox(width: 4),
+                                        Text('回到底部', style: TextStyle(fontSize: 11.5)),
+                                      ],
+                                    ),
+                                  ),
+                                ),
                               ),
                           ],
                         ),
+                ),
+
+                // Error banner
+                if (ai.error != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+                    child: InfoBar(
+                      title: const Text('请求失败'),
+                      content: Text(ai.error!),
+                      severity: InfoBarSeverity.error,
+                      action: Wrap(
+                        spacing: 6,
+                        children: [
+                          Button(onPressed: ctl.retryLast, child: const Text('重试')),
+                          if (ai.errorKind == AiErrorKind.unauthorized)
+                            FilledButton(
+                              onPressed: _openAiSettings,
+                              child: const Text('打开对话模型配置'),
+                            ),
+                        ],
                       ),
                     ),
-                ],
-              ),
+                  ),
+              ],
             ),
           ),
 

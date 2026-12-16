@@ -92,7 +92,7 @@ class MdParser {
           }
           end++;
         }
-        final lang = (fence.group(2) ?? '').toLowerCase();
+        final lang = (fence.group(2) ?? '').trim().toLowerCase();
         kind = lang == 'mermaid' ? BlockKind.mermaid : BlockKind.code;
       } else if (_mathOpen.hasMatch(line)) {
         kind = BlockKind.math;
@@ -396,7 +396,7 @@ class MdParser {
         }
         if (text.endsWith('\n')) text = text.substring(0, text.length - 1);
         final run = _rc.run([Seg(_decodeEntities(text), styles: const {SegStyle.code})]);
-        if (lang == 'mermaid') return MermaidNode(run);
+        if (lang?.trim().toLowerCase() == 'mermaid') return MermaidNode(run);
         return CodeNode(lang, run);
       case 'ul' || 'ol':
         final items = <ListItemNode>[];

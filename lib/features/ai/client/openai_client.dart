@@ -293,7 +293,7 @@ class OpenAiClient {
   }) async* {
     final base = normalizeBaseUrl(baseUrl);
     final client = _makeClient();
-    final deadline = DateTime.now().add(const Duration(minutes: 5));
+    final deadline = DateTime.now().add(const Duration(minutes: 15));
     var closed = false;
     void closeClient() {
       if (!closed) {
@@ -324,7 +324,8 @@ class OpenAiClient {
         ..headers['Accept'] = 'text/event-stream'
         ..body = jsonEncode(payload);
 
-      final streamed = await client.send(req).timeout(const Duration(seconds: 10));
+      // 长上下文 prefill 或推理模型首包响应头耗时较长，放宽至 120 秒避免误超时
+      final streamed = await client.send(req).timeout(const Duration(seconds: 120));
       if (streamed.statusCode < 200 || streamed.statusCode >= 300) {
         final errBody = await streamed.stream.bytesToString().timeout(const Duration(seconds: 5), onTimeout: () => '');
         _checkStatus(streamed.statusCode, errBody);
@@ -344,11 +345,10 @@ class OpenAiClient {
         }
         final remaining = deadline.difference(DateTime.now());
         if (remaining <= Duration.zero) {
-          throw const AiException(AiErrorKind.timeout, '生成总时长超过 5 分钟，已超时');
+          throw const AiException(AiErrorKind.timeout, '生成总时长超过 15 分钟，已超时');
         }
-        final stepTimeout = gotFirstChunk
-            ? (remaining < const Duration(seconds: 60) ? remaining : const Duration(seconds: 60))
-            : (remaining < const Duration(seconds: 60) ? remaining : const Duration(seconds: 60));
+        final idleLimit = gotFirstChunk ? const Duration(seconds: 90) : const Duration(seconds: 120);
+        final stepTimeout = remaining < idleLimit ? remaining : idleLimit;
 
         final hasNext = await iter.moveNext().timeout(stepTimeout);
         if (!hasNext) break;

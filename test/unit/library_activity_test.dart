@@ -345,8 +345,13 @@ void main() {
     client.current.addError(const AiException(AiErrorKind.network, '请求失败'));
     await client.current.close();
     await failed;
+    // 报错时不写入持久化历史，但当前会话气泡保留已生成的部分回答避免内容丢失
     expect(repo.listSessions(), isEmpty);
     expect(activity.pending(), isEmpty);
+    final failedMsgs = container.read(aiControllerProvider).messages;
+    expect(failedMsgs.length, 2);
+    expect(failedMsgs.last.content, contains('部分回答'));
+    expect(failedMsgs.last.content, contains('生成中断：请求失败'));
 
     controller.newChat();
     final done = controller.ask('成功的提问', preRetrieved: []);
@@ -386,8 +391,12 @@ void main() {
     // 1. 新建会话 A 开始流式生成
     final taskA = controller.ask('解释状态机层级结构', preRetrieved: []);
     final streamA = client.streams.last;
-    // 验证 system prompt 引导 AI 主动使用 mermaid 图
-    expect(client.lastMessages.first['content'], contains('mermaid'));
+    // 验证 system prompt 包含 mermaid、禁 text 图、禁 emoji 与简洁约束
+    final sysPrompt = client.lastMessages.first['content'] as String;
+    expect(sysPrompt, contains('mermaid'));
+    expect(sysPrompt, contains('严禁出现任何 Emoji'));
+    expect(sysPrompt, contains('严禁使用 `text` 代码块'));
+    expect(sysPrompt, contains('简洁克制'));
     final sessionA = container.read(aiControllerProvider).session!;
     streamA.add(const ChatDelta(content: '前半段'));
     await _settleStream();

@@ -768,6 +768,11 @@ class _AdaptiveTableViewState extends State<_AdaptiveTableView> {
   final ScrollController _hScroll = ScrollController();
   bool _canScrollLeft = false;
   bool _canScrollRight = false;
+  TableNode? _cachedTable;
+  TextScaler? _cachedScaler;
+  double? _cachedFontSize;
+  String? _cachedFontFamily;
+  ({List<double> minWidths, List<double> idealWidths})? _cachedMeasure;
 
   @override
   void initState() {
@@ -867,7 +872,19 @@ class _AdaptiveTableViewState extends State<_AdaptiveTableView> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final available = constraints.maxWidth.isFinite ? constraints.maxWidth : double.infinity;
-        final measured = _measureColumns(scaler);
+        final fontSize = widget.style.body.fontSize;
+        final fontFamily = widget.style.body.fontFamily;
+        final measured = (_cachedMeasure != null &&
+                identical(_cachedTable, widget.table) &&
+                _cachedScaler == scaler &&
+                _cachedFontSize == fontSize &&
+                _cachedFontFamily == fontFamily)
+            ? _cachedMeasure!
+            : (_cachedMeasure = _measureColumns(scaler));
+        _cachedTable = widget.table;
+        _cachedScaler = scaler;
+        _cachedFontSize = fontSize;
+        _cachedFontFamily = fontFamily;
         final minSum = measured.minWidths.fold<double>(0, (a, b) => a + b);
         final idealSum = measured.idealWidths.fold<double>(0, (a, b) => a + b);
 

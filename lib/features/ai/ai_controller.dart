@@ -147,6 +147,13 @@ class _SessionRun {
   List<ChatCitation> streamingCitations = const [];
   List<AgentToolEvent> streamingToolEvents = const [];
   String? vectorNotice;
+  Timer? _syncTimer;
+  bool _hasSyncedDelta = false;
+
+  void disposeTimer() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+  }
 }
 
 class _SessionErrorSnapshot {
@@ -175,6 +182,7 @@ class AiController extends Notifier<AiPanelState> {
   AiPanelState build() {
     ref.onDispose(() {
       for (final run in _runs.values) {
+        run.disposeTimer();
         run.cancel.cancel();
       }
       _runs.clear();
@@ -370,6 +378,7 @@ class AiController extends Notifier<AiPanelState> {
 
   void _cancelSessionRun(String sessionId) {
     final run = _runs.remove(sessionId);
+    run?.disposeTimer();
     run?.cancel.cancel();
     _sessionErrors.remove(sessionId);
     _unsavedMessages.remove(sessionId);
@@ -562,6 +571,7 @@ class AiController extends Notifier<AiPanelState> {
   void stop() {
     final sess = state.session;
     final run = sess == null ? null : _runs.remove(sess.id);
+    run?.disposeTimer();
     run?.cancel.cancel();
     if (!state.streaming && run == null) return;
     final content = (run?.streamingContent ?? state.streamingContent).trim();
@@ -607,6 +617,40 @@ class AiController extends Notifier<AiPanelState> {
       vectorNotice: run.vectorNotice,
       clearVectorNotice: run.vectorNotice == null,
     );
+  }
+
+  /// 对高频流式 token 做 60ms 节流（首包立即刷新），避免每秒数十次全量 Markdown 重解析导致卡顿攒包。
+  void _scheduleSyncRun(_SessionRun run) {
+    if (!run._hasSyncedDelta) {
+      run._hasSyncedDelta = true;
+      _syncRunToState(run);
+      return;
+    }
+    if (run._syncTimer != null) return;
+    run._syncTimer = Timer(const Duration(milliseconds: 60), () {
+      run._syncTimer = null;
+      if (_isActive(run)) {
+        _syncRunToState(run);
+      }
+    });
+  }
+
+  List<ChatMessageModel> _messagesWithPartialError(_SessionRun run, String errText) {
+    final content = run.streamingContent.trim();
+    final reasoning = run.streamingReasoning.trim();
+    if (content.isEmpty && reasoning.isEmpty) {
+      return List<ChatMessageModel>.of(run.messages);
+    }
+    final partial = ChatMessageModel(
+      stableId: newLibraryActivityId(),
+      sessionId: run.session.id,
+      role: 'assistant',
+      content: content.isEmpty ? '*（生成中断：$errText）*' : '$content\n\n*（生成中断：$errText）*',
+      reasoning: reasoning,
+      citations: run.streamingCitations,
+      createdAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    return [...run.messages, partial];
   }
 
   /// Performs hybrid AI search (used by `search.ai` command palette submode).
@@ -867,9 +911,11 @@ class AiController extends Notifier<AiPanelState> {
    - 每个 Day 必须包含至少一条 Todo，格式严格为 `- Todo标题 | 分钟数(1-600整数) | 类别`（类别仅限：`资料`、`闪卡`、`编码`、`算法`、`验收`、`其他`）
 3. 【知识库引用规则】：
    - 当回答本地知识库文档相关事实且下方提供了文档片段时，在事实后用 `[编号]` 标注出处（如 `[1]`），不要编造未在文档中出现的项目私有 API。
-   - 当用户询问通用学科知识、制定/导入/调整学习计划或制作闪卡时，直接结合专业知识与工具协助完成，简洁清晰，先给结论再给步骤。
-4. 【图表可视化（Mermaid）】：
-   - 当讲解系统架构、模块/类/继承等抽象层级关系、数据结构、状态机流转或调用流程时，主动使用标准 `mermaid` 代码块（如 `flowchart TD`、`flowchart LR`、`classDiagram`、`sequenceDiagram`、`stateDiagram-v2`）绘制简洁清晰的结构图辅助理解。
+   - 当用户询问通用学科知识、制定/导入/调整学习计划或制作闪卡时，直接结合专业知识与工具协助完成。
+4. 【回复风格与格式硬约束】：
+   - **简洁克制**：严格匹配问题复杂度控制篇幅。简单问题一两句话直接给结论，不要把一句话能说清的事拆解成几百字的长篇大论；仅在用户明确要求详细解释或问题确实复杂时再分步骤展开。
+   - **禁止 Emoji**：正文、标题、列表、代码块和图表标签中严禁出现任何 Emoji 表情符号。
+   - **图示统一使用 Mermaid**：当需要绘制系统架构、模块/类/继承层级、数据结构、状态机流转或调用流程时，统一且仅使用标准 `mermaid` 代码块（如 `flowchart TD`、`flowchart LR`、`classDiagram`、`sequenceDiagram`、`stateDiagram-v2`），严禁使用 `text` 代码块或纯文本/ASCII 字符框图画示意图。
    - Mermaid 节点标签若包含括号、冒号、引号等特殊字符，务必用双引号包裹（如 `A["ViewModel (状态层)"]`），避免语法错误。
 
 当前工作台实时快照：
@@ -930,7 +976,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
             }
             run.streamingContent = roundContentBuf.toString();
             run.streamingReasoning = totalReasoningBuf.toString();
-            _syncRunToState(run);
+            _scheduleSyncRun(run);
           }
         } on AiException catch (e) {
           // Graceful fallback if the configured model/gateway does not support `tools`.
@@ -1034,6 +1080,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
       } else {
         _unsavedMessages[session.id] = finalMessages;
       }
+      run.disposeTimer();
       _runs.remove(session.id);
       final nextToolEvents = turnEvents.isEmpty
           ? state.messageToolEvents
@@ -1054,6 +1101,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
       }
     } on AiException catch (e) {
       if (!_isActive(run)) return;
+      run.disposeTimer();
       if (e.kind == AiErrorKind.cancelled) {
         if (state.session?.id == session.id) {
           stop();
@@ -1062,11 +1110,21 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
         }
       } else {
         _runs.remove(session.id);
+        final preservedMessages = _messagesWithPartialError(run, e.message);
         if (state.session?.id == session.id) {
-          state = state.copyWith(streaming: false, error: e.message, errorKind: e.kind);
+          state = state.copyWith(
+            messages: preservedMessages,
+            streaming: false,
+            streamingContent: '',
+            streamingReasoning: '',
+            streamingCitations: const [],
+            streamingToolEvents: const [],
+            error: e.message,
+            errorKind: e.kind,
+          );
         } else {
           _sessionErrors[session.id] = _SessionErrorSnapshot(
-            messages: List<ChatMessageModel>.of(run.messages),
+            messages: preservedMessages,
             error: e.message,
             errorKind: e.kind,
             lastQuestion: q,
@@ -1076,17 +1134,24 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
     } catch (e, st) {
       Log.error('Agent ask failed', e, st);
       if (_isActive(run)) {
+        run.disposeTimer();
         _runs.remove(session.id);
         final errText = '回答生成失败：$e';
+        final preservedMessages = _messagesWithPartialError(run, errText);
         if (state.session?.id == session.id) {
           state = state.copyWith(
+            messages: preservedMessages,
             streaming: false,
+            streamingContent: '',
+            streamingReasoning: '',
+            streamingCitations: const [],
+            streamingToolEvents: const [],
             error: errText,
             errorKind: AiErrorKind.network,
           );
         } else {
           _sessionErrors[session.id] = _SessionErrorSnapshot(
-            messages: List<ChatMessageModel>.of(run.messages),
+            messages: preservedMessages,
             error: errText,
             errorKind: AiErrorKind.network,
             lastQuestion: q,
@@ -1094,6 +1159,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
         }
       }
     } finally {
+      run.disposeTimer();
       if (identical(_runs[session.id], run)) _runs.remove(session.id);
     }
   }
@@ -1101,8 +1167,15 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
   Future<void> retryLast() async {
     final q = state.lastQuestion;
     if (q == null || q.isEmpty) return;
-    if (state.messages.isNotEmpty && state.messages.last.role == 'user') {
-      state = state.copyWith(messages: state.messages.sublist(0, state.messages.length - 1), clearError: true);
+    var msgs = state.messages;
+    if (msgs.isNotEmpty && msgs.last.role == 'assistant' && msgs.last.content.contains('*（生成中断：')) {
+      msgs = msgs.sublist(0, msgs.length - 1);
+    }
+    if (msgs.isNotEmpty && msgs.last.role == 'user') {
+      msgs = msgs.sublist(0, msgs.length - 1);
+    }
+    if (!identical(msgs, state.messages)) {
+      state = state.copyWith(messages: msgs, clearError: true);
     }
     await ask(q);
   }
