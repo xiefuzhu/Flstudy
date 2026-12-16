@@ -181,6 +181,39 @@ void main() {
       );
       expect(await tempDir.list().isEmpty, isTrue);
     });
+
+    test('cleanupStaleInstallers removes installed/older installers and .part leftovers', () async {
+      final tempDir = await Directory.systemTemp.createTemp('flstudy_update_clean_');
+      addTearDown(() => tempDir.delete(recursive: true));
+
+      final oldExe = await File(p.join(tempDir.path, 'Flstudy-0.1.7-windows-x64-setup.exe')).writeAsString('old');
+      final curExe = await File(p.join(tempDir.path, 'Flstudy-0.1.9-windows-x64-setup.exe')).writeAsString('cur');
+      final newerExe = await File(p.join(tempDir.path, 'Flstudy-0.2.0-windows-x64-setup.exe')).writeAsString('new');
+      final partFile = await File(p.join(tempDir.path, 'Flstudy-0.2.0-windows-x64-setup.exe.part')).writeAsString('part');
+      final unrelated = await File(p.join(tempDir.path, 'notes.txt')).writeAsString('keep');
+
+      // 启动清理（当前版本 0.1.9）：删除 <= 0.1.9 与 .part，保留更高版本 0.2.0 和无关文件
+      final removedStartup = await UpdateService.cleanupStaleInstallers(
+        targetDir: tempDir,
+        currentVersion: '0.1.9',
+      );
+      expect(removedStartup, 3);
+      expect(await oldExe.exists(), isFalse);
+      expect(await curExe.exists(), isFalse);
+      expect(await partFile.exists(), isFalse);
+      expect(await newerExe.exists(), isTrue);
+      expect(await unrelated.exists(), isTrue);
+
+      // 下载新版本 0.2.1 前清理：清理其余旧版本安装包（包括 0.2.0）
+      final removedPreDownload = await UpdateService.cleanupStaleInstallers(
+        targetDir: tempDir,
+        currentVersion: '0.1.9',
+        keepFileName: 'Flstudy-0.2.1-windows-x64-setup.exe',
+      );
+      expect(removedPreDownload, 1);
+      expect(await newerExe.exists(), isFalse);
+      expect(await unrelated.exists(), isTrue);
+    });
   });
 
   group('UpdateController state flow', () {

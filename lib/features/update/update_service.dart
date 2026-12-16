@@ -443,4 +443,45 @@ class UpdateService {
       if (await partFile.exists()) await partFile.delete();
     }
   }
+
+  /// 清理更新缓存目录中的过期安装包与未完成 `.part` 残留，返回已删除文件数量。
+  ///
+  /// - 应用启动清理（未传 [keepFileName]）：删除版本号 `<= currentVersion` 的历史安装包与 `.part` 文件，
+  ///   保留尚未安装的更高版本安装包。
+  /// - 下载前清理（传入 [keepFileName]）：仅保留目标文件名（避免旧版本持续堆积），删除其余旧安装包与 `.part` 文件。
+  static Future<int> cleanupStaleInstallers({
+    required Directory targetDir,
+    required String currentVersion,
+    String? keepFileName,
+  }) async {
+    if (!await targetDir.exists()) return 0;
+    final current = SemanticVersion.tryParse(currentVersion);
+    var removed = 0;
+    await for (final entity in targetDir.list(followLinks: false)) {
+      if (entity is! File) continue;
+      final name = p.basename(entity.path);
+      if (keepFileName != null && name == keepFileName) continue;
+      final lower = name.toLowerCase();
+      final isPart = lower.endsWith('.part');
+      final isInstaller = lower.startsWith('flstudy-') &&
+          (lower.endsWith('.exe') || lower.endsWith('.dmg') || lower.endsWith('.apk'));
+      if (!isPart && !isInstaller) continue;
+
+      var shouldDelete = isPart || keepFileName != null;
+      if (!shouldDelete && current != null) {
+        final fileVer = SemanticVersion.tryParse(name);
+        if (fileVer != null && fileVer.compareTo(current) <= 0) {
+          shouldDelete = true;
+        }
+      }
+      if (!shouldDelete) continue;
+      try {
+        await entity.delete();
+        removed++;
+      } catch (_) {
+        // 文件正被安装程序占用时忽略，待下次启动再清理
+      }
+    }
+    return removed;
+  }
 }

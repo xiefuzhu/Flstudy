@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -110,9 +111,11 @@ class UpdateController extends Notifier<UpdateState> {
   }
 
   /// 应用启动后的静默检查：受 `update.autoCheck` 开关与 24 小时冷却约束，网络失败静默不打扰。
+  /// 无论是否开启自动检查，启动时都会异步清理已安装完成的历史安装包缓存。
   Future<void> checkOnStartup({required TargetPlatform platform}) async {
     if (_startupChecked) return;
     _startupChecked = true;
+    unawaited(_cleanupOldInstallers());
 
     final settings = ref.read(settingsProvider);
     if (!settings.autoCheckUpdate) return;
@@ -219,6 +222,20 @@ class UpdateController extends Notifier<UpdateState> {
     state = state.copyWith(bannerDismissed: true);
   }
 
+  Future<void> _cleanupOldInstallers({String? keepFileName}) async {
+    try {
+      final tempRoot = await getTemporaryDirectory();
+      final updateDir = Directory(p.join(tempRoot.path, 'flstudy_updates'));
+      await UpdateService.cleanupStaleInstallers(
+        targetDir: updateDir,
+        currentVersion: AppInfo.version,
+        keepFileName: keepFileName,
+      );
+    } catch (_) {
+      // 测试环境或临时目录不可用时静默跳过
+    }
+  }
+
   /// Windows 端应用内流式下载安装包并校验 SHA-256。
   Future<File?> downloadInstaller() async {
     if (_checking || _launching || state.status == UpdateStatus.downloading) return null;
@@ -243,6 +260,11 @@ class UpdateController extends Notifier<UpdateState> {
       final tempRoot = await getTemporaryDirectory();
       if (!ref.mounted) return null;
       final updateDir = Directory(p.join(tempRoot.path, 'flstudy_updates'));
+      await UpdateService.cleanupStaleInstallers(
+        targetDir: updateDir,
+        currentVersion: AppInfo.version,
+        keepFileName: rel.platformAsset!.name,
+      );
       final file = await ref.read(updateServiceProvider).downloadInstaller(
         rel,
         targetDir: updateDir,
