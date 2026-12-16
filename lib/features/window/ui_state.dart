@@ -80,6 +80,10 @@ class UiState {
   double get todayMainRatio => (get<num>('todayMainRatio') ?? 0.60).toDouble();
   set todayMainRatio(double v) => set('todayMainRatio', v);
 
+  /// 今日页宽屏时，中间统计与 AI 学习助手概览栏是否可见（默认显示）。
+  bool get todaySidePaneVisible => get<bool>('todaySidePaneVisible') ?? true;
+  set todaySidePaneVisible(bool v) => set('todaySidePaneVisible', v);
+
   bool get aiPanelVisible => get<bool>('aiPanelVisible') ?? false;
   set aiPanelVisible(bool v) => set('aiPanelVisible', v);
 

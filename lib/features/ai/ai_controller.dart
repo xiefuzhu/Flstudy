@@ -1,8 +1,14 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui' show Rect;
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../app/learning_navigation.dart';
 import '../../app/providers.dart';
@@ -120,23 +126,95 @@ final chatHistoryRepoProvider = Provider<ChatHistoryRepo>((ref) {
 
 final aiControllerProvider = NotifierProvider<AiController, AiPanelState>(AiController.new);
 
+class _SessionRun {
+  _SessionRun({
+    required this.session,
+    required this.scope,
+    required this.cancel,
+    required this.messages,
+    required this.lastQuestion,
+    this.focusPage,
+  });
+
+  final ChatSessionModel session;
+  final SearchScope scope;
+  final AiCancelToken cancel;
+  final List<ChatMessageModel> messages;
+  final String lastQuestion;
+  final DocLocation? focusPage;
+  String streamingContent = '';
+  String streamingReasoning = '';
+  List<ChatCitation> streamingCitations = const [];
+  List<AgentToolEvent> streamingToolEvents = const [];
+  String? vectorNotice;
+}
+
+class _SessionErrorSnapshot {
+  const _SessionErrorSnapshot({
+    required this.messages,
+    required this.error,
+    required this.errorKind,
+    required this.lastQuestion,
+  });
+
+  final List<ChatMessageModel> messages;
+  final String error;
+  final AiErrorKind errorKind;
+  final String lastQuestion;
+}
+
 class AiController extends Notifier<AiPanelState> {
   AiController({OpenAiClient? client}) : _client = client ?? OpenAiClient();
 
   final OpenAiClient _client;
-  AiCancelToken? _cancel;
+  final Map<String, _SessionRun> _runs = {};
+  final Map<String, _SessionErrorSnapshot> _sessionErrors = {};
+  final Map<String, List<ChatMessageModel>> _unsavedMessages = {};
 
   @override
   AiPanelState build() {
     ref.onDispose(() {
-      _cancel?.cancel();
-      _cancel = null;
+      for (final run in _runs.values) {
+        run.cancel.cancel();
+      }
+      _runs.clear();
+      _sessionErrors.clear();
+      _unsavedMessages.clear();
     });
     final ui = ref.read(uiStateProvider);
     final defScope = ref.read(settingsProvider).defaultScope == 'allLibraries'
         ? SearchScope.allLibraries
         : SearchScope.currentLibrary;
     return AiPanelState(visible: ui.aiPanelVisible, scope: defScope);
+  }
+
+  /// 指定会话是否正在后台生成中。
+  bool isSessionStreaming(String sessionId) => _runs.containsKey(sessionId);
+
+  /// 合并已持久化历史会话与正在后台生成中（含尚未首次落库）的会话列表。
+  List<ChatSessionModel> listSessionsWithActive({String? query}) {
+    final repo = ref.read(chatHistoryRepoProvider);
+    final persisted = repo.listSessions(query: query);
+    final byId = <String, ChatSessionModel>{
+      for (final s in persisted) s.id: s,
+    };
+    final q = query?.trim().toLowerCase() ?? '';
+    for (final run in _runs.values) {
+      if (q.isNotEmpty) {
+        final matchesTitle = run.session.title.toLowerCase().contains(q);
+        final matchesMsg = run.messages.any((m) => m.content.toLowerCase().contains(q));
+        if (!matchesTitle && !matchesMsg) continue;
+      }
+      byId[run.session.id] = run.session;
+    }
+    final merged = byId.values.toList();
+    merged.sort((a, b) {
+      final aActive = _runs.containsKey(a.id);
+      final bActive = _runs.containsKey(b.id);
+      if (aActive != bActive) return aActive ? -1 : 1;
+      return b.updatedAt.compareTo(a.updatedAt);
+    });
+    return merged;
   }
 
   /// Evaluates whether Chat and/or Embedding models are configured (spec 06 §8).
@@ -225,10 +303,10 @@ class AiController extends Notifier<AiPanelState> {
   void setScope(SearchScope scope) => state = state.copyWith(scope: scope);
 
   void newChat({DocLocation? focusPage}) {
-    stop();
     state = state.copyWith(
       clearSession: true,
       messages: const [],
+      streaming: false,
       streamingContent: '',
       streamingReasoning: '',
       streamingCitations: const [],
@@ -241,28 +319,66 @@ class AiController extends Notifier<AiPanelState> {
   }
 
   void loadSession(ChatSessionModel session) {
-    stop();
+    final activeRun = _runs[session.id];
+    if (activeRun != null) {
+      state = state.copyWith(
+        visible: true,
+        session: activeRun.session,
+        messages: List<ChatMessageModel>.of(activeRun.messages),
+        scope: activeRun.scope,
+        streaming: true,
+        streamingContent: activeRun.streamingContent,
+        streamingReasoning: activeRun.streamingReasoning,
+        streamingCitations: activeRun.streamingCitations,
+        streamingToolEvents: List<AgentToolEvent>.of(activeRun.streamingToolEvents),
+        vectorNotice: activeRun.vectorNotice,
+        clearVectorNotice: activeRun.vectorNotice == null,
+        clearError: true,
+        lastQuestion: activeRun.lastQuestion,
+        focusPage: activeRun.focusPage,
+        clearFocusPage: activeRun.focusPage == null,
+      );
+      ref.read(uiStateProvider).aiPanelVisible = true;
+      return;
+    }
+
     final repo = ref.read(chatHistoryRepoProvider);
-    final msgs = repo.loadMessages(session.id);
+    final dbMsgs = repo.loadMessages(session.id);
+    final errSnap = _sessionErrors[session.id];
+    final msgs = errSnap != null
+        ? errSnap.messages
+        : (dbMsgs.isNotEmpty ? dbMsgs : (_unsavedMessages[session.id] ?? const <ChatMessageModel>[]));
     state = state.copyWith(
       visible: true,
       session: session,
       messages: msgs,
       scope: session.scope.all ? SearchScope.allLibraries : SearchScope.currentLibrary,
+      streaming: false,
       streamingContent: '',
       streamingReasoning: '',
       streamingCitations: const [],
       streamingToolEvents: const [],
       clearVectorNotice: true,
-      clearError: true,
+      error: errSnap?.error,
+      errorKind: errSnap?.errorKind,
+      clearError: errSnap == null,
+      lastQuestion: errSnap?.lastQuestion ?? state.lastQuestion,
       clearFocusPage: true,
     );
     ref.read(uiStateProvider).aiPanelVisible = true;
   }
 
+  void _cancelSessionRun(String sessionId) {
+    final run = _runs.remove(sessionId);
+    run?.cancel.cancel();
+    _sessionErrors.remove(sessionId);
+    _unsavedMessages.remove(sessionId);
+  }
+
   void deleteCurrentSession() {
     final sess = state.session;
     if (sess != null) {
+      _cancelSessionRun(sess.id);
       ref.read(chatHistoryRepoProvider).deleteSession(sess.id);
       state = state.copyWith(
         pendingActions: [for (final a in state.pendingActions) if (a.sessionId != sess.id) a],
@@ -272,6 +388,7 @@ class AiController extends Notifier<AiPanelState> {
   }
 
   void deleteSessionById(String sessionId) {
+    _cancelSessionRun(sessionId);
     ref.read(chatHistoryRepoProvider).deleteSession(sessionId);
     state = state.copyWith(
       pendingActions: [for (final a in state.pendingActions) if (a.sessionId != sessionId) a],
@@ -292,15 +409,166 @@ class AiController extends Notifier<AiPanelState> {
     return true;
   }
 
+  /// 生成安全可读的聊天记录导出文件名（`.md`）。
+  static String suggestedExportFileName(ChatSessionModel? session, {DateTime? now}) {
+    final rawTitle = (session?.title ?? '聊天记录').trim();
+    final safe = rawTitle
+        .replaceAll(RegExp(r'[\\/:*?"<>|\r\n]+'), '_')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .replaceAll(RegExp(r'^[.\s_]+|[.\s_]+$'), '');
+    final base = safe.isEmpty ? '聊天记录' : (safe.length > 40 ? safe.substring(0, 40).trim() : safe);
+    final t = (now ?? DateTime.now()).toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final stamp = '${t.year}${two(t.month)}${two(t.day)}-${two(t.hour)}${two(t.minute)}';
+    return 'Flstudy-$base-$stamp.md';
+  }
+
+  /// 将指定聊天会话格式化为可阅读、可再导入知识库的 Markdown 文本。
+  static String formatChatAsMarkdown({
+    ChatSessionModel? session,
+    required List<ChatMessageModel> messages,
+    SearchScope? scope,
+    String streamingContent = '',
+    String streamingReasoning = '',
+    List<ChatCitation> streamingCitations = const [],
+    DateTime? exportedAt,
+  }) {
+    final buf = StringBuffer();
+    final title = (session?.title ?? '').trim().isEmpty ? 'Flstudy 聊天记录' : session!.title.trim();
+    final t = (exportedAt ?? DateTime.now()).toLocal();
+    String two(int n) => n.toString().padLeft(2, '0');
+    final timeText = '${t.year}-${two(t.month)}-${two(t.day)} ${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+    final effectiveAll = scope != null ? scope == SearchScope.allLibraries : (session?.scope.all ?? false);
+
+    buf.writeln('# $title');
+    buf.writeln();
+    buf.writeln('- 导出时间：$timeText');
+    buf.writeln('- 检索范围：${effectiveAll ? '全部库' : '当前库'}');
+    buf.writeln();
+
+    void writeMessage({
+      required String role,
+      required String content,
+      String reasoning = '',
+      List<ChatCitation> citations = const [],
+      int? createdAt,
+      bool inProgress = false,
+    }) {
+      buf.writeln('---');
+      buf.writeln();
+      final roleLabel = role == 'user' ? '用户' : (inProgress ? '助手（生成中）' : '助手');
+      if (createdAt != null && createdAt > 0) {
+        final mt = DateTime.fromMillisecondsSinceEpoch(createdAt).toLocal();
+        final mTime = '${mt.year}-${two(mt.month)}-${two(mt.day)} ${two(mt.hour)}:${two(mt.minute)}:${two(mt.second)}';
+        buf.writeln('## $roleLabel · $mTime');
+      } else {
+        buf.writeln('## $roleLabel');
+      }
+      buf.writeln();
+      if (reasoning.trim().isNotEmpty) {
+        buf.writeln('<details>');
+        buf.writeln('<summary>思考过程</summary>');
+        buf.writeln();
+        buf.writeln(reasoning.trim());
+        buf.writeln();
+        buf.writeln('</details>');
+        buf.writeln();
+      }
+      buf.writeln(content.trim());
+      buf.writeln();
+      if (citations.isNotEmpty) {
+        buf.writeln('**参考出处**');
+        buf.writeln();
+        for (final c in citations) {
+          final loc = [c.libName, c.title, c.breadcrumb].where((e) => e.trim().isNotEmpty).join(' / ');
+          buf.writeln('- [${c.index}] $loc');
+        }
+        buf.writeln();
+      }
+    }
+
+    for (final m in messages) {
+      writeMessage(
+        role: m.role,
+        content: m.content,
+        reasoning: m.reasoning,
+        citations: m.citations,
+        createdAt: m.createdAt,
+      );
+    }
+
+    if (streamingContent.trim().isNotEmpty || streamingReasoning.trim().isNotEmpty) {
+      writeMessage(
+        role: 'assistant',
+        content: streamingContent.trim().isEmpty ? '（正在生成中…）' : streamingContent,
+        reasoning: streamingReasoning,
+        citations: streamingCitations,
+        inProgress: true,
+      );
+    }
+
+    return buf.toString();
+  }
+
+  /// 导出当前聊天记录为 Markdown 文件（Windows/macOS 另存为本地文件，移动端调用系统分享/保存）。
+  Future<String?> exportCurrentChat({Rect? sharePositionOrigin}) async {
+    final cur = state;
+    if (cur.messages.isEmpty && cur.streamingContent.trim().isEmpty && cur.streamingReasoning.trim().isEmpty) {
+      ref.read(noticeProvider.notifier).show('当前对话暂无可导出内容');
+      return null;
+    }
+    final markdown = formatChatAsMarkdown(
+      session: cur.session,
+      messages: cur.messages,
+      scope: cur.scope,
+      streamingContent: cur.streaming ? cur.streamingContent : '',
+      streamingReasoning: cur.streaming ? cur.streamingReasoning : '',
+      streamingCitations: cur.streaming ? cur.streamingCitations : const [],
+    );
+    final fileName = suggestedExportFileName(cur.session);
+    try {
+      if (Platform.isAndroid || Platform.isIOS) {
+        final cacheRoot = await getTemporaryDirectory();
+        final outDir = Directory(p.join(cacheRoot.path, 'flstudy_chat_exports'));
+        await outDir.create(recursive: true);
+        final outPath = p.join(outDir.path, fileName);
+        await File(outPath).writeAsString(markdown, encoding: utf8);
+        await SharePlus.instance.share(
+          ShareParams(
+            title: cur.session?.title ?? '聊天记录',
+            files: [XFile(outPath, mimeType: 'text/markdown')],
+            sharePositionOrigin: sharePositionOrigin,
+          ),
+        );
+        return outPath;
+      }
+      final selected = await FilePicker.saveFile(
+        dialogTitle: '导出聊天记录',
+        fileName: fileName,
+        type: FileType.custom,
+        allowedExtensions: ['md'],
+      );
+      if (selected == null || selected.trim().isEmpty) return null;
+      final outPath = selected.toLowerCase().endsWith('.md') ? selected : '$selected.md';
+      await File(outPath).writeAsString(markdown, encoding: utf8);
+      ref.read(noticeProvider.notifier).show('已导出聊天记录至 $outPath');
+      return outPath;
+    } catch (e) {
+      ref.read(noticeProvider.notifier).show('导出聊天记录失败：$e', isError: true);
+      return null;
+    }
+  }
+
   void stop() {
-    _cancel?.cancel();
-    _cancel = null;
-    if (!state.streaming) return;
     final sess = state.session;
-    final content = state.streamingContent.trim();
-    final reasoning = state.streamingReasoning.trim();
+    final run = sess == null ? null : _runs.remove(sess.id);
+    run?.cancel.cancel();
+    if (!state.streaming && run == null) return;
+    final content = (run?.streamingContent ?? state.streamingContent).trim();
+    final reasoning = (run?.streamingReasoning ?? state.streamingReasoning).trim();
+    final citations = run?.streamingCitations ?? state.streamingCitations;
     final stableId = newLibraryActivityId();
-    final events = List<AgentToolEvent>.of(state.streamingToolEvents);
+    final events = List<AgentToolEvent>.of(run?.streamingToolEvents ?? state.streamingToolEvents);
     state = state.copyWith(
       messages: sess != null && (content.isNotEmpty || reasoning.isNotEmpty || events.isNotEmpty)
           ? [
@@ -311,7 +579,7 @@ class AiController extends Notifier<AiPanelState> {
                 role: 'assistant',
                 content: content.isEmpty ? '*（已停止生成）*' : '$content\n\n*（已停止生成）*',
                 reasoning: reasoning,
-                citations: state.streamingCitations,
+                citations: citations,
                 createdAt: DateTime.now().millisecondsSinceEpoch,
               ),
             ]
@@ -325,8 +593,21 @@ class AiController extends Notifier<AiPanelState> {
     );
   }
 
-  bool _isActive(AiCancelToken cancel) =>
-      ref.mounted && identical(_cancel, cancel) && !cancel.isCancelled;
+  bool _isActive(_SessionRun run) =>
+      ref.mounted && identical(_runs[run.session.id], run) && !run.cancel.isCancelled;
+
+  void _syncRunToState(_SessionRun run) {
+    if (!ref.mounted || state.session?.id != run.session.id) return;
+    state = state.copyWith(
+      streaming: true,
+      streamingContent: run.streamingContent,
+      streamingReasoning: run.streamingReasoning,
+      streamingCitations: run.streamingCitations,
+      streamingToolEvents: List<AgentToolEvent>.of(run.streamingToolEvents),
+      vectorNotice: run.vectorNotice,
+      clearVectorNotice: run.vectorNotice == null,
+    );
+  }
 
   /// Performs hybrid AI search (used by `search.ai` command palette submode).
   Future<HybridSearchResult> hybridSearch(
@@ -373,7 +654,9 @@ class AiController extends Notifier<AiPanelState> {
   Future<void> ask(String question, {DocLocation? focusPage, List<RetrievedChunk>? preRetrieved}) async {
     final q = question.trim();
     if (q.isEmpty) return;
-    if (state.streaming) stop();
+    if (state.session != null && _runs.containsKey(state.session!.id)) {
+      stop();
+    }
 
     setVisible(true);
     final s = ref.read(settingsProvider);
@@ -394,6 +677,7 @@ class AiController extends Notifier<AiPanelState> {
     final nav = ref.read(navigationProvider);
     final curLib = nav.page?.lib ?? (libs.isNotEmpty ? libs.first : null);
     final curVer = nav.page?.version ?? curLib?.defaultVersion;
+    final requestScope = state.scope;
 
     var session = state.session;
     final effectiveFocus = focusPage ?? state.focusPage;
@@ -403,12 +687,20 @@ class AiController extends Notifier<AiPanelState> {
         id: newLibraryActivityId(),
         title: title,
         scope: ChatScope(
-          libId: state.scope == SearchScope.currentLibrary ? curLib?.key : null,
-          versionId: state.scope == SearchScope.currentLibrary ? curVer?.id : null,
-          all: state.scope == SearchScope.allLibraries,
+          libId: requestScope == SearchScope.currentLibrary ? curLib?.key : null,
+          versionId: requestScope == SearchScope.currentLibrary ? curVer?.id : null,
+          all: requestScope == SearchScope.allLibraries,
         ),
         createdAt: now,
         updatedAt: now,
+      );
+    } else {
+      session = ChatSessionModel(
+        id: session.id,
+        title: session.title,
+        scope: session.scope,
+        createdAt: session.createdAt,
+        updatedAt: math.max(session.updatedAt, now),
       );
     }
 
@@ -425,7 +717,16 @@ class AiController extends Notifier<AiPanelState> {
     final updatedMessages = [...priorMessages, userMsg];
 
     final cancel = AiCancelToken();
-    _cancel = cancel;
+    final run = _SessionRun(
+      session: session,
+      scope: requestScope,
+      cancel: cancel,
+      messages: updatedMessages,
+      lastQuestion: q,
+      focusPage: effectiveFocus,
+    );
+    _sessionErrors.remove(session.id);
+    _runs[session.id] = run;
 
     state = state.copyWith(
       session: session,
@@ -474,7 +775,7 @@ class AiController extends Notifier<AiPanelState> {
           }
         }
 
-        if (!_isActive(cancel)) return;
+        if (!_isActive(run)) return;
 
         final retriever = HybridRetriever(
           rgService: ref.read(rgServiceProvider),
@@ -484,7 +785,7 @@ class AiController extends Notifier<AiPanelState> {
         final res = await retriever.retrieve(
           query: retrievalQuery,
           libraries: libs,
-          scope: state.scope,
+          scope: requestScope,
           currentLibrary: curLib,
           currentVersion: curVer,
           currentLang: s.language,
@@ -498,7 +799,7 @@ class AiController extends Notifier<AiPanelState> {
                 libraries: libs,
                 currentLibrary: curLib,
                 currentVersion: curVer,
-                allLibraries: state.scope == SearchScope.allLibraries || curLib == null,
+                allLibraries: requestScope == SearchScope.allLibraries || curLib == null,
               ),
           limit: s.ragTopK.clamp(1, 20),
         );
@@ -506,7 +807,7 @@ class AiController extends Notifier<AiPanelState> {
         vectorNotice = res.vectorNotice;
       }
 
-      if (!_isActive(cancel)) return;
+      if (!_isActive(run)) return;
 
       // 2. Assemble numbered context [1]..[n] respecting contextWindow tier.
       final is500k = s.chatContextWindow == 500000;
@@ -544,10 +845,9 @@ class AiController extends Notifier<AiPanelState> {
         ));
       }
 
-      state = state.copyWith(
-        streamingCitations: citations,
-        vectorNotice: vectorNotice,
-      );
+      run.streamingCitations = citations;
+      run.vectorNotice = vectorNotice;
+      _syncRunToState(run);
 
       // 3. Build Learning Agent system prompt + workspace snapshot + RAG context.
       final workspaceSnapshot = LearningAgentToolkit.buildWorkspaceSnapshot(ref);
@@ -568,6 +868,9 @@ class AiController extends Notifier<AiPanelState> {
 3. 【知识库引用规则】：
    - 当回答本地知识库文档相关事实且下方提供了文档片段时，在事实后用 `[编号]` 标注出处（如 `[1]`），不要编造未在文档中出现的项目私有 API。
    - 当用户询问通用学科知识、制定/导入/调整学习计划或制作闪卡时，直接结合专业知识与工具协助完成，简洁清晰，先给结论再给步骤。
+4. 【图表可视化（Mermaid）】：
+   - 当讲解系统架构、模块/类/继承等抽象层级关系、数据结构、状态机流转或调用流程时，主动使用标准 `mermaid` 代码块（如 `flowchart TD`、`flowchart LR`、`classDiagram`、`sequenceDiagram`、`stateDiagram-v2`）绘制简洁清晰的结构图辅助理解。
+   - Mermaid 节点标签若包含括号、冒号、引号等特殊字符，务必用双引号包裹（如 `A["ViewModel (状态层)"]`），避免语法错误。
 
 当前工作台实时快照：
 $workspaceSnapshot
@@ -615,7 +918,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
             reasoningEffort: s.chatReasoningEffort,
             cancelToken: cancel,
           )) {
-            if (!_isActive(cancel)) return;
+            if (!_isActive(run)) return;
             if (delta.content.isNotEmpty) {
               roundContentBuf.write(delta.content);
             }
@@ -625,10 +928,9 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
             if (delta.toolCalls.isNotEmpty) {
               roundToolCalls.addAll(delta.toolCalls);
             }
-            state = state.copyWith(
-              streamingContent: roundContentBuf.toString(),
-              streamingReasoning: totalReasoningBuf.toString(),
-            );
+            run.streamingContent = roundContentBuf.toString();
+            run.streamingReasoning = totalReasoningBuf.toString();
+            _syncRunToState(run);
           }
         } on AiException catch (e) {
           // Graceful fallback if the configured model/gateway does not support `tools`.
@@ -641,7 +943,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
           rethrow;
         }
 
-        if (!_isActive(cancel)) return;
+        if (!_isActive(run)) return;
 
         if (roundToolCalls.isEmpty) {
           finalContentBuf.write(roundContentBuf.toString());
@@ -656,15 +958,13 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
         });
 
         for (final tc in roundToolCalls) {
-          if (!_isActive(cancel)) return;
+          if (!_isActive(run)) return;
           if (tc.name == 'web_search') {
-            state = state.copyWith(
-              streamingContent: roundContentBuf.isEmpty ? '正在委托联网模型搜集资料…' : roundContentBuf.toString(),
-            );
+            run.streamingContent = roundContentBuf.isEmpty ? '正在委托联网模型搜集资料…' : roundContentBuf.toString();
+            _syncRunToState(run);
           } else if (tc.name == 'save_library_documents') {
-            state = state.copyWith(
-              streamingContent: roundContentBuf.isEmpty ? '正在将资料写入文档库并刷新目录…' : roundContentBuf.toString(),
-            );
+            run.streamingContent = roundContentBuf.isEmpty ? '正在将资料写入文档库并刷新目录…' : roundContentBuf.toString();
+            _syncRunToState(run);
           }
           final res = await LearningAgentToolkit.execute(
             ref: ref,
@@ -673,7 +973,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
             client: _client,
             cancelToken: cancel,
           );
-          if (!_isActive(cancel)) return;
+          if (!_isActive(run)) return;
           if (res.event != null) {
             turnEvents.add(res.event!);
           }
@@ -682,12 +982,11 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
               pendingActions: [...state.pendingActions, res.pendingAction!],
             );
           }
-          state = state.copyWith(
-            streamingToolEvents: List<AgentToolEvent>.of(turnEvents),
-            streamingContent: roundContentBuf.isEmpty
-                ? (tc.name == 'web_search' ? '已获取联网资料，正在整理回复…' : '已执行 ${tc.name}，正在整理结果…')
-                : roundContentBuf.toString(),
-          );
+          run.streamingToolEvents = List<AgentToolEvent>.of(turnEvents);
+          run.streamingContent = roundContentBuf.isEmpty
+              ? (tc.name == 'web_search' ? '已获取联网资料，正在整理回复…' : '已执行 ${tc.name}，正在整理结果…')
+              : roundContentBuf.toString();
+          _syncRunToState(run);
           apiMessages.add({
             'role': 'tool',
             'tool_call_id': tc.id,
@@ -701,7 +1000,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
         }
       }
 
-      if (!_isActive(cancel)) return;
+      if (!_isActive(run)) return;
       var content = finalContentBuf.toString().trim();
       final reasoning = totalReasoningBuf.toString().trim();
       if (content.isEmpty && turnEvents.isNotEmpty) {
@@ -711,6 +1010,7 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
         throw const AiException(AiErrorKind.invalidResponse, '模型未返回回答');
       }
       final assistantStableId = newLibraryActivityId();
+      final completedAt = math.max(now + 1, DateTime.now().millisecondsSinceEpoch);
       final assistantMsg = ChatMessageModel(
         stableId: assistantStableId,
         sessionId: session.id,
@@ -718,41 +1018,83 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
         content: content,
         reasoning: reasoning,
         citations: citations,
-        createdAt: math.max(now + 1, DateTime.now().millisecondsSinceEpoch),
+        createdAt: completedAt,
       );
+      final completedSession = ChatSessionModel(
+        id: session.id,
+        title: session.title,
+        scope: session.scope,
+        createdAt: session.createdAt,
+        updatedAt: completedAt,
+      );
+      final finalMessages = [...run.messages, assistantMsg];
       if (ref.read(settingsProvider).saveHistory) {
-        history?.addCompletedTurn(session, userMsg, assistantMsg);
+        history?.addCompletedTurn(completedSession, userMsg, assistantMsg);
         ref.read(syncControllerProvider).onLibraryChanged(kind: 'activity');
-      }
-      state = state.copyWith(
-        messages: [...state.messages, assistantMsg],
-        messageToolEvents: turnEvents.isEmpty
-            ? state.messageToolEvents
-            : {...state.messageToolEvents, assistantStableId: List<AgentToolEvent>.of(turnEvents)},
-        streaming: false,
-        streamingContent: '',
-        streamingReasoning: '',
-        streamingCitations: const [],
-        streamingToolEvents: const [],
-      );
-    } on AiException catch (e) {
-      if (!_isActive(cancel)) return;
-      if (e.kind == AiErrorKind.cancelled) {
-        stop();
       } else {
-        state = state.copyWith(streaming: false, error: e.message, errorKind: e.kind);
+        _unsavedMessages[session.id] = finalMessages;
+      }
+      _runs.remove(session.id);
+      final nextToolEvents = turnEvents.isEmpty
+          ? state.messageToolEvents
+          : {...state.messageToolEvents, assistantStableId: List<AgentToolEvent>.of(turnEvents)};
+      if (state.session?.id == session.id) {
+        state = state.copyWith(
+          session: completedSession,
+          messages: finalMessages,
+          messageToolEvents: nextToolEvents,
+          streaming: false,
+          streamingContent: '',
+          streamingReasoning: '',
+          streamingCitations: const [],
+          streamingToolEvents: const [],
+        );
+      } else if (turnEvents.isNotEmpty) {
+        state = state.copyWith(messageToolEvents: nextToolEvents);
+      }
+    } on AiException catch (e) {
+      if (!_isActive(run)) return;
+      if (e.kind == AiErrorKind.cancelled) {
+        if (state.session?.id == session.id) {
+          stop();
+        } else {
+          _runs.remove(session.id);
+        }
+      } else {
+        _runs.remove(session.id);
+        if (state.session?.id == session.id) {
+          state = state.copyWith(streaming: false, error: e.message, errorKind: e.kind);
+        } else {
+          _sessionErrors[session.id] = _SessionErrorSnapshot(
+            messages: List<ChatMessageModel>.of(run.messages),
+            error: e.message,
+            errorKind: e.kind,
+            lastQuestion: q,
+          );
+        }
       }
     } catch (e, st) {
       Log.error('Agent ask failed', e, st);
-      if (_isActive(cancel)) {
-        state = state.copyWith(
-          streaming: false,
-          error: '回答生成失败：$e',
-          errorKind: AiErrorKind.network,
-        );
+      if (_isActive(run)) {
+        _runs.remove(session.id);
+        final errText = '回答生成失败：$e';
+        if (state.session?.id == session.id) {
+          state = state.copyWith(
+            streaming: false,
+            error: errText,
+            errorKind: AiErrorKind.network,
+          );
+        } else {
+          _sessionErrors[session.id] = _SessionErrorSnapshot(
+            messages: List<ChatMessageModel>.of(run.messages),
+            error: errText,
+            errorKind: AiErrorKind.network,
+            lastQuestion: q,
+          );
+        }
       }
     } finally {
-      if (_cancel == cancel) _cancel = null;
+      if (identical(_runs[session.id], run)) _runs.remove(session.id);
     }
   }
 

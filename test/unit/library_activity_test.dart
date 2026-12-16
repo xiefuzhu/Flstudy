@@ -362,6 +362,129 @@ void main() {
     );
     expect(activity.pending(), hasLength(2));
   });
+
+  test('切换聊天记录或新建对话不中止当前流式对话，支持并发与无损切回', () async {
+    final client = _ControlledClient();
+    final (container, db, _) = _testContainer(client: client);
+    final controller = container.read(aiControllerProvider.notifier);
+    final repo = ChatHistoryRepo(db);
+
+    // 预置一条已保存的历史会话 B
+    const sessionB = ChatSessionModel(
+      id: 'session-b',
+      title: '历史会话 B',
+      scope: ChatScope(all: false),
+      createdAt: 1000,
+      updatedAt: 1000,
+    );
+    repo.addCompletedTurn(
+      sessionB,
+      const ChatMessageModel(stableId: 'b-u1', sessionId: 'session-b', role: 'user', content: '旧问题', createdAt: 1000),
+      const ChatMessageModel(stableId: 'b-a1', sessionId: 'session-b', role: 'assistant', content: '旧回答', createdAt: 1001),
+    );
+
+    // 1. 新建会话 A 开始流式生成
+    final taskA = controller.ask('解释状态机层级结构', preRetrieved: []);
+    final streamA = client.streams.last;
+    // 验证 system prompt 引导 AI 主动使用 mermaid 图
+    expect(client.lastMessages.first['content'], contains('mermaid'));
+    final sessionA = container.read(aiControllerProvider).session!;
+    streamA.add(const ChatDelta(content: '前半段'));
+    await _settleStream();
+    expect(container.read(aiControllerProvider).streamingContent, '前半段');
+    expect(controller.isSessionStreaming(sessionA.id), isTrue);
+
+    // 2. 切换到历史会话 B：不应中止 A，也不串台到 B
+    controller.loadSession(sessionB);
+    expect(container.read(aiControllerProvider).session?.id, 'session-b');
+    expect(container.read(aiControllerProvider).streaming, isFalse);
+    expect(container.read(aiControllerProvider).messages.map((m) => m.content), ['旧问题', '旧回答']);
+    expect(controller.isSessionStreaming(sessionA.id), isTrue);
+    expect(controller.listSessionsWithActive().map((s) => s.id), contains(sessionA.id));
+
+    // A 在后台继续收到 chunk，B 的 UI 状态不受干扰
+    streamA.add(const ChatDelta(content: '后半段'));
+    await _settleStream();
+    expect(container.read(aiControllerProvider).session?.id, 'session-b');
+    expect(container.read(aiControllerProvider).streamingContent, isEmpty);
+
+    // 3. 切回正在生成中的 A：无缝恢复实时流式内容
+    controller.loadSession(sessionA);
+    expect(container.read(aiControllerProvider).session?.id, sessionA.id);
+    expect(container.read(aiControllerProvider).streaming, isTrue);
+    expect(container.read(aiControllerProvider).streamingContent, '前半段后半段');
+
+    // 4. 在 A 仍在生成时新建对话并发起会话 C；停止 C 不影响 A
+    controller.newChat();
+    final taskC = controller.ask('并发会话 C', preRetrieved: []);
+    final streamC = client.streams.last;
+    streamC.add(const ChatDelta(content: 'C 部分'));
+    await _settleStream();
+    controller.stop();
+    await streamC.close();
+    await taskC;
+    expect(controller.isSessionStreaming(sessionA.id), isTrue);
+
+    // 5. A 在后台完成：即使当前不在 A 页面，也完整落库
+    await streamA.close();
+    await taskA;
+    expect(controller.isSessionStreaming(sessionA.id), isFalse);
+    expect(
+      repo.loadMessages(sessionA.id).map((m) => m.content),
+      ['解释状态机层级结构', '前半段后半段'],
+    );
+  });
+
+  test('聊天记录导出 Markdown 格式化与文件名清理', () {
+    const sess = ChatSessionModel(
+      id: 's1',
+      title: '架构: A/B*分层?',
+      scope: ChatScope(all: true),
+      createdAt: 1700000000000,
+      updatedAt: 1700000001000,
+    );
+    final fileName = AiController.suggestedExportFileName(sess, now: DateTime(2026, 12, 16, 13, 30));
+    expect(fileName, 'Flstudy-架构_ A_B_分层-20261216-1330.md');
+
+    final md = AiController.formatChatAsMarkdown(
+      session: sess,
+      messages: const [
+        ChatMessageModel(
+          sessionId: 's1',
+          role: 'user',
+          content: '画一下分层结构',
+          createdAt: 1700000000000,
+        ),
+        ChatMessageModel(
+          sessionId: 's1',
+          role: 'assistant',
+          content: '```mermaid\nflowchart TD\n  UI --> VM\n```',
+          reasoning: '先理清上下层依赖',
+          citations: [
+            ChatCitation(
+              index: 1,
+              libKey: 'k',
+              libName: '架构文档',
+              versionId: 'v1',
+              page: 'arch.md',
+              anchor: '',
+              title: '总览',
+              breadcrumb: '分层',
+              snippet: '...',
+            ),
+          ],
+          createdAt: 1700000001000,
+        ),
+      ],
+      exportedAt: DateTime(2026, 12, 16, 13, 30, 5),
+    );
+    expect(md, contains('# 架构: A/B*分层?'));
+    expect(md, contains('检索范围：全部库'));
+    expect(md, contains('<summary>思考过程</summary>'));
+    expect(md, contains('先理清上下层依赖'));
+    expect(md, contains('```mermaid'));
+    expect(md, contains('- [1] 架构文档 / 总览 / 分层'));
+  });
 }
 
 Future<void> _settleStream() => Future<void>.delayed(Duration.zero);
@@ -445,6 +568,8 @@ class _TestLibrary extends LibraryController {
 
 class _ControlledClient extends OpenAiClient {
   late StreamController<ChatDelta> current;
+  final List<StreamController<ChatDelta>> streams = [];
+  List<Map<String, dynamic>> lastMessages = const [];
 
   @override
   Stream<ChatDelta> streamChat({
@@ -458,7 +583,9 @@ class _ControlledClient extends OpenAiClient {
     String? reasoningEffort,
     AiCancelToken? cancelToken,
   }) {
+    lastMessages = messages;
     current = StreamController<ChatDelta>();
+    streams.add(current);
     return current.stream;
   }
 }

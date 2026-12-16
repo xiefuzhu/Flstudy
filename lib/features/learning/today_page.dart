@@ -37,11 +37,20 @@ class _TodayPageState extends ConsumerState<TodayPage> {
   bool _showCodingTools = false;
   final _drafts = <StudyTask, ({String language, String code})>{};
   late double _mainRatio;
+  late bool _sidePaneVisible;
 
   @override
   void initState() {
     super.initState();
-    _mainRatio = ref.read(uiStateProvider).todayMainRatio.clamp(0.35, 0.78);
+    final ui = ref.read(uiStateProvider);
+    _mainRatio = ui.todayMainRatio.clamp(0.35, 0.78);
+    _sidePaneVisible = ui.todaySidePaneVisible;
+  }
+
+  void _toggleSidePane() {
+    final next = !_sidePaneVisible;
+    setState(() => _sidePaneVisible = next);
+    ref.read(uiStateProvider).todaySidePaneVisible = next;
   }
 
   Future<void> _handleAcceptance(LearningState st) async {
@@ -164,13 +173,15 @@ class _TodayPageState extends ConsumerState<TodayPage> {
     final extraTotal = cardStats?.extraTotal ?? 0;
     final oldDue = cardStats?.oldDue ?? 0;
 
-    final header = DayHeader(
+    Widget buildHeader({required bool showSideToggle}) => DayHeader(
       plan: plan,
       progress: progress,
       day: day,
       onOpenCalendar: () => _showCalendarDialog(st),
       onPostpone: () => ctl.stillCurrent(st) && ctl.postponeToday(),
       onUndoPostpone: () => ctl.stillCurrent(st) && ctl.undoPostponeToday(),
+      sidePaneVisible: showSideToggle ? _sidePaneVisible : null,
+      onToggleSidePane: showSideToggle ? _toggleSidePane : null,
     );
 
     final coreCard = AnimatedSwitcher(
@@ -267,6 +278,25 @@ class _TodayPageState extends ConsumerState<TodayPage> {
         builder: (context, constraints) {
           final twoPane = widget.wide && constraints.maxWidth >= 760;
           if (twoPane) {
+            final header = buildHeader(showSideToggle: true);
+            if (!_sidePaneVisible) {
+              return PlatformSelectionArea(
+                child: SingleChildScrollView(
+                  key: const ValueKey('today-main-pane'),
+                  padding: const EdgeInsets.fromLTRB(24, 20, 24, 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      header,
+                      const SizedBox(height: 16),
+                      coreCard,
+                      const SizedBox(height: 14),
+                      codingTools,
+                    ],
+                  ),
+                ),
+              );
+            }
             const dividerWidth = 8.0;
             final usable = math.max(1.0, constraints.maxWidth - dividerWidth);
             final minLeft = math.min(340.0, usable * 0.45);
@@ -338,7 +368,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      header,
+                      buildHeader(showSideToggle: false),
                       const SizedBox(height: 14),
                       coreCard,
                       const SizedBox(height: 14),

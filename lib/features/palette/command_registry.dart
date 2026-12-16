@@ -587,6 +587,21 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
       },
     ),
     AppCommand(
+      id: 'ai.exportChat',
+      category: 'AI',
+      title: '导出当前对话（Markdown）',
+      description: '将当前聊天记录导出为 .md 文件',
+      keywords: ['export', 'chat', 'markdown', 'md', '导出'],
+      isEnabled: (r) {
+        final ai = r.read(aiControllerProvider);
+        return ai.messages.isNotEmpty || ai.streamingContent.trim().isNotEmpty;
+      },
+      run: (ctx, ref) async {
+        ref.read(paletteProvider.notifier).close();
+        await ref.read(aiControllerProvider.notifier).exportCurrentChat();
+      },
+    ),
+    AppCommand(
       id: 'ai.deleteChat',
       category: 'AI',
       title: '删除当前对话',

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
@@ -15,6 +16,7 @@ import '../../learning/widgets/route_revision_dialog.dart';
 import '../../library/models.dart';
 import '../../reader/markdown/md_model.dart';
 import '../../reader/markdown/md_parser.dart';
+import '../../reader/mermaid/mermaid_block.dart';
 import '../../reader/navigation/navigation_controller.dart';
 import '../../reader/render/block_renderer.dart';
 import '../../search/models.dart';
@@ -250,6 +252,20 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                   child: IconButton(
                     icon: const Icon(FluentIcons.add, size: 13),
                     onPressed: () => ctl.newChat(),
+                  ),
+                ),
+                Tooltip(
+                  message: '导出对话（Markdown）',
+                  child: IconButton(
+                    key: const ValueKey('ai-export-chat-button'),
+                    icon: const Icon(FluentIcons.download, size: 13),
+                    onPressed: ai.messages.isEmpty && ai.streamingContent.trim().isEmpty
+                        ? null
+                        : () {
+                            final box = context.findRenderObject() as RenderBox?;
+                            final origin = box == null ? null : (box.localToGlobal(Offset.zero) & box.size);
+                            unawaited(ctl.exportCurrentChat(sharePositionOrigin: origin));
+                          },
                   ),
                 ),
                 Tooltip(
@@ -827,6 +843,9 @@ class _MessageBubble extends StatelessWidget {
       onHover: onLinkHover,
       pageFile: '',
       libDir: '',
+      mermaidBuilder: Platform.isWindows && !streaming
+          ? (src) => MermaidBlock(source: src, style: s)
+          : null,
       citationBuilder: (token, textStyle) {
         final cit = citMap[token];
         if (cit == null) return null;

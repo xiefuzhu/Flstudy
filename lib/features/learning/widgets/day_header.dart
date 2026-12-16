@@ -14,6 +14,8 @@ class DayHeader extends StatelessWidget {
     required this.onOpenCalendar,
     required this.onPostpone,
     required this.onUndoPostpone,
+    this.sidePaneVisible,
+    this.onToggleSidePane,
   });
 
   final PlanVersion plan;
@@ -22,6 +24,8 @@ class DayHeader extends StatelessWidget {
   final VoidCallback onOpenCalendar;
   final VoidCallback onPostpone;
   final VoidCallback onUndoPostpone;
+  final bool? sidePaneVisible;
+  final VoidCallback? onToggleSidePane;
 
   @override
   Widget build(BuildContext context) {
@@ -81,6 +85,21 @@ class DayHeader extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 8),
+            if (onToggleSidePane != null) ...[
+              Tooltip(
+                message: sidePaneVisible == false ? '显示统计与学习助手栏' : '隐藏统计与学习助手栏',
+                child: IconButton(
+                  key: const ValueKey('today-toggle-side-pane-button'),
+                  icon: Icon(
+                    sidePaneVisible == false ? FluentIcons.open_pane : FluentIcons.close_pane,
+                    size: 18,
+                    color: sidePaneVisible == false ? accent : mutedText,
+                  ),
+                  onPressed: onToggleSidePane,
+                ),
+              ),
+              const SizedBox(width: 2),
+            ],
             Tooltip(
               message: '学习日历与路线进度',
               child: IconButton(

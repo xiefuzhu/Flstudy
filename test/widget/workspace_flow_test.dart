@@ -511,6 +511,19 @@ void main() {
     expect(find.byKey(const ValueKey('desktop-rail-settings-btn')), findsOneWidget);
     expect(find.text('今日学习'), findsOneWidget);
 
+    // 宽屏支持手动隐藏与重新展开中间概览栏（统计与 AI 学习助手），并持久化到 UiState
+    expect(find.byKey(const ValueKey('today-side-pane')), findsOneWidget);
+    expect(find.byKey(const ValueKey('today-pane-resize-divider')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('today-toggle-side-pane-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('today-side-pane')), findsNothing);
+    expect(find.byKey(const ValueKey('today-pane-resize-divider')), findsNothing);
+    expect(ui.todaySidePaneVisible, isFalse);
+    await tester.tap(find.byKey(const ValueKey('today-toggle-side-pane-button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('today-side-pane')), findsOneWidget);
+    expect(ui.todaySidePaneVisible, isTrue);
+
     // 切到闪卡并完成一次翻面抽背
     await tester.tap(find.text('闪卡').first);
     await tester.pumpAndSettle();

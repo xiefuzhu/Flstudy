@@ -106,7 +106,7 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
       _inputCtrl.text = mode.initialQuery;
       _inputCtrl.selection = TextSelection.collapsed(offset: _inputCtrl.text.length);
       if (mode.kind == DynamicModeKind.chatHistory) {
-        _sessions = ref.read(chatHistoryRepoProvider).listSessions();
+        _sessions = ref.read(aiControllerProvider.notifier).listSessionsWithActive();
       } else if (mode.kind == DynamicModeKind.symbolSearch) {
         _runSymbolSearch(mode.initialQuery);
       } else if (mode.kind == DynamicModeKind.globalSearch && mode.initialQuery.isNotEmpty) {
@@ -263,7 +263,7 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
         case DynamicModeKind.symbolSearch:
           _searchDebounce?.call(() => _runSymbolSearch(q));
         case DynamicModeKind.chatHistory:
-          setState(() => _sessions = ref.read(chatHistoryRepoProvider).listSessions(query: q));
+          setState(() => _sessions = ref.read(aiControllerProvider.notifier).listSessionsWithActive(query: q));
         case DynamicModeKind.aiSearch:
         case DynamicModeKind.openPage:
         case DynamicModeKind.gotoHeading:
@@ -1125,12 +1125,13 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
   }
 
   List<_PaletteRowItem> _buildChatHistoryItems() {
+    final aiCtl = ref.read(aiControllerProvider.notifier);
     return [
       for (final s in _sessions)
         _PaletteRowItem(
           title: s.title,
           subtitle: DateTime.fromMillisecondsSinceEpoch(s.updatedAt).toLocal().toString().substring(0, 16),
-          badge: s.scope.all ? '全部库' : '当前库',
+          badge: aiCtl.isSessionStreaming(s.id) ? '生成中' : (s.scope.all ? '全部库' : '当前库'),
           onActivate: () {
             ref.read(paletteProvider.notifier).close();
             ref.read(aiControllerProvider.notifier).loadSession(s);
