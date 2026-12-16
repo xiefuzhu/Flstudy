@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/platform_text_menu.dart';
+import '../../app/providers.dart';
 import '../../core/debounce.dart';
 import '../../core/paths.dart';
 import '../ai/ai_controller.dart';
@@ -1132,12 +1133,33 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
           title: s.title,
           subtitle: DateTime.fromMillisecondsSinceEpoch(s.updatedAt).toLocal().toString().substring(0, 16),
           badge: aiCtl.isSessionStreaming(s.id) ? '生成中' : (s.scope.all ? '全部库' : '当前库'),
+          deleteKey: ValueKey('chat-history-delete-${s.id}'),
+          deleteTooltip: '删除对话',
+          onDelete: () => _confirmDeleteSession(s),
           onActivate: () {
             ref.read(paletteProvider.notifier).close();
             ref.read(aiControllerProvider.notifier).loadSession(s);
           },
         ),
     ];
+  }
+
+  void _confirmDeleteSession(ChatSessionModel session) {
+    final streaming = ref.read(aiControllerProvider.notifier).isSessionStreaming(session.id);
+    final msg = streaming
+        ? '会话「${session.title}」正在生成中，删除后将中止生成并仅在本机隐藏该会话，其他设备仍可查看。'
+        : '仅在本机隐藏会话「${session.title}」？其他设备仍可查看该会话。';
+    ref.read(paletteProvider.notifier).pushSubmode(ConfirmSubmode(
+          title: '删除对话',
+          message: msg,
+          confirmLabel: '删除',
+          destructive: true,
+          onConfirm: (_) {
+            ref.read(aiControllerProvider.notifier).deleteSessionById(session.id);
+            ref.read(paletteProvider.notifier).popSubmode();
+            ref.read(noticeProvider.notifier).show('已删除对话');
+          },
+        ));
   }
 
   List<_PaletteRowItem> _buildValidationItems(List<ValidationSummary> summaries, String q) {
@@ -1292,6 +1314,26 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
                       ),
                     ),
                   ],
+                  if (it.onDelete != null) ...[
+                    const SizedBox(width: 4),
+                    Tooltip(
+                      message: it.deleteTooltip ?? '删除',
+                      child: IconButton(
+                        key: it.deleteKey,
+                        style: ButtonStyle(
+                          padding: WidgetStatePropertyAll(
+                            EdgeInsets.all(widget.mobile ? 10 : 5),
+                          ),
+                        ),
+                        icon: Icon(
+                          FluentIcons.delete,
+                          size: widget.mobile ? 15 : 13,
+                          color: theme.resources.textFillColorSecondary,
+                        ),
+                        onPressed: it.onDelete,
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
@@ -1413,6 +1455,9 @@ class _PaletteRowItem {
     this.colorSwatch,
     this.isError = false,
     this.onActivate,
+    this.onDelete,
+    this.deleteTooltip,
+    this.deleteKey,
   });
 
   final String? category;
@@ -1423,6 +1468,9 @@ class _PaletteRowItem {
   final Color? colorSwatch;
   final bool isError;
   final VoidCallback? onActivate;
+  final VoidCallback? onDelete;
+  final String? deleteTooltip;
+  final Key? deleteKey;
 }
 
 class _ChipBtn extends StatelessWidget {

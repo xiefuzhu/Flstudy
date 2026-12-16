@@ -3,7 +3,7 @@
 ; Then compile: iscc /DAppVersion=0.1.3 installer\Flstudy.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.1.10"
+  #define AppVersion "0.1.11"
 #endif
 
 #define AppName "Flstudy"

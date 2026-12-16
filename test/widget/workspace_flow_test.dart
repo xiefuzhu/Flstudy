@@ -12,7 +12,9 @@ import 'package:flstudy/features/flashcards/deck_repository.dart';
 import 'package:flstudy/features/flashcards/models.dart';
 import 'package:flstudy/features/flashcards/review_controller.dart';
 import 'package:flstudy/features/ai/agent_tools.dart';
+import 'package:flstudy/features/ai/ai_controller.dart';
 import 'package:flstudy/features/ai/client/openai_client.dart';
+import 'package:flstudy/features/ai/history/chat_history.dart';
 import 'package:flstudy/features/learning/learning_controller.dart';
 import 'package:flstudy/features/reader/find/find_controller.dart';
 import 'package:flstudy/features/library/models.dart';
@@ -594,6 +596,92 @@ void main() {
     expect(missing.page, isNull);
     expect(missing.error, isNotNull);
     expect(missing.canBack, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('历史对话列表支持逐条删除，聊天面板顶部支持删除当前对话', (tester) async {
+    final (container, tmp, docDb, learnDb, store, uiState) = makeWorkspaceEnv();
+    addTearDown(() {
+      tester.view.reset();
+      container.dispose();
+      store.dispose();
+      uiState.dispose();
+      docDb.close();
+      learnDb.close();
+      tmp.deleteSync(recursive: true);
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+
+    final repo = container.read(chatHistoryRepoProvider);
+    final s1 = ChatSessionModel(
+      id: 'sess-keep',
+      title: 'Java 并发锁',
+      scope: const ChatScope(all: false),
+      createdAt: 1700000000000,
+      updatedAt: 1700000001000,
+    );
+    final s2 = ChatSessionModel(
+      id: 'sess-del',
+      title: '待删除的旧对话',
+      scope: const ChatScope(all: true),
+      createdAt: 1700000002000,
+      updatedAt: 1700000003000,
+    );
+    repo.addCompletedTurn(
+      s1,
+      ChatMessageModel(sessionId: s1.id, role: 'user', content: 'Q1', createdAt: 1700000000500),
+      ChatMessageModel(sessionId: s1.id, role: 'assistant', content: 'A1', createdAt: 1700000001000),
+    );
+    repo.addCompletedTurn(
+      s2,
+      ChatMessageModel(sessionId: s2.id, role: 'user', content: 'Q2', createdAt: 1700000002500),
+      ChatMessageModel(sessionId: s2.id, role: 'assistant', content: 'A2', createdAt: 1700000003000),
+    );
+
+    container.read(aiControllerProvider.notifier).loadSession(s1);
+
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const FlDocApp(platform: TargetPlatform.windows),
+    ));
+    await tester.pumpAndSettle();
+
+    // 1. 打开历史对话列表，点击第二条记录右侧的删除按钮，不误打开该会话
+    await tester.tap(find.byKey(const ValueKey('ai-history-chat-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('待删除的旧对话'), findsOneWidget);
+    expect(find.byKey(const ValueKey('chat-history-delete-sess-del')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('chat-history-delete-sess-del')));
+    await tester.pumpAndSettle();
+    expect(find.text('删除对话 >'), findsOneWidget);
+    expect(find.textContaining('待删除的旧对话'), findsOneWidget);
+    expect(container.read(aiControllerProvider).session?.id, 'sess-keep');
+
+    // 确认删除后自动回到历史列表并实时刷新，剩余 s1
+    await tester.tap(find.widgetWithText(FilledButton, '删除'));
+    await tester.pumpAndSettle();
+    expect(find.text('待删除的旧对话'), findsNothing);
+    expect(find.text('历史对话 >'), findsOneWidget);
+    expect(repo.listSessions().map((s) => s.id), ['sess-keep']);
+
+    // 关闭历史对话浮层，并等待右上角提示条自动消失后再点击顶部删除按钮
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+
+    // 2. 点击聊天面板顶部「删除当前对话」按钮并确认
+    await tester.tap(find.byKey(const ValueKey('ai-delete-chat-button')));
+    await tester.pumpAndSettle();
+    expect(find.text('删除当前对话'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('ai-delete-chat-confirm')));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    expect(container.read(aiControllerProvider).session, isNull);
+    expect(container.read(aiControllerProvider).messages, isEmpty);
+    expect(repo.listSessions(), isEmpty);
     expect(tester.takeException(), isNull);
   });
 }

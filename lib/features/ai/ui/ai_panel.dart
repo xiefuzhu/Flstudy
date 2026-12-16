@@ -220,6 +220,40 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     ref.read(navigationProvider.notifier).openSettings(section: 'ai');
   }
 
+  Future<void> _confirmDeleteCurrentChat(AiPanelState ai) async {
+    final targetSessionId = ai.session?.id;
+    final title = ai.session?.title ?? '当前对话';
+    final msg = ai.streaming
+        ? '会话「$title」正在生成中，删除后将中止生成并仅在本机隐藏该会话，其他设备仍可查看。'
+        : '仅在本机隐藏会话「$title」？其他设备仍可查看该会话。';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogCtx) => ContentDialog(
+        title: const Text('删除当前对话'),
+        content: Text(msg),
+        actions: [
+          Button(
+            onPressed: () => Navigator.of(dialogCtx).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            key: const ValueKey('ai-delete-chat-confirm'),
+            onPressed: () => Navigator.of(dialogCtx).pop(true),
+            child: const Text('删除'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final ctl = ref.read(aiControllerProvider.notifier);
+    if (targetSessionId != null) {
+      ctl.deleteSessionById(targetSessionId);
+    } else {
+      ctl.deleteCurrentSession();
+    }
+    ref.read(noticeProvider.notifier).show('已删除对话');
+  }
+
   @override
   Widget build(BuildContext context) {
     final ai = ref.watch(aiControllerProvider);
@@ -320,6 +354,9 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                 Tooltip(
                   message: '新建对话',
                   child: IconButton(
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(EdgeInsets.all(5)),
+                    ),
                     icon: const Icon(FluentIcons.add, size: 13),
                     onPressed: () => ctl.newChat(),
                   ),
@@ -328,6 +365,9 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                   message: '导出对话（Markdown）',
                   child: IconButton(
                     key: const ValueKey('ai-export-chat-button'),
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(EdgeInsets.all(5)),
+                    ),
                     icon: const Icon(FluentIcons.download, size: 13),
                     onPressed: ai.messages.isEmpty && ai.streamingContent.trim().isEmpty
                         ? null
@@ -339,8 +379,25 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                   ),
                 ),
                 Tooltip(
+                  message: '删除当前对话',
+                  child: IconButton(
+                    key: const ValueKey('ai-delete-chat-button'),
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(EdgeInsets.all(5)),
+                    ),
+                    icon: const Icon(FluentIcons.delete, size: 13),
+                    onPressed: (ai.session == null && ai.messages.isEmpty && !ai.streaming)
+                        ? null
+                        : () => unawaited(_confirmDeleteCurrentChat(ai)),
+                  ),
+                ),
+                Tooltip(
                   message: '历史对话',
                   child: IconButton(
+                    key: const ValueKey('ai-history-chat-button'),
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(EdgeInsets.all(5)),
+                    ),
                     icon: const Icon(FluentIcons.history, size: 13),
                     onPressed: widget.onOpenHistory,
                   ),
@@ -348,6 +405,9 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                 Tooltip(
                   message: '收起聊天',
                   child: IconButton(
+                    style: const ButtonStyle(
+                      padding: WidgetStatePropertyAll(EdgeInsets.all(5)),
+                    ),
                     icon: const Icon(FluentIcons.chrome_close, size: 11),
                     onPressed: () => ctl.setVisible(false),
                   ),
