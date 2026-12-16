@@ -110,12 +110,19 @@ void main() {
     expect(todayLeftAfter, greaterThan(todayLeftBefore + 40));
     expect(uiState.todayMainRatio, greaterThan(0.60));
 
-    // 3. 拖动右侧 AI 聊天分隔条向左 -90px（拉宽聊天栏）
+    // 3. 拖动右侧 AI 聊天分隔条向左 -90px（拉宽聊天栏，且连续多步细粒度拖动绝不断触/丢位移）
     final aiBefore = tester.getSize(find.byKey(const ValueKey('ai-panel-body'))).width;
-    await tester.drag(aiDivider, const Offset(-90, 0));
+    final gesture = await tester.startGesture(tester.getCenter(aiDivider));
+    await tester.pump();
+    // 连续发送 9 次 -10px（含同帧多次移动），验证 1:1 精准累积不丢位移
+    for (var i = 0; i < 9; i++) {
+      await gesture.moveBy(const Offset(-10, 0));
+      if (i.isOdd) await tester.pump();
+    }
+    await gesture.up();
     await tester.pumpAndSettle();
     final aiAfter = tester.getSize(find.byKey(const ValueKey('ai-panel-body'))).width;
-    expect(aiAfter, greaterThan(aiBefore + 40));
+    expect(aiAfter, closeTo(aiBefore + 90, 1.0));
     expect(uiState.aiPanelWidth, closeTo(aiAfter, 1.0));
     expect(tester.takeException(), isNull);
   });

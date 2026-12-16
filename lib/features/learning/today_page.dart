@@ -36,15 +36,21 @@ class TodayPage extends ConsumerStatefulWidget {
 class _TodayPageState extends ConsumerState<TodayPage> {
   bool _showCodingTools = false;
   final _drafts = <StudyTask, ({String language, String code})>{};
-  late double _mainRatio;
+  late final ValueNotifier<double> _mainRatioNotifier;
   late bool _sidePaneVisible;
 
   @override
   void initState() {
     super.initState();
     final ui = ref.read(uiStateProvider);
-    _mainRatio = ui.todayMainRatio.clamp(0.35, 0.78);
+    _mainRatioNotifier = ValueNotifier<double>(ui.todayMainRatio.clamp(0.35, 0.78));
     _sidePaneVisible = ui.todaySidePaneVisible;
+  }
+
+  @override
+  void dispose() {
+    _mainRatioNotifier.dispose();
+    super.dispose();
   }
 
   void _toggleSidePane() {
@@ -302,59 +308,70 @@ class _TodayPageState extends ConsumerState<TodayPage> {
             final minLeft = math.min(340.0, usable * 0.45);
             final minRight = math.min(260.0, usable * 0.35);
             final maxLeft = math.max(minLeft, usable - minRight);
-            final leftWidth = (_mainRatio * usable).clamp(minLeft, maxLeft);
+
+            final mainPaneContent = PlatformSelectionArea(
+              child: SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(24, 20, 12, 28),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    header,
+                    const SizedBox(height: 16),
+                    coreCard,
+                    const SizedBox(height: 14),
+                    codingTools,
+                  ],
+                ),
+              ),
+            );
+            final sidePane = Expanded(
+              key: const ValueKey('today-side-pane'),
+              child: PlatformSelectionArea(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(12, 20, 24, 28),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      statsGrid,
+                      const SizedBox(height: 14),
+                      assistantCard,
+                    ],
+                  ),
+                ),
+              ),
+            );
+            final divider = ResizableDivider(
+              key: const ValueKey('today-pane-resize-divider'),
+              tooltip: '拖拽调整两列宽度（双击复原）',
+              onDragUpdate: (dx) {
+                final curLeft = (_mainRatioNotifier.value * usable).clamp(minLeft, maxLeft);
+                final nextLeft = (curLeft + dx).clamp(minLeft, maxLeft);
+                final nextRatio = (nextLeft / usable).clamp(0.35, 0.78);
+                if (nextRatio != _mainRatioNotifier.value) {
+                  _mainRatioNotifier.value = nextRatio;
+                }
+              },
+              onDragEnd: () => ref.read(uiStateProvider).todayMainRatio = _mainRatioNotifier.value,
+              onDoubleTap: () {
+                _mainRatioNotifier.value = 0.60;
+                ref.read(uiStateProvider).todayMainRatio = 0.60;
+              },
+            );
 
             return Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                SizedBox(
-                  key: const ValueKey('today-main-pane'),
-                  width: leftWidth,
-                  child: PlatformSelectionArea(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(24, 20, 12, 28),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          header,
-                          const SizedBox(height: 16),
-                          coreCard,
-                          const SizedBox(height: 14),
-                          codingTools,
-                        ],
-                      ),
-                    ),
+                ValueListenableBuilder<double>(
+                  valueListenable: _mainRatioNotifier,
+                  child: mainPaneContent,
+                  builder: (context, ratio, child) => SizedBox(
+                    key: const ValueKey('today-main-pane'),
+                    width: (ratio * usable).clamp(minLeft, maxLeft),
+                    child: child,
                   ),
                 ),
-                ResizableDivider(
-                  key: const ValueKey('today-pane-resize-divider'),
-                  tooltip: '拖拽调整两列宽度（双击复原）',
-                  onDragUpdate: (dx) {
-                    final nextLeft = (leftWidth + dx).clamp(minLeft, maxLeft);
-                    setState(() => _mainRatio = (nextLeft / usable).clamp(0.35, 0.78));
-                  },
-                  onDragEnd: () => ref.read(uiStateProvider).todayMainRatio = _mainRatio,
-                  onDoubleTap: () {
-                    setState(() => _mainRatio = 0.60);
-                    ref.read(uiStateProvider).todayMainRatio = 0.60;
-                  },
-                ),
-                Expanded(
-                  key: const ValueKey('today-side-pane'),
-                  child: PlatformSelectionArea(
-                    child: SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(12, 20, 24, 28),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          statsGrid,
-                          const SizedBox(height: 14),
-                          assistantCard,
-                        ],
-                      ),
-                    ),
-                  ),
-                ),
+                divider,
+                sidePane,
               ],
             );
           }

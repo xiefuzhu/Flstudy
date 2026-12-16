@@ -49,7 +49,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   final _inputCtrl = TextEditingController();
   final _inputFocus = FocusNode();
   final _scrollCtrl = ScrollController();
-  late double _width;
+  late final ValueNotifier<double> _widthNotifier;
   bool _inputFocused = false;
   bool _refreshingModels = false;
   int _lastHandledDraftNonce = 0;
@@ -57,7 +57,9 @@ class _AiPanelState extends ConsumerState<AiPanel> {
   @override
   void initState() {
     super.initState();
-    _width = ref.read(uiStateProvider).aiPanelWidth.clamp(260.0, 720.0);
+    _widthNotifier = ValueNotifier<double>(
+      ref.read(uiStateProvider).aiPanelWidth.clamp(260.0, 720.0),
+    );
     _inputFocus.addListener(_onFocusChange);
     final initState = ref.read(aiControllerProvider);
     if (initState.draftNonce > 0 && initState.draftInput != null) {
@@ -86,6 +88,7 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     _inputCtrl.dispose();
     _inputFocus.dispose();
     _scrollCtrl.dispose();
+    _widthNotifier.dispose();
     super.dispose();
   }
 
@@ -198,11 +201,11 @@ class _AiPanelState extends ConsumerState<AiPanel> {
     ];
 
     final maxPanelWidth = (MediaQuery.sizeOf(context).width * 0.55).clamp(320.0, 720.0);
-    final effectiveWidth = _width.clamp(260.0, maxPanelWidth);
+    final totalItemCount = ai.messages.length + (ai.streaming ? 1 : 0) + sessionActions.length;
 
     final panel = Container(
-      key: const ValueKey('ai-panel-body'),
-      width: widget.embedded ? double.infinity : effectiveWidth,
+      key: widget.embedded ? const ValueKey('ai-panel-body') : null,
+      width: widget.embedded ? double.infinity : null,
       decoration: BoxDecoration(
         color: bgColor,
         border: widget.embedded ? Border(left: BorderSide(color: borderColor)) : null,
@@ -306,47 +309,60 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                       ),
                     ),
 
-                  // Message list + Pending confirmation cards
+                  // Message list + Pending confirmation cards (lazy builder + per-item repaint boundary)
                   Expanded(
-                    child: ai.messages.isEmpty && !ai.streaming && sessionActions.isEmpty
+                    child: totalItemCount == 0
                         ? _EmptyChat(
                             focusPage: ai.focusPage,
                             onQuickDraft: _applyDraft,
                           )
-                        : ListView(
+                        : ListView.builder(
                             controller: _scrollCtrl,
                             padding: const EdgeInsets.all(12),
-                            children: [
-                              for (final m in ai.messages)
-                                _MessageBubble(
-                                  message: m,
-                                  toolEvents: m.stableId == null
-                                      ? const []
-                                      : (ai.messageToolEvents[m.stableId!] ?? const []),
-                                  style: style,
-                                  onCitationTap: _jumpCitation,
-                                  onLinkTap: _handleLink,
-                                  onLinkHover: _handleHover,
-                                ),
-                              if (ai.streaming)
-                                _MessageBubble(
-                                  message: ChatMessageModel(
-                                    sessionId: ai.session?.id ?? '',
-                                    role: 'assistant',
-                                    content: ai.streamingContent.isEmpty ? '正在思考并处理…' : ai.streamingContent,
-                                    reasoning: ai.streamingReasoning,
-                                    citations: ai.streamingCitations,
-                                    createdAt: 0,
+                            itemCount: totalItemCount,
+                            itemBuilder: (context, index) {
+                              if (index < ai.messages.length) {
+                                final m = ai.messages[index];
+                                return RepaintBoundary(
+                                  child: _MessageBubble(
+                                    message: m,
+                                    toolEvents: m.stableId == null
+                                        ? const []
+                                        : (ai.messageToolEvents[m.stableId!] ?? const []),
+                                    style: style,
+                                    onCitationTap: _jumpCitation,
+                                    onLinkTap: _handleLink,
+                                    onLinkHover: _handleHover,
                                   ),
-                                  toolEvents: ai.streamingToolEvents,
-                                  style: style,
-                                  streaming: true,
-                                  onCitationTap: _jumpCitation,
-                                  onLinkTap: _handleLink,
-                                  onLinkHover: _handleHover,
-                                ),
-                              for (final act in sessionActions)
-                                _PendingActionCard(
+                                );
+                              }
+                              var cursor = index - ai.messages.length;
+                              if (ai.streaming) {
+                                if (cursor == 0) {
+                                  return RepaintBoundary(
+                                    child: _MessageBubble(
+                                      message: ChatMessageModel(
+                                        sessionId: ai.session?.id ?? '',
+                                        role: 'assistant',
+                                        content: ai.streamingContent.isEmpty ? '正在思考并处理…' : ai.streamingContent,
+                                        reasoning: ai.streamingReasoning,
+                                        citations: ai.streamingCitations,
+                                        createdAt: 0,
+                                      ),
+                                      toolEvents: ai.streamingToolEvents,
+                                      style: style,
+                                      streaming: true,
+                                      onCitationTap: _jumpCitation,
+                                      onLinkTap: _handleLink,
+                                      onLinkHover: _handleHover,
+                                    ),
+                                  );
+                                }
+                                cursor--;
+                              }
+                              final act = sessionActions[cursor];
+                              return RepaintBoundary(
+                                child: _PendingActionCard(
                                   action: act,
                                   accent: accent,
                                   dark: dark,
@@ -363,7 +379,8 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                                   },
                                   onCancel: () => ctl.cancelPendingAction(act.id),
                                 ),
-                            ],
+                              );
+                            },
                           ),
                   ),
 
@@ -417,15 +434,32 @@ class _AiPanelState extends ConsumerState<AiPanel> {
           key: const ValueKey('ai-panel-resize-divider'),
           tooltip: '拖拽调整聊天宽度（双击复原）',
           onDragUpdate: (dx) {
-            setState(() => _width = (effectiveWidth - dx).clamp(260.0, maxPanelWidth));
+            final cur = _widthNotifier.value.clamp(260.0, maxPanelWidth);
+            final next = (cur - dx).clamp(260.0, maxPanelWidth);
+            if (next != _widthNotifier.value) {
+              _widthNotifier.value = next;
+            }
           },
-          onDragEnd: () => ref.read(uiStateProvider).aiPanelWidth = _width,
+          onDragEnd: () {
+            final persisted = _widthNotifier.value.clamp(260.0, maxPanelWidth);
+            _widthNotifier.value = persisted;
+            ref.read(uiStateProvider).aiPanelWidth = persisted;
+          },
           onDoubleTap: () {
-            setState(() => _width = 380.0.clamp(260.0, maxPanelWidth));
-            ref.read(uiStateProvider).aiPanelWidth = _width;
+            final next = 380.0.clamp(260.0, maxPanelWidth);
+            _widthNotifier.value = next;
+            ref.read(uiStateProvider).aiPanelWidth = next;
           },
         ),
-        panel,
+        ValueListenableBuilder<double>(
+          valueListenable: _widthNotifier,
+          child: panel,
+          builder: (context, width, child) => SizedBox(
+            key: const ValueKey('ai-panel-body'),
+            width: width.clamp(260.0, maxPanelWidth),
+            child: child,
+          ),
+        ),
       ],
     );
   }

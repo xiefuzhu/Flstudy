@@ -23,7 +23,7 @@ class AppSidebar extends ConsumerStatefulWidget {
 
 class _AppSidebarState extends ConsumerState<AppSidebar> {
   final Set<String> _expanded = {};
-  late double _width;
+  late final ValueNotifier<double> _widthNotifier;
   String? _lastAutoExpandedPage;
   bool _knowledgeDrawerExpanded = true;
   bool _wasInKnowledge = false;
@@ -31,7 +31,15 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
   @override
   void initState() {
     super.initState();
-    _width = ref.read(uiStateProvider).sidebarWidth.clamp(160.0, 420.0);
+    _widthNotifier = ValueNotifier<double>(
+      ref.read(uiStateProvider).sidebarWidth.clamp(160.0, 420.0),
+    );
+  }
+
+  @override
+  void dispose() {
+    _widthNotifier.dispose();
+    super.dispose();
   }
 
   Library? _activeLibrary(List<Library> libs, NavState nav) {
@@ -131,22 +139,15 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
     final showKnowledgeDrawer = inKnowledge && _knowledgeDrawerExpanded;
     final available = MediaQuery.sizeOf(context).width;
     final maxSidebarWidth = (available * (available < 800 ? 0.28 : 0.36)).clamp(180.0, 420.0);
-    final effectiveWidth = _width.clamp(160.0, maxSidebarWidth);
 
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Container(
-          key: const ValueKey('desktop-nav-rail'),
-          width: effectiveWidth,
-          color: bgColor,
-          child: FluentNavTrack<String>(
-            selectedKey: activeNavKey,
-            axis: Axis.vertical,
-            indicatorLength: 16,
-            edgeInset: 0,
-            child: Column(
+    final railBody = ColoredBox(
+      color: bgColor,
+      child: FluentNavTrack<String>(
+        selectedKey: activeNavKey,
+        axis: Axis.vertical,
+        indicatorLength: 16,
+        edgeInset: 0,
+        child: Column(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // Top bar: hamburger + unified app label
@@ -375,18 +376,41 @@ class _AppSidebarState extends ConsumerState<AppSidebar> {
               ],
             ),
           ),
+        );
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        ValueListenableBuilder<double>(
+          valueListenable: _widthNotifier,
+          child: railBody,
+          builder: (context, width, child) => SizedBox(
+            key: const ValueKey('desktop-nav-rail'),
+            width: width.clamp(160.0, maxSidebarWidth),
+            child: child,
+          ),
         ),
         // 全高可拖拽分隔条（双击恢复默认宽度）
         ResizableDivider(
           key: const ValueKey('sidebar-resize-divider'),
           tooltip: '拖拽调整侧边栏宽度（双击复原）',
           onDragUpdate: (dx) {
-            setState(() => _width = (effectiveWidth + dx).clamp(160.0, maxSidebarWidth));
+            final cur = _widthNotifier.value.clamp(160.0, maxSidebarWidth);
+            final next = (cur + dx).clamp(160.0, maxSidebarWidth);
+            if (next != _widthNotifier.value) {
+              _widthNotifier.value = next;
+            }
           },
-          onDragEnd: () => ref.read(uiStateProvider).sidebarWidth = _width,
+          onDragEnd: () {
+            final persisted = _widthNotifier.value.clamp(160.0, maxSidebarWidth);
+            _widthNotifier.value = persisted;
+            ref.read(uiStateProvider).sidebarWidth = persisted;
+          },
           onDoubleTap: () {
-            setState(() => _width = 280.0.clamp(160.0, maxSidebarWidth));
-            ref.read(uiStateProvider).sidebarWidth = _width;
+            final next = 280.0.clamp(160.0, maxSidebarWidth);
+            _widthNotifier.value = next;
+            ref.read(uiStateProvider).sidebarWidth = next;
           },
         ),
       ],
