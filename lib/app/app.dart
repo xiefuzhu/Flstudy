@@ -191,6 +191,7 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
     return FluentApp(
       title: 'Flstudy',
       debugShowCheckedModeBanner: false,
+      scrollBehavior: const _AutoHideScrollbarBehavior(),
       themeMode: themeModeOf(appearance.theme),
       theme: _cachedLightTheme,
       darkTheme: _cachedDarkTheme,
@@ -237,5 +238,39 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
       },
       home: AppShell(platform: platform),
     );
+  }
+}
+
+/// 桌面端纵向滚动条仅在滚动时显示，停止滚动后自动淡出，避免常驻影响界面观感。
+class _AutoHideScrollbarBehavior extends FluentScrollBehavior {
+  const _AutoHideScrollbarBehavior();
+
+  @override
+  Widget buildScrollbar(
+    BuildContext context,
+    Widget child,
+    ScrollableDetails details,
+  ) {
+    switch (axisDirectionToAxis(details.direction)) {
+      case Axis.horizontal:
+        return child;
+      case Axis.vertical:
+        switch (getPlatform(context)) {
+          case TargetPlatform.macOS:
+          case TargetPlatform.linux:
+          case TargetPlatform.windows:
+            return Scrollbar(
+              controller: details.controller,
+              thumbVisibility: false,
+              fadeDuration: const Duration(milliseconds: 220),
+              timeToFade: const Duration(milliseconds: 700),
+              child: child,
+            );
+          case TargetPlatform.iOS:
+          case TargetPlatform.android:
+          case TargetPlatform.fuchsia:
+            return child;
+        }
+    }
   }
 }
