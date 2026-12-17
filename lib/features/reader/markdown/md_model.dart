@@ -67,8 +67,11 @@ class CodeNode extends MdNode {
 }
 
 class MermaidNode extends MdNode {
-  MermaidNode(this.run);
+  MermaidNode(this.run, {this.closed = true});
   final InlineRun run;
+
+  /// 围栏代码块是否已闭合（流式输出中未闭合时不提前触发渲染）。
+  final bool closed;
   String get source => run.text;
 }
 

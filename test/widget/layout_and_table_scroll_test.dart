@@ -1,5 +1,7 @@
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flstudy/app/app.dart';
 import 'package:flstudy/app/providers.dart';
 import 'package:flstudy/app/theme.dart';
@@ -8,6 +10,7 @@ import 'package:flstudy/core/learning_database.dart';
 import 'package:flstudy/core/paths.dart';
 import 'package:flstudy/features/learning/learning_repository.dart';
 import 'package:flstudy/features/reader/markdown/md_parser.dart';
+import 'package:flstudy/features/reader/mermaid/mermaid_block.dart';
 import 'package:flstudy/features/reader/render/block_renderer.dart';
 import 'package:flstudy/features/search/rg/rg_service.dart';
 import 'package:flstudy/features/search/symbols/symbol_index.dart';
@@ -124,6 +127,53 @@ void main() {
     final aiAfter = tester.getSize(find.byKey(const ValueKey('ai-panel-body'))).width;
     expect(aiAfter, closeTo(aiBefore + 90, 1.0));
     expect(uiState.aiPanelWidth, closeTo(aiAfter, 1.0));
+
+    // 4. 继续向左拖拽聊天分隔条，解除 720px/55% 上限并把主界面压缩至 <260px，主界面自动收起为聊天让位
+    final collapseGesture = await tester.startGesture(tester.getCenter(aiDivider));
+    await tester.pump();
+    for (var i = 0; i < 14; i++) {
+      await collapseGesture.moveBy(const Offset(-50, 0));
+      await tester.pump();
+    }
+    await collapseGesture.up();
+    await tester.pumpAndSettle();
+
+    final mainOffstage = tester.widget<Offstage>(find.byKey(const ValueKey('desktop-main-pane-offstage')));
+    expect(mainOffstage.offstage, isTrue);
+    expect(uiState.aiPanelExpanded, isTrue);
+    final expandedAiWidth = tester.getSize(find.byKey(const ValueKey('ai-panel-body'))).width;
+    expect(expandedAiWidth, greaterThan(1000));
+
+    // 5. 从收起状态按住分隔条向右拖拽，主界面自动恢复显示
+    final reopenGesture = await tester.startGesture(tester.getCenter(aiDivider));
+    await tester.pump();
+    await reopenGesture.moveBy(const Offset(80, 0));
+    await tester.pump();
+    await reopenGesture.up();
+    await tester.pumpAndSettle();
+
+    expect(
+      tester.widget<Offstage>(find.byKey(const ValueKey('desktop-main-pane-offstage'))).offstage,
+      isFalse,
+    );
+    expect(uiState.aiPanelExpanded, isFalse);
+
+    // 6. 点击聊天顶部「全宽聊天」按钮一键收起主界面，点击左侧导航栏切页自动恢复
+    await tester.tap(find.byKey(const ValueKey('ai-toggle-expand-button')));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Offstage>(find.byKey(const ValueKey('desktop-main-pane-offstage'))).offstage,
+      isTrue,
+    );
+    expect(uiState.aiPanelExpanded, isTrue);
+
+    await tester.tap(find.text('闪卡').first);
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<Offstage>(find.byKey(const ValueKey('desktop-main-pane-offstage'))).offstage,
+      isFalse,
+    );
+    expect(uiState.aiPanelExpanded, isFalse);
     expect(tester.takeException(), isNull);
   });
 
@@ -301,6 +351,104 @@ void main() {
     await tester.tap(find.text('重置'));
     await tester.pumpAndSettle();
     expect(container.read(settingsProvider).fontScale, 1.0);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Mermaid 流式未闭合不提前渲染，闭合后紧凑预览并支持点击全屏灯箱缩放', (tester) async {
+    final tmp = Directory.systemTemp.createTempSync('flstudy_mermaid_preview_');
+    AppPaths.setForTest(tmp.path);
+    addTearDown(() {
+      tester.view.reset();
+      tmp.deleteSync(recursive: true);
+    });
+
+    const source = 'flowchart TD\n  A --> B';
+    final hash = sha256.convert(utf8.encode(source.trim())).toString();
+    final pngFile = File(p.join(AppPaths.instance.mermaidCacheDir, '$hash-light.png'));
+    pngFile.parent.createSync(recursive: true);
+    // 最小合法 1x1 透明 PNG
+    const tinyPngB64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    pngFile.writeAsBytesSync(base64Decode(tinyPngB64), flush: true);
+
+    tester.view.devicePixelRatio = 1.0;
+    tester.view.physicalSize = const Size(1000, 720);
+
+    var builtCount = 0;
+    Widget buildFor(String mdText) {
+      final doc = MdParser.parse(mdText);
+      return FluentApp(
+        home: Center(
+          child: SizedBox(
+            width: 420,
+            child: Builder(
+              builder: (context) {
+                final style = ReaderStyle(
+                  theme: FluentTheme.of(context),
+                  fontSize: 13.8,
+                  bodyFont: 'Microsoft YaHei UI',
+                  codeFont: 'Cascadia Code',
+                  maxWidth: null,
+                );
+                final ctx = RenderContext(
+                  style: style,
+                  onLink: (_) {},
+                  onHover: (_) {},
+                  pageFile: '',
+                  libDir: '',
+                  mermaidBuilder: (src) {
+                    builtCount++;
+                    return MermaidBlock(
+                      key: ValueKey('test-mmd-${src.trim().hashCode}'),
+                      source: src,
+                      style: style,
+                      maxPreviewHeight: 280,
+                    );
+                  },
+                );
+                return SingleChildScrollView(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [for (final b in doc.blocks) BlockView(block: b, ctx: ctx)],
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+    }
+
+    // 1. 流式未闭合时不触发 mermaidBuilder，先显示源码块
+    await tester.pumpWidget(buildFor('```mermaid\n$source'));
+    await tester.pumpAndSettle();
+    expect(builtCount, 0);
+    expect(find.byKey(const ValueKey('mermaid-preview-card')), findsNothing);
+
+    // 2. 围栏闭合后（即使后面还在继续输出正文）立刻命中同步缓存渲染紧凑预览卡片
+    await tester.pumpWidget(buildFor('```mermaid\n$source\n```\n后续流式输出中…'));
+    await tester.pumpAndSettle();
+    expect(builtCount, greaterThanOrEqualTo(1));
+    final card = find.byKey(const ValueKey('mermaid-preview-card'));
+    expect(card, findsOneWidget);
+    expect(tester.getSize(card).height, lessThanOrEqualTo(360));
+
+    // 3. 点击图表区域弹出全屏缩放灯箱，支持放大/重置/关闭
+    await tester.tap(find.byKey(const ValueKey('mermaid-preview-tap-area')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mermaid-lightbox-dialog')), findsOneWidget);
+    expect(find.text('100%'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('mermaid-lightbox-zoom-in')));
+    await tester.pumpAndSettle();
+    expect(find.text('125%'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('mermaid-lightbox-reset')));
+    await tester.pumpAndSettle();
+    expect(find.text('100%'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('mermaid-lightbox-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('mermaid-lightbox-dialog')), findsNothing);
     expect(tester.takeException(), isNull);
   });
 }

@@ -31,6 +31,7 @@ import 'android_shell.dart';
 import 'learning_navigation.dart';
 import 'platform_shells.dart';
 import 'providers.dart';
+import 'resizable_divider.dart';
 
 /// Main application shell: frameless title bar + three-pane layout + overlays (doc 01 §1).
 class AppShell extends ConsumerStatefulWidget {
@@ -199,14 +200,16 @@ class _AppShellState extends ConsumerState<AppShell> {
         children: [
           const RepaintBoundary(child: AppSidebar()),
           Expanded(
-            child: RepaintBoundary(
-              child: ColoredBox(
-                color: theme.scaffoldBackgroundColor,
-                child: center,
+            child: _DesktopMainAndAiSplit(
+              center: RepaintBoundary(
+                child: ColoredBox(
+                  color: theme.scaffoldBackgroundColor,
+                  child: center,
+                ),
               ),
+              onOpenChatHistory: _openChatHistory,
             ),
           ),
-          RepaintBoundary(child: AiPanel(onOpenHistory: _openChatHistory)),
         ],
       );
     }
@@ -518,6 +521,244 @@ class _WindowCaptionBtn extends StatelessWidget {
           );
         },
       ),
+    );
+  }
+}
+
+/// 桌面端右侧「主界面 + 可无限拉宽聊天面板」联动分栏容器：
+/// - 解除聊天宽度 720px / 55% 上限，允许一路向左拖至铺满整个主工作区；
+/// - 当主界面剩余宽度被压缩至 `< 260px` 时自动收起让位（保活状态不丢失）；
+/// - 向右拖回分割线、双击分割线、点击「还原分屏」或点击左侧导航 Tab 均可无缝恢复。
+class _DesktopMainAndAiSplit extends ConsumerStatefulWidget {
+  const _DesktopMainAndAiSplit({
+    required this.center,
+    required this.onOpenChatHistory,
+  });
+
+  final Widget center;
+  final VoidCallback onOpenChatHistory;
+
+  @override
+  ConsumerState<_DesktopMainAndAiSplit> createState() => _DesktopMainAndAiSplitState();
+}
+
+class _DesktopMainAndAiSplitState extends ConsumerState<_DesktopMainAndAiSplit> {
+  static const double _minAiWidth = 260.0;
+  static const double _defaultAiWidth = 380.0;
+  static const double _collapseMainThreshold = 260.0;
+  static const double _reopenDragThreshold = 32.0;
+  static const double _dividerWidth = 8.0;
+
+  late final ValueNotifier<double> _widthNotifier;
+  late final ValueNotifier<bool> _expandedNotifier;
+  double? _dragVirtualWidth;
+  bool _dragStartedExpanded = false;
+  double _dragRightAccum = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    final ui = ref.read(uiStateProvider);
+    _widthNotifier = ValueNotifier(ui.aiPanelWidth.clamp(_minAiWidth, 4096.0));
+    _expandedNotifier = ValueNotifier(ui.aiPanelExpanded);
+  }
+
+  @override
+  void dispose() {
+    _widthNotifier.dispose();
+    _expandedNotifier.dispose();
+    super.dispose();
+  }
+
+  void _restoreMainIfExpanded() {
+    if (!_expandedNotifier.value) return;
+    final nextWidth = _widthNotifier.value.clamp(_minAiWidth, 4096.0);
+    _widthNotifier.value = nextWidth;
+    _expandedNotifier.value = false;
+    final ui = ref.read(uiStateProvider);
+    ui.aiPanelExpanded = false;
+    ui.aiPanelWidth = nextWidth;
+  }
+
+  void _toggleExpand(double availWidth) {
+    final canSplit = availWidth >= _minAiWidth + _dividerWidth + _collapseMainThreshold;
+    if (!canSplit) return;
+    final nextExpanded = !_expandedNotifier.value;
+    final maxSplitAi = availWidth - _dividerWidth - _collapseMainThreshold;
+    final nextWidth = _widthNotifier.value.clamp(_minAiWidth, maxSplitAi);
+    _widthNotifier.value = nextWidth;
+    _expandedNotifier.value = nextExpanded;
+    final ui = ref.read(uiStateProvider);
+    ui.aiPanelExpanded = nextExpanded;
+    ui.aiPanelWidth = nextWidth;
+  }
+
+  void _onDragUpdate(double dx, double availWidth) {
+    const dividerW = _dividerWidth;
+    final maxFullAi = (availWidth - dividerW).clamp(_minAiWidth, double.infinity);
+    final canSplit = availWidth >= _minAiWidth + dividerW + _collapseMainThreshold;
+    if (!canSplit) return;
+    final maxSplitAi = availWidth - dividerW - _collapseMainThreshold;
+
+    if (_dragVirtualWidth == null) {
+      _dragStartedExpanded = _expandedNotifier.value;
+      _dragRightAccum = 0.0;
+      _dragVirtualWidth = _expandedNotifier.value
+          ? maxFullAi
+          : _widthNotifier.value.clamp(_minAiWidth, maxSplitAi);
+    }
+
+    if (_dragStartedExpanded && _expandedNotifier.value) {
+      _dragRightAccum += dx;
+      if (_dragRightAccum >= _reopenDragThreshold) {
+        final nextWidth = (maxSplitAi - (_dragRightAccum - _reopenDragThreshold)).clamp(_minAiWidth, maxSplitAi);
+        _dragStartedExpanded = false;
+        _dragVirtualWidth = nextWidth;
+        _widthNotifier.value = nextWidth;
+        _expandedNotifier.value = false;
+      }
+      return;
+    }
+
+    final nextVirtual = (_dragVirtualWidth! - dx).clamp(_minAiWidth, maxFullAi);
+    _dragVirtualWidth = nextVirtual;
+    final remainingMain = availWidth - dividerW - nextVirtual;
+
+    if (remainingMain < _collapseMainThreshold) {
+      if (!_expandedNotifier.value) {
+        _widthNotifier.value = _widthNotifier.value.clamp(_minAiWidth, maxSplitAi);
+        _expandedNotifier.value = true;
+      }
+    } else {
+      final clampedWidth = nextVirtual.clamp(_minAiWidth, maxSplitAi);
+      if ((clampedWidth - _widthNotifier.value).abs() > 0.01) {
+        _widthNotifier.value = clampedWidth;
+      }
+      if (_expandedNotifier.value) {
+        _expandedNotifier.value = false;
+      }
+    }
+  }
+
+  void _onDragEnd(double availWidth) {
+    _dragVirtualWidth = null;
+    _dragStartedExpanded = false;
+    _dragRightAccum = 0.0;
+    const dividerW = _dividerWidth;
+    final canSplit = availWidth >= _minAiWidth + dividerW + _collapseMainThreshold;
+    final ui = ref.read(uiStateProvider);
+    if (!canSplit) {
+      ui.aiPanelExpanded = _expandedNotifier.value;
+      return;
+    }
+    final maxSplitAi = availWidth - dividerW - _collapseMainThreshold;
+    final persistedWidth = _widthNotifier.value.clamp(_minAiWidth, maxSplitAi);
+    _widthNotifier.value = persistedWidth;
+    ui.aiPanelWidth = persistedWidth;
+    ui.aiPanelExpanded = _expandedNotifier.value;
+  }
+
+  void _onDoubleTap(double availWidth) {
+    const dividerW = _dividerWidth;
+    final maxSplitAi = (availWidth - dividerW - _collapseMainThreshold).clamp(_minAiWidth, double.infinity);
+    final nextWidth = _defaultAiWidth.clamp(_minAiWidth, maxSplitAi);
+    _widthNotifier.value = nextWidth;
+    _expandedNotifier.value = false;
+    final ui = ref.read(uiStateProvider);
+    ui.aiPanelWidth = nextWidth;
+    ui.aiPanelExpanded = false;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final aiVisible = ref.watch(aiControllerProvider.select((s) => s.visible));
+
+    // 用户点击左侧导航栏切页、进入设置、开始闪卡抽背或打开知识库文档时，若主界面处于收起状态则自动还原
+    ref.listen(
+      learningNavProvider.select((s) => (s.tab, s.settingsOpen, s.reviewActive)),
+      (prev, next) {
+        if (prev != null && prev != next) {
+          _restoreMainIfExpanded();
+        }
+      },
+    );
+    ref.listen(
+      navigationProvider.select((s) => s.location),
+      (prev, next) {
+        if (next != null && prev != next) {
+          _restoreMainIfExpanded();
+        }
+      },
+    );
+
+    if (!aiVisible) {
+      return widget.center;
+    }
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final avail = constraints.maxWidth;
+        const dividerW = _dividerWidth;
+        final canSplit = avail >= _minAiWidth + dividerW + _collapseMainThreshold;
+        final maxSplitAi = (avail - dividerW - _collapseMainThreshold).clamp(_minAiWidth, double.infinity);
+
+        return ValueListenableBuilder<bool>(
+          valueListenable: _expandedNotifier,
+          child: widget.center,
+          builder: (context, expandedVal, centerChild) {
+            final isExpanded = !canSplit || expandedVal;
+            final aiPanelChild = RepaintBoundary(
+              child: AiPanel(
+                onOpenHistory: widget.onOpenChatHistory,
+                embedded: true,
+                expanded: isExpanded,
+                onToggleExpand: canSplit ? () => _toggleExpand(avail) : null,
+                onNavigateToDocument: _restoreMainIfExpanded,
+              ),
+            );
+
+            return ValueListenableBuilder<double>(
+              valueListenable: _widthNotifier,
+              child: aiPanelChild,
+              builder: (context, widthVal, cachedAi) {
+                final aiWidth = isExpanded
+                    ? (avail - dividerW).clamp(0.0, double.infinity)
+                    : widthVal.clamp(_minAiWidth, maxSplitAi);
+                final mainWidth = isExpanded
+                    ? (avail - dividerW - _defaultAiWidth).clamp(480.0, double.infinity)
+                    : (avail - dividerW - aiWidth).clamp(0.0, double.infinity);
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Offstage(
+                      key: const ValueKey('desktop-main-pane-offstage'),
+                      offstage: isExpanded,
+                      child: SizedBox(
+                        key: const ValueKey('desktop-main-pane'),
+                        width: mainWidth,
+                        child: centerChild,
+                      ),
+                    ),
+                    ResizableDivider(
+                      key: const ValueKey('ai-panel-resize-divider'),
+                      hitWidth: _dividerWidth,
+                      tooltip: isExpanded ? '向右拖拽或双击恢复主界面' : '拖拽调整聊天宽度（拉到最左可收起主界面，双击复原）',
+                      onDragUpdate: (dx) => _onDragUpdate(dx, avail),
+                      onDragEnd: () => _onDragEnd(avail),
+                      onDoubleTap: () => _onDoubleTap(avail),
+                    ),
+                    SizedBox(
+                      width: aiWidth,
+                      child: cachedAi,
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        );
+      },
     );
   }
 }

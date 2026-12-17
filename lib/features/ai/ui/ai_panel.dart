@@ -36,11 +36,15 @@ class AiPanel extends ConsumerStatefulWidget {
     required this.onOpenHistory,
     this.embedded = false,
     this.onNavigateToDocument,
+    this.expanded = false,
+    this.onToggleExpand,
   });
 
   final VoidCallback onOpenHistory;
   final bool embedded;
   final VoidCallback? onNavigateToDocument;
+  final bool expanded;
+  final VoidCallback? onToggleExpand;
 
   @override
   ConsumerState<AiPanel> createState() => _AiPanelState();
@@ -402,6 +406,21 @@ class _AiPanelState extends ConsumerState<AiPanel> {
                     onPressed: widget.onOpenHistory,
                   ),
                 ),
+                if (widget.onToggleExpand != null)
+                  Tooltip(
+                    message: widget.expanded ? '还原分屏（显示主界面）' : '全宽聊天（收起主界面）',
+                    child: IconButton(
+                      key: const ValueKey('ai-toggle-expand-button'),
+                      style: const ButtonStyle(
+                        padding: WidgetStatePropertyAll(EdgeInsets.all(5)),
+                      ),
+                      icon: Icon(
+                        widget.expanded ? FluentIcons.chrome_restore : FluentIcons.full_screen,
+                        size: 12,
+                      ),
+                      onPressed: widget.onToggleExpand,
+                    ),
+                  ),
                 Tooltip(
                   message: '收起聊天',
                   child: IconButton(
@@ -1039,8 +1058,13 @@ class _MessageBubble extends StatelessWidget {
       onHover: onLinkHover,
       pageFile: '',
       libDir: '',
-      mermaidBuilder: Platform.isWindows && !streaming
-          ? (src) => MermaidBlock(source: src, style: s)
+      mermaidBuilder: Platform.isWindows
+          ? (src) => MermaidBlock(
+                key: ValueKey('ai-mmd-${src.trim().hashCode}-${s.dark}'),
+                source: src,
+                style: s,
+                maxPreviewHeight: 320,
+              )
           : null,
       citationBuilder: (token, textStyle) {
         final cit = citMap[token];

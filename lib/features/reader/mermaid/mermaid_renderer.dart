@@ -44,8 +44,29 @@ class MermaidRenderer {
   Completer<void>? _pageReady;
 
   final List<_RenderJob> _queue = [];
+  final Map<String, File> _memoryCache = {};
   _RenderJob? _active;
   int _seq = 0;
+
+  String _cacheKey(String source, {required bool dark}) {
+    final hash = sha256.convert(utf8.encode(source.trim())).toString();
+    return '$hash-${dark ? 'dark' : 'light'}';
+  }
+
+  /// 同步检查内存与磁盘缓存，命中时直接返回 PNG，避免流式重绘或滚动闪烁。
+  File? cachedPngSync(String source, {required bool dark}) {
+    final key = _cacheKey(source, dark: dark);
+    final mem = _memoryCache[key];
+    if (mem != null && mem.existsSync() && mem.lengthSync() > 0) {
+      return mem;
+    }
+    final cached = File(p.join(AppPaths.instance.mermaidCacheDir, '$key.png'));
+    if (cached.existsSync() && cached.lengthSync() > 0) {
+      _memoryCache[key] = cached;
+      return cached;
+    }
+    return null;
+  }
 
   /// Checks whether Microsoft Edge WebView2 Runtime is installed (Settings -> About).
   static Future<String?> checkWebView2Version() async {
@@ -59,13 +80,12 @@ class MermaidRenderer {
 
   /// Renders [source] for [dark] theme, returning cached PNG or rendering via WebView2.
   Future<MermaidRenderResult> render(String source, {required bool dark}) async {
-    final hash = sha256.convert(utf8.encode(source.trim())).toString();
-    final themeKey = dark ? 'dark' : 'light';
-    final cachePath = p.join(AppPaths.instance.mermaidCacheDir, '$hash-$themeKey.png');
-    final cached = File(cachePath);
-    if (cached.existsSync() && cached.lengthSync() > 0) {
+    final cached = cachedPngSync(source, dark: dark);
+    if (cached != null) {
       return MermaidRenderResult(pngFile: cached);
     }
+    final key = _cacheKey(source, dark: dark);
+    final cachePath = p.join(AppPaths.instance.mermaidCacheDir, '$key.png');
 
     if (!Platform.isWindows) {
       return const MermaidRenderResult(error: '仅 Windows 支持 Mermaid 渲染');
@@ -172,6 +192,7 @@ class MermaidRenderer {
         final file = File(job.cachePath);
         file.parent.createSync(recursive: true);
         file.writeAsBytesSync(bytes, flush: true);
+        _memoryCache[_cacheKey(job.source, dark: job.dark)] = file;
         job.completer.complete(MermaidRenderResult(pngFile: file));
       } catch (e) {
         job.completer.complete(MermaidRenderResult(error: '保存 Mermaid 缓存失败：$e'));

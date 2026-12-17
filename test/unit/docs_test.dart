@@ -207,6 +207,12 @@ void main() {
 
       final anch = MdParser.parse('<a id="legacy"></a>\n\nText here');
       expect(anch.blockForAnchor('legacy'), isNotNull);
+
+      final unclosedMermaid = MdParser.parse('```mermaid\nflowchart TD\nA --> B');
+      expect((unclosedMermaid.blocks.single.nodes.single as MermaidNode).closed, isFalse);
+
+      final closedMermaid = MdParser.parse('```mermaid\nflowchart TD\nA --> B\n```\n后续正文');
+      expect((closedMermaid.blocks.first.nodes.single as MermaidNode).closed, isTrue);
     });
   });
 

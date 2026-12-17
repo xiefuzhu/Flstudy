@@ -236,9 +236,11 @@ class MdParser {
         final marker = first.group(1)!;
         final lang = (first.group(2) ?? '').trim();
         final body = <String>[];
+        var closed = false;
         for (var k = 1; k < lines.length; k++) {
           final t = lines[k].trim();
           if (k == lines.length - 1 && t.startsWith(marker[0] * marker.length) && t.replaceAll(marker[0], '').isEmpty) {
+            closed = true;
             break;
           }
           body.add(lines[k]);
@@ -246,7 +248,7 @@ class MdParser {
         final indent = _indent(lines.first);
         final code = body.map((l) => _stripIndent(l, indent)).join('\n');
         final run = _rc.run([Seg(code, styles: const {SegStyle.code})]);
-        nodes = [kind == BlockKind.mermaid ? MermaidNode(run) : CodeNode(lang.isEmpty ? null : lang, run)];
+        nodes = [kind == BlockKind.mermaid ? MermaidNode(run, closed: closed) : CodeNode(lang.isEmpty ? null : lang, run)];
       case BlockKind.math:
         var tex = lines.join('\n').trim();
         tex = tex.substring(2);

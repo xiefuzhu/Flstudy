@@ -261,7 +261,12 @@ class _ReaderViewState extends ConsumerState<ReaderView> {
       onHover: (href) => _handleHover(href, page),
       pageFile: page.filePath,
       libDir: page.lib.dir,
-      mermaidBuilder: (src) => MermaidBlock(source: src, style: style),
+      mermaidBuilder: (src) => MermaidBlock(
+        key: ValueKey('reader-mmd-${src.trim().hashCode}-${style.dark}'),
+        source: src,
+        style: style,
+        maxPreviewHeight: 420,
+      ),
     );
 
     Widget wrapWidth(Widget child) {

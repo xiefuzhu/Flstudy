@@ -136,9 +136,9 @@ class _Renderer {
         return Text.rich(TextSpan(children: spans(run, s.heading(level))));
       case CodeNode(:final language, :final run):
         return CodeBlockView(language: language, run: run, style: s, highlights: _forRun(run));
-      case MermaidNode(:final run):
+      case MermaidNode(:final run, :final closed):
         final b = ctx.mermaidBuilder;
-        if (b != null) return b(run.text);
+        if (b != null && closed && run.text.trim().isNotEmpty) return b(run.text);
         return CodeBlockView(language: 'mermaid', run: run, style: s, highlights: _forRun(run));
       case MathBlockNode(:final run):
         return _mathBlock(run.text);
