@@ -24,6 +24,7 @@ import '../reader/navigation/navigation_controller.dart';
 import '../reader/ui/reader_view.dart';
 import '../search/models.dart';
 import '../settings/settings_controller.dart';
+import '../sync/full_backup_transfer.dart';
 
 // ------------------------------------------------------------------ Submodes
 
@@ -814,6 +815,41 @@ List<AppCommand> buildAllCommands(Ref providerRef) {
         ref.read(windowServiceProvider)?.resetBounds();
         ref.read(paletteProvider.notifier).close();
         ref.read(noticeProvider.notifier).show('已重置窗口位置与大小');
+      },
+    ),
+    AppCommand(
+      id: 'backup.exportAll',
+      category: '备份与同步',
+      title: '导出全量备份包（.flstudy.zip）',
+      description: '打包全部学习进度、闪卡、AI 问答、阅读位置、知识库与偏好设置',
+      keywords: ['backup', 'export', 'zip', 'sync', '备份', '导出', '同步'],
+      run: (ctx, ref) async {
+        ref.read(paletteProvider.notifier).close();
+        await ref.read(fullBackupTransferProvider).exportBackup();
+      },
+    ),
+    AppCommand(
+      id: 'backup.shareAll',
+      category: '备份与同步',
+      title: '跨平台分享全量备份包',
+      description: '生成全量压缩包并调用系统分享面板发送至其他设备',
+      keywords: ['backup', 'share', 'zip', 'sync', '分享', '跨平台', '备份'],
+      run: (ctx, ref) async {
+        final box = ctx.findRenderObject() as RenderBox?;
+        final origin = box == null ? null : (box.localToGlobal(Offset.zero) & box.size);
+        ref.read(paletteProvider.notifier).close();
+        await ref.read(fullBackupTransferProvider).shareBackup(sharePositionOrigin: origin);
+      },
+    ),
+    AppCommand(
+      id: 'backup.importAll',
+      category: '备份与同步',
+      title: '导入全量备份包（手动同步）',
+      description: '从 .flstudy.zip 智能增量合并或覆盖还原全部数据',
+      keywords: ['backup', 'import', 'restore', 'zip', 'sync', '导入', '恢复', '同步'],
+      run: (ctx, ref) async {
+        ref.read(paletteProvider.notifier).close();
+        await ref.read(fullBackupTransferProvider).importBackup(ctx);
       },
     ),
     AppCommand(

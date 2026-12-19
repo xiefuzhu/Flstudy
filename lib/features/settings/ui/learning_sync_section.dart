@@ -14,6 +14,7 @@ import '../../library/library_sync_store.dart';
 import '../../library/sharing_dialog.dart';
 import '../../sync/account_scope.dart';
 import '../../sync/account_spaces.dart';
+import '../../sync/full_backup_transfer.dart';
 import '../../sync/offline_document_import.dart';
 import '../../sync/offline_learning_import.dart';
 import '../../sync/sync_client.dart';
@@ -35,6 +36,7 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
   final _deviceCtrl = TextEditingController();
   bool _pairing = false;
   bool _syncing = false;
+  bool _backupBusy = false;
   bool _showPairing = false;
   bool _details = false;
 
@@ -214,6 +216,16 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
     }
   }
 
+  Future<void> _runBackupAction(Future<void> Function() action) async {
+    if (_backupBusy) return;
+    setState(() => _backupBusy = true);
+    try {
+      await action();
+    } finally {
+      if (mounted) setState(() => _backupBusy = false);
+    }
+  }
+
   Future<void> _importMc00FlashBackup() async {
     final res = await FilePicker.pickFiles(
       dialogTitle: '选择 mc00Flash 完整备份 (.json)',
@@ -325,6 +337,95 @@ class _LearningSyncSectionState extends ConsumerState<LearningSyncSection> {
           style: TextStyle(fontSize: 12.5, color: muted),
         ),
         const SizedBox(height: 16),
+        Card(
+          key: const ValueKey('full-backup-card'),
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              const Text(
+                '全量数据备份与跨端手动同步',
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                '将学习路线、任务与闪卡进度、AI 问答记录、文档阅读位置、全部知识库与外观/模型配置（不含 API Key 与同步密钥）打包为单个压缩包，可跨平台分享或随时手动导入合并。',
+                style: TextStyle(fontSize: 12.5, color: muted, height: 1.45),
+              ),
+              const SizedBox(height: 12),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  FilledButton(
+                    key: const ValueKey('full-backup-export-btn'),
+                    onPressed: _backupBusy
+                        ? null
+                        : () => _runBackupAction(
+                              () => ref
+                                  .read(fullBackupTransferProvider)
+                                  .exportBackup(),
+                            ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(FluentIcons.download, size: 13),
+                        SizedBox(width: 6),
+                        Text('导出备份包'),
+                      ],
+                    ),
+                  ),
+                  Builder(
+                    builder: (btnCtx) => Button(
+                      key: const ValueKey('full-backup-share-btn'),
+                      onPressed: _backupBusy
+                          ? null
+                          : () {
+                              final box =
+                                  btnCtx.findRenderObject() as RenderBox?;
+                              final origin = box == null
+                                  ? null
+                                  : (box.localToGlobal(Offset.zero) & box.size);
+                              _runBackupAction(
+                                () => ref
+                                    .read(fullBackupTransferProvider)
+                                    .shareBackup(sharePositionOrigin: origin),
+                              );
+                            },
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(FluentIcons.share, size: 13),
+                          SizedBox(width: 6),
+                          Text('跨平台分享'),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Button(
+                    key: const ValueKey('full-backup-import-btn'),
+                    onPressed: _backupBusy
+                        ? null
+                        : () => _runBackupAction(
+                              () => ref
+                                  .read(fullBackupTransferProvider)
+                                  .importBackup(context),
+                            ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(FluentIcons.upload, size: 13),
+                        SizedBox(width: 6),
+                        Text('导入备份包'),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         if (spaces != null && spaces.savedAccounts.isNotEmpty) ...[
           for (final account in spaces.savedAccounts)
             Padding(
