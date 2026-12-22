@@ -39,6 +39,8 @@ class SettingsPage extends ConsumerStatefulWidget {
 }
 
 class _SettingsPageState extends ConsumerState<SettingsPage> {
+  static const _chatMaxTokenChoices = <int>[0, 4096, 8192, 16384, 32768, 65536];
+
   static const _sections = <(String id, String label, IconData icon)>[
     ('sync', '学习同步', FluentIcons.sync),
     ('ai', 'AI 模型', FluentIcons.chat),
@@ -506,6 +508,26 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
         const _SectionTitle('对话模型（OpenAI 兼容）'),
         const Card(child: AiModelForm(key: ValueKey('ai-form-chat'), isEmbedding: false)),
         const SizedBox(height: 12),
+        _SettingTile(
+          title: '单次最大输出长度',
+          subtitle: '设为「自动」时不显式限制 max_tokens，避免推理思考或长教学回答被中途截断',
+          trailing: ComboBox<int>(
+            key: const ValueKey('settings-chat-max-tokens-combo'),
+            value: _chatMaxTokenChoices.contains(s.chatMaxTokens) ? s.chatMaxTokens : null,
+            placeholder: Text(s.chatMaxTokens <= 0 ? '自动（不限制）' : '${s.chatMaxTokens}'),
+            items: const [
+              ComboBoxItem(value: 0, child: Text('自动（不限制）')),
+              ComboBoxItem(value: 4096, child: Text('4,096')),
+              ComboBoxItem(value: 8192, child: Text('8,192')),
+              ComboBoxItem(value: 16384, child: Text('16,384')),
+              ComboBoxItem(value: 32768, child: Text('32,768')),
+              ComboBoxItem(value: 65536, child: Text('65,536')),
+            ],
+            onChanged: (v) {
+              if (v != null) ctl.set('ai.chat.maxTokens', v);
+            },
+          ),
+        ),
         _SettingTile(
           title: '检索关键词改写',
           subtitle: '搜索前用对话模型将查询改写为中英同义词与符号名',

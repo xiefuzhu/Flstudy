@@ -4,7 +4,9 @@ import 'dart:typed_data';
 
 import 'package:flstudy/app/providers.dart';
 import 'package:flstudy/core/database.dart';
+import 'package:flstudy/core/learning_database.dart';
 import 'package:flstudy/core/paths.dart';
+import 'package:flstudy/features/ai/ai_controller.dart';
 import 'package:flstudy/features/ai/chunker.dart';
 import 'package:flstudy/features/ai/client/openai_client.dart';
 import 'package:flstudy/features/ai/history/chat_history.dart';
@@ -325,9 +327,15 @@ void main() {
         lastChatBody = jsonDecode(await utf8.decoder.bind(req).join()) as Map<String, dynamic>;
         req.response.headers.contentType = ContentType('text', 'event-stream', charset: 'utf-8');
         req.response.add(utf8.encode('data: {"choices":[{"delta":{"reasoning_content":"思考中"}}]}\n\n'));
-        req.response.add(utf8.encode('data: {"choices":[{"delta":{"content":"答案 42 [1]"}}]}\n\n'));
-        if (!jsonEncode(lastChatBody?['messages']).contains('中断演练')) {
+        final msgDump = jsonEncode(lastChatBody?['messages']);
+        if (msgDump.contains('长度截断演练')) {
+          req.response.add(utf8.encode('data: {"choices":[{"delta":{"content":"半截答案"},"finish_reason":"length"}]}\n\n'));
           req.response.add(utf8.encode('data: [DONE]\n\n'));
+        } else {
+          req.response.add(utf8.encode('data: {"choices":[{"delta":{"content":"答案 42 [1]"}}]}\n\n'));
+          if (!msgDump.contains('中断演练')) {
+            req.response.add(utf8.encode('data: [DONE]\n\n'));
+          }
         }
       }
       await req.response.close();
@@ -349,17 +357,30 @@ void main() {
     expect(deltas.map((d) => d.reasoning).join(), '思考中');
     expect(deltas.map((d) => d.content).join(), '答案 42 [1]');
     expect(lastChatBody?.containsKey('reasoning_effort'), isFalse);
+    expect(lastChatBody?.containsKey('max_tokens'), isFalse);
 
-    await client
+    final truncatedDeltas = await client
         .streamChat(
           baseUrl: baseUrl,
           apiKey: 'sk-test',
           model: 'deepseek-r1',
-          messages: const [{'role': 'user', 'content': 'hi'}],
+          messages: const [{'role': 'user', 'content': '长度截断演练'}],
+          tools: const [
+            {
+              'type': 'function',
+              'function': {'name': 'list_libraries', 'parameters': {'type': 'object'}},
+            },
+          ],
+          toolChoice: 'none',
+          maxTokens: 16384,
           reasoningEffort: 'high',
         )
         .toList();
     expect(lastChatBody?['reasoning_effort'], 'high');
+    expect(lastChatBody?['max_tokens'], 16384);
+    expect(lastChatBody?['tool_choice'], 'none');
+    expect(truncatedDeltas.map((d) => d.content).join(), '半截答案');
+    expect(truncatedDeltas.last.finishReason, 'length');
 
     await expectLater(
       client.streamChat(
@@ -542,4 +563,191 @@ void main() {
     expect(rgRes.groups[2].hasTitleHit, isFalse);
     expect(rgRes.groups[2].hasHeadingHit, isFalse);
   });
+
+  test('AiController 处理思考耗尽截断、正文截断、多轮工具强制收尾与 reasoning_effort 冲突降级', () async {
+    Future<({ProviderContainer container, Directory tmp})> createHarness(_ScriptedAiClient client, {
+      int maxTokens = 0,
+      String reasoningEffort = 'high',
+    }) async {
+      final tmp = Directory.systemTemp.createTempSync('flstudy_ai_trunc_');
+      AppPaths.setForTest(tmp.path);
+      final docDb = AppDatabase.inMemory();
+      final learnDb = LearningDatabase.inMemory();
+      final ui = UiState({});
+      final store = SettingsStore(p.join(tmp.path, 'settings.json'));
+      store.save(
+        AppSettings.defaultSettings().copyWithMany({
+          'libraryRoots': <String>[],
+          'ai.chat.baseUrl': 'http://127.0.0.1:11434/v1',
+          'ai.chat.model': 'deepseek-r1',
+          'ai.chat.maxTokens': maxTokens,
+          'ai.chat.reasoningEffort': reasoningEffort,
+          'ai.rag.saveHistory': false,
+        }),
+      );
+      final creds = MemoryCredentialStore();
+      final container = ProviderContainer(
+        overrides: [
+          databaseProvider.overrideWithValue(docDb),
+          learningDatabaseProvider.overrideWithValue(learnDb),
+          uiStateProvider.overrideWithValue(ui),
+          windowServiceProvider.overrideWithValue(null),
+          settingsStoreProvider.overrideWithValue(store),
+          credentialStoreProvider.overrideWithValue(creds),
+          aiControllerProvider.overrideWith(() => AiController(client: client)),
+        ],
+      );
+      addTearDown(() {
+        store.dispose();
+        ui.dispose();
+        container.dispose();
+        docDb.close();
+        learnDb.close();
+        tmp.deleteSync(recursive: true);
+      });
+      return (container: container, tmp: tmp);
+    }
+
+    // 1. 工具调用后思考过程耗尽 max_tokens 且正文为空：明确提示截断原因，而非只覆盖成工具列表
+    final reasoningExhaustedClient = _ScriptedAiClient([
+      (req) async* {
+        yield const ChatDelta(
+          reasoning: '先查文档库',
+          toolCalls: [ToolCallSpec(id: 'c1', name: 'list_libraries', arguments: '{}')],
+          finishReason: 'tool_calls',
+        );
+      },
+      (req) async* {
+        // 验证多轮工具调用回传了上轮 reasoning_content
+        final assistantMsg = req.messages.firstWhere((m) => m['role'] == 'assistant');
+        expect(assistantMsg['reasoning_content'], '先查文档库');
+        yield const ChatDelta(reasoning: '思考到一半直接触顶...', finishReason: 'length');
+      },
+    ]);
+    final h1 = await createHarness(reasoningExhaustedClient, maxTokens: 2048);
+    await h1.container.read(aiControllerProvider.notifier).ask('生成完整教学');
+    final msg1 = h1.container.read(aiControllerProvider).messages.last;
+    expect(msg1.role, 'assistant');
+    expect(msg1.content, contains('单次输出长度上限（2048 tokens）'));
+    expect(msg1.content, contains('思考过程耗尽了输出额度'));
+    expect(msg1.content, contains('已查看文档库列表'));
+
+    // 2. 正文写到一半返回 finish_reason=length：保留已生成正文并追加截断提示
+    final bodyTruncatedClient = _ScriptedAiClient([
+      (req) async* {
+        yield const ChatDelta(content: '## 第一节\n核心内容写到一半', finishReason: 'length');
+      },
+    ]);
+    final h2 = await createHarness(bodyTruncatedClient, maxTokens: 4096);
+    await h2.container.read(aiControllerProvider.notifier).ask('写一篇长教程');
+    final msg2 = h2.container.read(aiControllerProvider).messages.last;
+    expect(msg2.content, startsWith('## 第一节\n核心内容写到一半'));
+    expect(msg2.content, contains('单次最大输出上限（4096 tokens）'));
+    expect(msg2.content, contains('继续'));
+
+    // 3. 连续 12 轮工具调用后，第 13 轮强制 toolChoice=none 收尾输出最终正文
+    final multiToolClient = _ScriptedAiClient([
+      for (var i = 0; i < 12; i++)
+        (req) async* {
+          expect(req.tools, isNotNull);
+          expect(req.toolChoice, isNull);
+          yield ChatDelta(
+            toolCalls: [ToolCallSpec(id: 'call_$i', name: 'list_libraries', arguments: '{}')],
+            finishReason: 'tool_calls',
+          );
+        },
+      (req) async* {
+        expect(req.tools, isNotNull);
+        expect(req.toolChoice, 'none');
+        yield const ChatDelta(content: '已汇总全部 12 次检索结果并输出完整正文。', finishReason: 'stop');
+      },
+    ]);
+    final h3 = await createHarness(multiToolClient);
+    await h3.container.read(aiControllerProvider.notifier).ask('深度整理资料');
+    final msg3 = h3.container.read(aiControllerProvider).messages.last;
+    expect(multiToolClient.requests.length, 13);
+    expect(msg3.content, '已汇总全部 12 次检索结果并输出完整正文。');
+
+    // 4. reasoning_effort 与 tools 冲突（HTTP 400）：优先降级 reasoning_effort=auto 且保留 tools
+    final effortConflictClient = _ScriptedAiClient([
+      (req) async* {
+        expect(req.reasoningEffort, 'high');
+        expect(req.tools, isNotNull);
+        throw const AiException(
+          AiErrorKind.invalidResponse,
+          "请求失败（HTTP 400）：function tools conflict with the requested 'reasoning_effort'",
+          statusCode: 400,
+        );
+      },
+      (req) async* {
+        expect(req.reasoningEffort, 'auto');
+        expect(req.tools, isNotNull);
+        yield const ChatDelta(
+          toolCalls: [ToolCallSpec(id: 'c_ok', name: 'list_libraries', arguments: '{}')],
+          finishReason: 'tool_calls',
+        );
+      },
+      (req) async* {
+        expect(req.reasoningEffort, 'auto');
+        yield const ChatDelta(content: '降级思考强度后保留工具调用成功。', finishReason: 'stop');
+      },
+    ]);
+    final h4 = await createHarness(effortConflictClient, reasoningEffort: 'high');
+    await h4.container.read(aiControllerProvider.notifier).ask('查一下文档库');
+    final msg4 = h4.container.read(aiControllerProvider).messages.last;
+    expect(effortConflictClient.requests.length, 3);
+    expect(msg4.content, '降级思考强度后保留工具调用成功。');
+  });
+}
+
+class _CapturedStreamReq {
+  const _CapturedStreamReq({
+    required this.messages,
+    required this.tools,
+    required this.toolChoice,
+    required this.maxTokens,
+    required this.reasoningEffort,
+  });
+
+  final List<Map<String, dynamic>> messages;
+  final List<Map<String, dynamic>>? tools;
+  final String? toolChoice;
+  final int maxTokens;
+  final String? reasoningEffort;
+}
+
+class _ScriptedAiClient extends OpenAiClient {
+  _ScriptedAiClient(this._handlers);
+
+  final List<Stream<ChatDelta> Function(_CapturedStreamReq req)> _handlers;
+  final List<_CapturedStreamReq> requests = [];
+  var _cursor = 0;
+
+  @override
+  Stream<ChatDelta> streamChat({
+    required String baseUrl,
+    required String apiKey,
+    required String model,
+    required List<Map<String, dynamic>> messages,
+    List<Map<String, dynamic>>? tools,
+    String? toolChoice,
+    double temperature = 0.2,
+    int maxTokens = 0,
+    String? reasoningEffort,
+    AiCancelToken? cancelToken,
+  }) {
+    final req = _CapturedStreamReq(
+      messages: [for (final m in messages) Map<String, dynamic>.from(m)],
+      tools: tools,
+      toolChoice: toolChoice,
+      maxTokens: maxTokens,
+      reasoningEffort: reasoningEffort,
+    );
+    requests.add(req);
+    final idx = _cursor++;
+    if (idx >= _handlers.length) {
+      throw StateError('Unexpected streamChat call #$idx');
+    }
+    return _handlers[idx](req);
+  }
 }

@@ -53,8 +53,35 @@ void main() {
     expect(s.theme, 'dark');
     expect(s.fontSize, 15);
     expect(s.opacity, 1.0);
+    expect(s.chatMaxTokens, 0);
     expect(s.toJson()['extra'], {'a': true});
     expect((s.toJson()['appearance'] as Map)['custom'], 1);
+
+    // v1 -> v2 migration upgrades legacy default maxTokens=2048 to 0 (auto), while keeping custom values.
+    final migratedDefault = AppSettings.fromJson({
+      'schemaVersion': 1,
+      'ai': {
+        'chat': {'maxTokens': 2048},
+      },
+    });
+    expect(migratedDefault.chatMaxTokens, 0);
+    expect(migratedDefault.toJson()['schemaVersion'], AppSettings.currentSchema);
+
+    final migratedCustom = AppSettings.fromJson({
+      'schemaVersion': 1,
+      'ai': {
+        'chat': {'maxTokens': 16384},
+      },
+    });
+    expect(migratedCustom.chatMaxTokens, 16384);
+
+    final v2Explicit = AppSettings.fromJson({
+      'schemaVersion': 2,
+      'ai': {
+        'chat': {'maxTokens': 2048},
+      },
+    });
+    expect(v2Explicit.chatMaxTokens, 2048);
 
     final bad = SettingsStore.parse('{\n  "a": 1,\n  "b": \n}');
     expect(bad.settings, isNull);

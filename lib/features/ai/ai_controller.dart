@@ -942,15 +942,26 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
       }
       apiMessages.add({'role': 'user', 'content': q});
 
-      // 4. Multi-turn Agent tool-calling loop (up to 6 rounds).
+      // 4. Multi-turn Agent tool-calling loop (up to 12 tool rounds + 1 forced synthesis round).
+      const maxToolRounds = 12;
       final finalContentBuf = StringBuffer();
       final totalReasoningBuf = StringBuffer();
       final turnEvents = <AgentToolEvent>[];
       var toolsEnabled = true;
+      var sendToolsOnFinalRound = true;
+      var includeReasoningInToolHistory = true;
+      String? effectiveReasoningEffort = s.chatReasoningEffort;
+      var truncatedByLength = false;
 
-      for (var round = 0; round < 6; round++) {
+      for (var round = 0; round <= maxToolRounds; round++) {
+        final isFinalSynthesisRound = round == maxToolRounds;
         final roundContentBuf = StringBuffer();
+        final roundReasoningBuf = StringBuffer();
         final roundToolCalls = <ToolCallSpec>[];
+        String? roundFinishReason;
+        final sendTools =
+            toolsEnabled && (!isFinalSynthesisRound || (turnEvents.isNotEmpty && sendToolsOnFinalRound));
+        final roundToolChoice = isFinalSynthesisRound && sendTools ? 'none' : null;
 
         try {
           await for (final delta in _client.streamChat(
@@ -958,10 +969,11 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
             apiKey: chatKey,
             model: s.chatModel,
             messages: apiMessages,
-            tools: toolsEnabled ? LearningAgentToolkit.toolDefinitions : null,
+            tools: sendTools ? LearningAgentToolkit.toolDefinitions : null,
+            toolChoice: roundToolChoice,
             temperature: s.chatTemperature,
             maxTokens: s.chatMaxTokens,
-            reasoningEffort: s.chatReasoningEffort,
+            reasoningEffort: effectiveReasoningEffort,
             cancelToken: cancel,
           )) {
             if (!_isActive(run)) return;
@@ -969,30 +981,71 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
               roundContentBuf.write(delta.content);
             }
             if (delta.reasoning.isNotEmpty) {
+              if (roundReasoningBuf.isEmpty && totalReasoningBuf.isNotEmpty) {
+                totalReasoningBuf.write('\n\n');
+              }
+              roundReasoningBuf.write(delta.reasoning);
               totalReasoningBuf.write(delta.reasoning);
             }
             if (delta.toolCalls.isNotEmpty) {
               roundToolCalls.addAll(delta.toolCalls);
+            }
+            if (delta.finishReason != null && delta.finishReason!.isNotEmpty) {
+              roundFinishReason = delta.finishReason;
             }
             run.streamingContent = roundContentBuf.toString();
             run.streamingReasoning = totalReasoningBuf.toString();
             _scheduleSyncRun(run);
           }
         } on AiException catch (e) {
-          // Graceful fallback if the configured model/gateway does not support `tools`.
-          if (round == 0 && toolsEnabled && e.statusCode == 400 && roundContentBuf.isEmpty && roundToolCalls.isEmpty) {
-            Log.warn('model rejected tools payload, retrying without tools: ${e.message}');
-            toolsEnabled = false;
-            round--;
-            continue;
+          if (e.statusCode == 400 && roundContentBuf.isEmpty && roundToolCalls.isEmpty) {
+            final msgLower = e.message.toLowerCase();
+            final hasCustomEffort = effectiveReasoningEffort != null &&
+                effectiveReasoningEffort.isNotEmpty &&
+                effectiveReasoningEffort != 'auto';
+            // 1) reasoning_effort 与 tools 冲突或模型不支持 reasoning_effort：优先降级思考强度以保留工具能力
+            if (hasCustomEffort && msgLower.contains('reasoning_effort')) {
+              Log.warn('model rejected reasoning_effort payload, retrying without reasoning_effort: ${e.message}');
+              effectiveReasoningEffort = 'auto';
+              round--;
+              continue;
+            }
+            // 2) 多轮工具历史中的 reasoning_content 不被该网关接受：剥离后重试本轮
+            if (round > 0 &&
+                includeReasoningInToolHistory &&
+                apiMessages.any((m) => m['role'] == 'assistant' && m.containsKey('reasoning_content'))) {
+              Log.warn('model rejected reasoning_content in tool history, stripping and retrying: ${e.message}');
+              includeReasoningInToolHistory = false;
+              for (final m in apiMessages) {
+                if (m['role'] == 'assistant') m.remove('reasoning_content');
+              }
+              round--;
+              continue;
+            }
+            // 3) 最终收尾轮不接受 tool_choice=none：退回不传 tools 重试
+            if (isFinalSynthesisRound && sendTools && sendToolsOnFinalRound) {
+              Log.warn('model rejected tool_choice=none on final round, retrying without tools: ${e.message}');
+              sendToolsOnFinalRound = false;
+              round--;
+              continue;
+            }
+            // 4) 首轮不支持 tools：降级为无工具普通对话
+            if (round == 0 && toolsEnabled) {
+              Log.warn('model rejected tools payload, retrying without tools: ${e.message}');
+              toolsEnabled = false;
+              round--;
+              continue;
+            }
           }
           rethrow;
         }
 
         if (!_isActive(run)) return;
 
-        if (roundToolCalls.isEmpty) {
+        final hitLengthLimit = roundFinishReason == 'length';
+        if (roundToolCalls.isEmpty || isFinalSynthesisRound) {
           finalContentBuf.write(roundContentBuf.toString());
+          truncatedByLength = hitLengthLimit;
           break;
         }
 
@@ -1001,6 +1054,8 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
           'role': 'assistant',
           'content': roundContentBuf.isEmpty ? null : roundContentBuf.toString(),
           'tool_calls': [for (final tc in roundToolCalls) tc.toOpenAiJson()],
+          if (includeReasoningInToolHistory && roundReasoningBuf.isNotEmpty)
+            'reasoning_content': roundReasoningBuf.toString(),
         });
 
         for (final tc in roundToolCalls) {
@@ -1033,23 +1088,38 @@ ${ctxBuf.isEmpty ? '（当前未检索到知识库片段）' : ctxBuf.toString()
               ? (tc.name == 'web_search' ? '已获取联网资料，正在整理回复…' : '已执行 ${tc.name}，正在整理结果…')
               : roundContentBuf.toString();
           _syncRunToState(run);
+          final toolPayload = Map<String, Object?>.of(res.payload);
+          if (hitLengthLimit && toolPayload['status'] == 'error') {
+            final prevErr = toolPayload['error']?.toString() ?? '';
+            toolPayload['error'] = '$prevErr（本轮输出触及单次最大输出长度上限导致工具参数被截断，请拆分内容后分批调用）';
+            toolPayload['truncated_by_length'] = true;
+          }
           apiMessages.add({
             'role': 'tool',
             'tool_call_id': tc.id,
-            'content': jsonEncode(res.payload),
+            'content': jsonEncode(toolPayload),
           });
-        }
-
-        // If last allowed round still called tools, synthesize summary.
-        if (round == 5) {
-          finalContentBuf.write(roundContentBuf.toString());
         }
       }
 
       if (!_isActive(run)) return;
       var content = finalContentBuf.toString().trim();
       final reasoning = totalReasoningBuf.toString().trim();
-      if (content.isEmpty && turnEvents.isNotEmpty) {
+      if (truncatedByLength) {
+        final limitDesc = s.chatMaxTokens > 0 ? '${s.chatMaxTokens} tokens' : '模型默认上限';
+        if (content.isEmpty) {
+          final doneList = turnEvents.isEmpty
+              ? ''
+              : '\n\n本轮已完成的工具操作：\n${turnEvents.map((e) => '- ${e.summary}').join('\n')}';
+          content = '本次回复因达到单次输出长度上限（$limitDesc）而被服务端截断，思考过程耗尽了输出额度，正文尚未开始生成。\n\n'
+              '建议：\n'
+              '1. 前往「设置 → AI 模型」将「单次最大输出长度」调整为「自动（不限制）」或更高档位；\n'
+              '2. 或在输入框底部降低「思考强度」后重新提问。$doneList';
+        } else {
+          content = '$content\n\n> **提示**：本次回复已达到单次最大输出上限（$limitDesc）而被截断。'
+              '你可以直接回复「继续」接着生成，或前往「设置 → AI 模型」将「单次最大输出长度」设为「自动（不限制）」或更高档位。';
+        }
+      } else if (content.isEmpty && turnEvents.isNotEmpty) {
         content = turnEvents.map((e) => '- ${e.summary}').join('\n');
       }
       if (content.isEmpty && reasoning.isEmpty) {

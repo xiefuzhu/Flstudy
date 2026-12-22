@@ -587,8 +587,9 @@ class _ControlledClient extends OpenAiClient {
     required String model,
     required List<Map<String, dynamic>> messages,
     List<Map<String, dynamic>>? tools,
+    String? toolChoice,
     double temperature = 0.2,
-    int maxTokens = 2048,
+    int maxTokens = 0,
     String? reasoningEffort,
     AiCancelToken? cancelToken,
   }) {

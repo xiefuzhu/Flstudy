@@ -9,7 +9,7 @@ class AppSettings {
 
   final Map<String, dynamic> _data;
 
-  static const int currentSchema = 1;
+  static const int currentSchema = 2;
 
   static Map<String, dynamic> defaults() => {
         'schemaVersion': currentSchema,
@@ -52,7 +52,7 @@ class AppSettings {
             'model': '',
             'models': <String>[],
             'temperature': 0.2,
-            'maxTokens': 2048,
+            'maxTokens': 0,
             'rewriteQuery': true,
             'reasoningEffort': 'auto',
             'contextWindow': 274000,
@@ -100,6 +100,17 @@ class AppSettings {
     if (v < 1) {
       // v0 -> v1: no structural changes; stamp the version.
       v = 1;
+    }
+    if (v < 2) {
+      // v1 -> v2: 旧版默认 maxTokens=2048 易在推理模型与长回答场景触发截断，自动迁移为 0（自动/不限制）。
+      final ai = json['ai'];
+      if (ai is Map) {
+        final chat = ai['chat'];
+        if (chat is Map && (chat['maxTokens'] as num?)?.toInt() == 2048) {
+          chat['maxTokens'] = 0;
+        }
+      }
+      v = 2;
     }
     json['schemaVersion'] = v;
     return json;

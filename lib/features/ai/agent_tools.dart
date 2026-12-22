@@ -613,7 +613,8 @@ class LearningAgentToolkit {
         model: model,
         messages: reqMessages,
         temperature: 0.2,
-        maxTokens: 2048,
+        // 避免联网搜集长教程或技术规范时在子请求阶段被 2048 tokens 截断
+        maxTokens: 8192,
         timeout: const Duration(seconds: 60),
         extraBody: extraBody,
         cancelToken: cancelToken,

@@ -46,10 +46,12 @@ class ChatDelta {
     this.content = '',
     this.reasoning = '',
     this.toolCalls = const [],
+    this.finishReason,
   });
   final String content;
   final String reasoning;
   final List<ToolCallSpec> toolCalls;
+  final String? finishReason;
 }
 
 class EmbedResponse {
@@ -183,7 +185,7 @@ class OpenAiClient {
         'model': model,
         'messages': messages,
         'temperature': temperature,
-        'max_tokens': maxTokens,
+        if (maxTokens > 0) 'max_tokens': maxTokens,
         'stream': false,
         ...?extraBody,
       };
@@ -286,8 +288,9 @@ class OpenAiClient {
     required String model,
     required List<Map<String, dynamic>> messages,
     List<Map<String, dynamic>>? tools,
+    String? toolChoice,
     double temperature = 0.2,
-    int maxTokens = 2048,
+    int maxTokens = 0,
     String? reasoningEffort,
     AiCancelToken? cancelToken,
   }) async* {
@@ -309,12 +312,12 @@ class OpenAiClient {
         'model': model,
         'messages': messages,
         'temperature': temperature,
-        'max_tokens': maxTokens,
+        if (maxTokens > 0) 'max_tokens': maxTokens,
         'stream': true,
       };
       if (tools != null && tools.isNotEmpty) {
         payload['tools'] = tools;
-        payload['tool_choice'] = 'auto';
+        payload['tool_choice'] = (toolChoice != null && toolChoice.isNotEmpty) ? toolChoice : 'auto';
       }
       if (reasoningEffort != null && reasoningEffort.isNotEmpty && reasoningEffort != 'auto') {
         payload['reasoning_effort'] = reasoningEffort;
@@ -333,10 +336,13 @@ class OpenAiClient {
 
       var gotFirstChunk = false;
       var completed = false;
+      String? lastFinishReason;
       final toolAcc = <int, ({String id, String name, StringBuffer args})>{};
       final nonSseBuf = StringBuffer();
       var sawSseData = false;
-      final lineStream = streamed.stream.transform(utf8.decoder).transform(const LineSplitter());
+      final lineStream = streamed.stream
+          .transform(const Utf8Decoder(allowMalformed: true))
+          .transform(const LineSplitter());
       final iter = StreamIterator<String>(lineStream);
 
       while (true) {
@@ -378,7 +384,10 @@ class OpenAiClient {
         final first = choices.first;
         if (first is! Map) continue;
         final reason = first['finish_reason'];
-        if (reason is String && reason.isNotEmpty) completed = true;
+        if (reason is String && reason.isNotEmpty) {
+          completed = true;
+          lastFinishReason = reason;
+        }
         final delta = first['delta'] ?? first['message'];
         if (delta is! Map) continue;
 
@@ -402,10 +411,8 @@ class OpenAiClient {
           }
         }
 
-        final content = delta['content'] is String ? delta['content'] as String : '';
-        final reasoning = delta['reasoning_content'] is String
-            ? delta['reasoning_content'] as String
-            : (delta['reasoning'] is String ? delta['reasoning'] as String : '');
+        final content = _extractMessageText(delta['content']);
+        final reasoning = _extractMessageText(delta['reasoning_content'] ?? delta['reasoning']);
         if (content.isNotEmpty || reasoning.isNotEmpty) {
           gotFirstChunk = true;
           yield ChatDelta(content: content, reasoning: reasoning);
@@ -419,11 +426,15 @@ class OpenAiClient {
           final decoded = jsonDecode(nonSseBuf.toString());
           if (decoded is Map && decoded['choices'] is List && (decoded['choices'] as List).isNotEmpty) {
             final first = (decoded['choices'] as List).first;
+            final rawReason = first is Map ? first['finish_reason'] : null;
+            if (rawReason is String && rawReason.isNotEmpty) {
+              lastFinishReason = rawReason;
+            }
             final msg = first is Map ? first['message'] : null;
             if (msg is Map) {
               completed = true;
-              final content = msg['content'] is String ? msg['content'] as String : '';
-              final reasoning = msg['reasoning_content'] is String ? msg['reasoning_content'] as String : '';
+              final content = _extractMessageText(msg['content']);
+              final reasoning = _extractMessageText(msg['reasoning_content'] ?? msg['reasoning']);
               if (content.isNotEmpty || reasoning.isNotEmpty) {
                 yield ChatDelta(content: content, reasoning: reasoning);
               }
@@ -446,6 +457,7 @@ class OpenAiClient {
         } catch (_) {}
       }
 
+      var emittedFinishReason = false;
       if (toolAcc.isNotEmpty) {
         final orderedKeys = toolAcc.keys.toList()..sort();
         final specs = <ToolCallSpec>[
@@ -459,11 +471,15 @@ class OpenAiClient {
         ];
         if (specs.isNotEmpty) {
           completed = true;
-          yield ChatDelta(toolCalls: specs);
+          emittedFinishReason = lastFinishReason != null;
+          yield ChatDelta(toolCalls: specs, finishReason: lastFinishReason);
         }
       }
 
       if (!completed) throw const AiException(AiErrorKind.invalidResponse, '回答流在完成前中断，请重试');
+      if (!emittedFinishReason && lastFinishReason != null) {
+        yield ChatDelta(finishReason: lastFinishReason);
+      }
     } on AiException {
       rethrow;
     } on TimeoutException {
