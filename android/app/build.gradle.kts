@@ -138,15 +138,13 @@ android {
     }
 }
 
-// 剔除仅 Windows 桌面端使用的 Mermaid WebView2 脚本（约 3.6MB）与托盘图标，避免打进 Android APK
+// 剔除仅 Windows 桌面端使用的托盘图标，避免打进 Android APK；保留 assets/mermaid 供 Android 离线渲染
 // Flutter 3.50 通过 copyFlutterAssetsRelease 变换 SingleArtifact.ASSETS，因此必须挂在该任务之后
 tasks.configureEach {
     if (name == "copyFlutterAssetsRelease" || name == "mergeReleaseAssets") {
         doLast {
             outputs.files.forEach { outDir ->
                 if (outDir.isDirectory) {
-                    val mermaidDir = outDir.resolve("flutter_assets/assets/mermaid")
-                    if (mermaidDir.exists()) mermaidDir.deleteRecursively()
                     val trayIcon = outDir.resolve("flutter_assets/assets/icons/tray.png")
                     if (trayIcon.exists()) trayIcon.delete()
                 }

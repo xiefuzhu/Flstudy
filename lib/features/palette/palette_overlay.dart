@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/services.dart';
@@ -7,8 +6,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
+import '../../core/app_info.dart';
 import '../../core/debounce.dart';
 import '../../core/paths.dart';
+import '../../core/platform_shell.dart';
 import '../ai/ai_controller.dart';
 import '../ai/history/chat_history.dart';
 import '../ai/retrieval/hybrid_retriever.dart';
@@ -1190,8 +1191,8 @@ class _CommandPaletteOverlayState extends ConsumerState<CommandPaletteOverlay> {
               ref.read(navigationProvider.notifier).open(
                     DocLocation(libKey: lib.key, versionId: issue.versionId!, page: issue.page!, line: issue.line),
                   );
-            } else if (issue.file != null && Platform.isWindows) {
-              Process.start('explorer.exe', ['/select,${issue.file!.replaceAll('/', '\\')}'], runInShell: false);
+            } else if (issue.file != null) {
+              unawaited(revealFileInFileManager(issue.file!));
             }
           },
         ));
@@ -1543,7 +1544,7 @@ class _AboutHelp extends StatefulWidget {
 
 class _AboutHelpState extends State<_AboutHelp> {
   String? _rg;
-  String? _wv2;
+  String? _mermaidEngine;
 
   @override
   void initState() {
@@ -1551,8 +1552,8 @@ class _AboutHelpState extends State<_AboutHelp> {
     getSearchEngineLabel(widget.rgPath).then((v) {
       if (mounted) setState(() => _rg = v);
     });
-    MermaidRenderer.checkWebView2Version().then((v) {
-      if (mounted) setState(() => _wv2 = v ?? '未安装（Mermaid 降级显示源码）');
+    MermaidRenderer.checkEngineStatus().then((v) {
+      if (mounted) setState(() => _mermaidEngine = v);
     });
   }
 
@@ -1562,11 +1563,11 @@ class _AboutHelpState extends State<_AboutHelp> {
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        const Text('Flstudy 0.1.3', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
+        const Text('Flstudy ${AppInfo.version}', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600)),
         const SizedBox(height: 8),
         Text('全文搜索引擎：${_rg ?? '检测中…'}', style: const TextStyle(fontSize: 12.5)),
         const SizedBox(height: 4),
-        if (Platform.isWindows) Text('WebView2：${_wv2 ?? '检测中…'}', style: const TextStyle(fontSize: 12.5)),
+        Text('Mermaid 渲染引擎：${_mermaidEngine ?? '检测中…'}', style: const TextStyle(fontSize: 12.5)),
         const SizedBox(height: 4),
         SelectableText(
           '数据目录：${AppPaths.instance.supportDir}',

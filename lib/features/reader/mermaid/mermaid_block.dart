@@ -54,13 +54,22 @@ class _MermaidBlockState extends State<MermaidBlock> {
     if (cached != null) {
       _syncResult = MermaidRenderResult(pngFile: cached);
       _future = null;
-    } else {
-      _syncResult = null;
-      _future = MermaidRenderer.instance.render(
-        widget.source,
-        dark: widget.style.dark,
-      );
+      return;
     }
+    final cachedSvg = MermaidRenderer.instance.cachedSvgSync(
+      widget.source,
+      dark: widget.style.dark,
+    );
+    if (cachedSvg != null) {
+      _syncResult = MermaidRenderResult(svgText: cachedSvg);
+      _future = null;
+      return;
+    }
+    _syncResult = null;
+    _future = MermaidRenderer.instance.render(
+      widget.source,
+      dark: widget.style.dark,
+    );
   }
 
   void _openLightbox(MermaidRenderResult res) {
@@ -302,8 +311,11 @@ class _MermaidLightboxDialogState extends State<_MermaidLightboxDialog> {
   Widget build(BuildContext context) {
     final s = widget.style;
     final screen = MediaQuery.sizeOf(context);
-    final dialogW = (screen.width - 48).clamp(360.0, 1600.0);
-    final dialogH = (screen.height - 48).clamp(300.0, 1080.0);
+    final compact = screen.width < 600;
+    final horizontalPad = compact ? 16.0 : 48.0;
+    final verticalPad = compact ? 24.0 : 48.0;
+    final dialogW = (screen.width - horizontalPad).clamp(280.0, 1600.0);
+    final dialogH = (screen.height - verticalPad).clamp(260.0, 1080.0);
 
     final content = widget.result.pngFile != null
         ? Image.file(
@@ -359,11 +371,14 @@ class _MermaidLightboxDialogState extends State<_MermaidLightboxDialog> {
                         children: [
                           Icon(FluentIcons.flow, size: 14, color: s.accent),
                           const SizedBox(width: 8),
-                          Text(
-                            'Mermaid 图表预览（滚轮缩放 / 拖拽移动）',
-                            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: s.text),
+                          Expanded(
+                            child: Text(
+                              compact ? 'Mermaid 预览' : 'Mermaid 图表预览（缩放 / 拖拽移动）',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: s.text),
+                            ),
                           ),
-                          const Spacer(),
                           Tooltip(
                             message: '缩小',
                             child: IconButton(

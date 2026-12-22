@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'dart:io';
 
@@ -7,6 +8,7 @@ import 'package:path/path.dart' as p;
 
 import '../../app/platform_text_menu.dart';
 import '../../app/providers.dart';
+import '../../core/platform_shell.dart';
 import '../ai/index/embed_indexer.dart';
 import '../library/library_controller.dart';
 import '../library/library_transfer.dart';
@@ -221,11 +223,7 @@ class HomeView extends ConsumerWidget {
   }
 
   void _revealInExplorer(String dir) {
-    if (Platform.isWindows) {
-      Process.start('explorer.exe', [dir.replaceAll('/', '\\')], runInShell: false);
-    } else if (Platform.isMacOS) {
-      Process.start('/usr/bin/open', [dir]);
-    }
+    unawaited(openInFileManager(dir));
   }
 }
 
