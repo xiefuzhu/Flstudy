@@ -82,7 +82,9 @@ void main() {
       expect(mac?.platformAsset?.name, 'Flstudy-0.2.0-macos-arm64.dmg');
       expect(android?.platformAsset?.name, 'Flstudy-0.2.0-android-arm64-v8a.apk');
       expect(win?.sha256SumsUrl, 'https://example.com/SHA256SUMS.txt');
-      expect(win?.isNewerThan(AppInfo.version), isTrue);
+      expect(SemanticVersion.tryParse(AppInfo.version), isNotNull);
+      expect(win?.isNewerThan('0.1.13'), isTrue);
+      expect(win?.isNewerThan('0.2.0'), isFalse);
     });
 
     test('downloads installer and verifies SHA256SUMS.txt integrity', () async {
