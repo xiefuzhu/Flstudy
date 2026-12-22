@@ -30,7 +30,6 @@ class OobeDialog extends ConsumerStatefulWidget {
 class _OobeDialogState extends ConsumerState<OobeDialog> {
   int _step = 0;
   bool get _android => widget.platform == TargetPlatform.android;
-  bool get _windows => widget.platform == TargetPlatform.windows;
 
   static const _stepTitles = [
     '欢迎使用 Flstudy',
@@ -140,14 +139,14 @@ class _OobeDialogState extends ConsumerState<OobeDialog> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
-          _windows
+          !_android
               ? 'Flstudy 是集今日任务、闪卡抽背、离线知识库与学习 Agent 于一体的学习工作台。支持随时置顶查阅、检索资料与管理学习路线。'
               : 'Flstudy 在本地管理学习路线、闪卡与 Markdown 文档库，支持离线检索与学习问答。',
           style: TextStyle(fontSize: 13.5, height: 1.6, color: theme.resources.textFillColorPrimary),
         ),
         const SizedBox(height: 18),
         _IntroStep(icon: FluentIcons.download, color: accent, title: '1. 导入', desc: '导入其他设备的资料包，或添加本地 Markdown 文档。'),
-        _IntroStep(icon: FluentIcons.reading_mode, color: accent, title: '2. 阅读', desc: _windows ? '置顶悬浮在屏幕一角，支持中英切换、代码高亮、Mermaid 与公式。' : '从章节目录打开文档，支持中英切换、代码高亮和公式。'),
+        _IntroStep(icon: FluentIcons.reading_mode, color: accent, title: '2. 阅读', desc: !_android ? '支持窗口置顶悬浮阅读、中英切换、代码高亮、Mermaid 与公式。' : '从章节目录打开文档，支持中英切换、代码高亮、Mermaid 与公式。'),
         _IntroStep(icon: FluentIcons.chat, color: accent, title: '3. 提问', desc: '离线全文搜索、向量语义检索和可点击引用的文档问答。'),
       ],
     );

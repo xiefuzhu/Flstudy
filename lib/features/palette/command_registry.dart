@@ -10,6 +10,7 @@ import '../../app/learning_navigation.dart';
 import '../../app/theme.dart';
 import '../../core/external_link.dart';
 import '../../core/paths.dart';
+import '../../core/platform_shell.dart';
 import '../ai/ai_controller.dart';
 import '../ai/index/embed_indexer.dart';
 import '../ai/ui/ai_config_guard.dart';
@@ -224,13 +225,7 @@ final commandRegistryProvider = Provider<List<AppCommand>>((ref) => buildAllComm
 
 List<AppCommand> buildAllCommands(Ref providerRef) {
   void openInShell(String path) {
-    if (!Platform.isWindows) return;
-    final winPath = path.replaceAll('/', '\\');
-    if (Directory(winPath).existsSync()) {
-      Process.start('explorer.exe', [winPath], runInShell: false);
-    } else {
-      Process.start('cmd.exe', ['/c', 'start', '', winPath], runInShell: false);
-    }
+    unawaited(openInFileManager(path));
   }
 
   AppCommand boolOptionCmd({

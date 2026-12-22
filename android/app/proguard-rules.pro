@@ -8,6 +8,10 @@
 -keep class io.flutter.** { *; }
 -keep class io.flutter.plugins.** { *; }
 -keep class dev.flstudy.MainActivity { *; }
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keep class dev.flstudy.MermaidBridge$JsCallback { *; }
 
 # 保留 AndroidX / Kotlin 协程与注解必要信息
 -dontwarn io.flutter.embedding.**

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
@@ -9,6 +10,7 @@ import '../../../app/providers.dart';
 import '../../../app/theme.dart';
 import '../../../core/app_info.dart';
 import '../../../core/paths.dart';
+import '../../../core/platform_shell.dart';
 import '../../ai/index/embed_indexer.dart';
 import '../../library/library_root_picker.dart';
 import '../../library/library_controller.dart';
@@ -49,7 +51,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   String _section = 'sync';
   String? _lastHandledNavSec;
   String? _rgVersion;
-  String? _webView2Version;
+  String? _mermaidEngineStatus;
   bool _checkedAbout = false;
   late final TextEditingController _rgPathCtrl;
   final FocusNode _rgPathFocus = FocusNode();
@@ -94,8 +96,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
     getSearchEngineLabel(rgPath).then((v) {
       if (mounted) setState(() => _rgVersion = v);
     });
-    MermaidRenderer.checkWebView2Version().then((v) {
-      if (mounted) setState(() => _webView2Version = v);
+    MermaidRenderer.checkEngineStatus().then((v) {
+      if (mounted) setState(() => _mermaidEngineStatus = v);
     });
   }
 
@@ -150,7 +152,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             _buildGeneral(settings, ctl),
-            if (_windows) ...[
+            if (!_mobile) ...[
               const SizedBox(height: 18),
               _buildWindow(settings, ctl),
             ],
@@ -213,7 +215,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
                               child: _SettingsTopTab(
                                 navKey: sec.$1,
                                 icon: sec.$3,
-                                label: sec.$1 == 'general' && !_windows ? '常规' : sec.$2,
+                                label: sec.$1 == 'general' && _mobile ? '常规' : sec.$2,
                                 selected: _section == sec.$1,
                                 showBadge: sec.$1 == 'about' && updateState.hasUpdate,
                                 onTap: () {
@@ -627,22 +629,24 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
             ),
           ),
         ),
-        _SettingTile(
-          title: '关闭按钮最小化到托盘',
-          subtitle: '托盘右键菜单可真正退出 Flstudy',
-          trailing: ToggleSwitch(
-            checked: s.closeToTray,
-            onChanged: (v) => ctl.set('window.closeToTray', v, deferSave: true),
+        if (_windows)
+          _SettingTile(
+            title: '关闭按钮最小化到托盘',
+            subtitle: '托盘右键菜单可真正退出 Flstudy',
+            trailing: ToggleSwitch(
+              checked: s.closeToTray,
+              onChanged: (v) => ctl.set('window.closeToTray', v, deferSave: true),
+            ),
           ),
-        ),
-        _SettingTile(
-          title: '开机自启',
-          subtitle: '写入当前用户启动项',
-          trailing: ToggleSwitch(
-            checked: s.launchAtStartup,
-            onChanged: (v) => ctl.set('window.launchAtStartup', v, deferSave: true),
+        if (_windows)
+          _SettingTile(
+            title: '开机自启',
+            subtitle: '写入当前用户启动项',
+            trailing: ToggleSwitch(
+              checked: s.launchAtStartup,
+              onChanged: (v) => ctl.set('window.launchAtStartup', v, deferSave: true),
+            ),
           ),
-        ),
         _SettingTile(
           title: '重置窗口位置与大小',
           subtitle: '恢复到主显示器居中默认尺寸',
@@ -829,11 +833,9 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           title: '全文搜索引擎',
           subtitle: _rgVersion ?? '检测中…',
         ),
-        if (_windows) _SettingTile(
-          title: 'WebView2 Runtime（Mermaid 图表渲染）',
-          subtitle: _webView2Version != null
-              ? '已安装：$_webView2Version'
-              : '未检测到 WebView2 Runtime（Mermaid 将降级显示源码；请安装 Microsoft Edge WebView2 Runtime）',
+        _SettingTile(
+          title: 'Mermaid 图表渲染引擎',
+          subtitle: _mermaidEngineStatus ?? '检测中…',
         ),
         _SettingTile(
           title: '应用数据目录',
@@ -848,17 +850,7 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
   }
 
   void _openInShell(String path) {
-    if (_mac && Platform.isMacOS) {
-      Process.start('/usr/bin/open', [path]);
-      return;
-    }
-    if (!Platform.isWindows) return;
-    final winPath = path.replaceAll('/', '\\');
-    if (Directory(winPath).existsSync()) {
-      Process.start('explorer.exe', [winPath], runInShell: false);
-    } else {
-      Process.start('cmd.exe', ['/c', 'start', '', winPath], runInShell: false);
-    }
+    unawaited(openInFileManager(path));
   }
 
   static const _bodyFonts = [

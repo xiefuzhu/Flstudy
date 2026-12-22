@@ -111,7 +111,7 @@ Future<String?> getRgVersion(String configuredPath) async {
 Future<String> getSearchEngineLabel(String configuredPath) async {
   if (Platform.isAndroid) return '内置离线搜索';
   return await getRgVersion(configuredPath) ??
-      (Platform.isMacOS && configuredPath.trim().isEmpty ? '内置离线搜索' : 'ripgrep 未找到');
+      (configuredPath.trim().isEmpty ? '内置离线搜索（未检测到 ripgrep）' : 'ripgrep 未找到');
 }
 
 /// Builds the argument list for ripgrep without shell interpolation (NFR-05).
@@ -289,7 +289,7 @@ class RgService {
 
   final String configuredPath;
   final bool _useLocal;
-  bool get _canFallBack => Platform.isMacOS && configuredPath.trim().isEmpty;
+  bool get _canFallBack => configuredPath.trim().isEmpty;
 
   /// Runs global full-text search across [targets] and returns page-grouped,
   /// spec-sorted results.

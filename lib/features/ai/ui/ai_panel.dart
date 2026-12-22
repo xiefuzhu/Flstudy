@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:collection';
-import 'dart:io';
 
 import 'package:fluent_ui/fluent_ui.dart';
 import 'package:flutter/rendering.dart';
@@ -18,6 +17,7 @@ import '../../library/models.dart';
 import '../../reader/markdown/md_model.dart';
 import '../../reader/markdown/md_parser.dart';
 import '../../reader/mermaid/mermaid_block.dart';
+import '../../reader/mermaid/mermaid_renderer.dart';
 import '../../reader/navigation/navigation_controller.dart';
 import '../../reader/render/block_renderer.dart';
 import '../../search/models.dart';
@@ -1058,7 +1058,7 @@ class _MessageBubble extends StatelessWidget {
       onHover: onLinkHover,
       pageFile: '',
       libDir: '',
-      mermaidBuilder: Platform.isWindows
+      mermaidBuilder: MermaidRenderer.isPlatformSupported
           ? (src) => MermaidBlock(
                 key: ValueKey('ai-mmd-${src.trim().hashCode}-${s.dark}'),
                 source: src,

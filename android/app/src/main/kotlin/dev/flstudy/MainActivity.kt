@@ -25,9 +25,55 @@ class MainActivity : FlutterActivity() {
     )
 
     private var libraryRequest: LibraryRequest? = null
+    private var mermaidBridge: MermaidBridge? = null
+    private var credentialBridge: CredentialKeystoreBridge? = null
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val credentials = credentialBridge ?: CredentialKeystoreBridge(this).also { credentialBridge = it }
+        val mermaid = mermaidBridge ?: MermaidBridge(this).also { mermaidBridge = it }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.flstudy/credentials")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "readAll" -> {
+                        thread(name = "flstudy-cred-read") {
+                            val entries = runCatching { credentials.readAll() }.getOrElse { emptyMap() }
+                            runOnUiThread { result.success(entries) }
+                        }
+                    }
+                    "write" -> {
+                        val target = call.argument<String>("target")
+                        val secret = call.argument<String>("secret")
+                        if (target.isNullOrBlank() || secret == null) {
+                            result.error("INVALID_ARGS", "凭据参数无效", null)
+                        } else {
+                            thread(name = "flstudy-cred-write") {
+                                runCatching { credentials.write(target, secret) }
+                                runOnUiThread { result.success(null) }
+                            }
+                        }
+                    }
+                    "delete" -> {
+                        val target = call.argument<String>("target")
+                        if (target.isNullOrBlank()) {
+                            result.success(null)
+                        } else {
+                            thread(name = "flstudy-cred-delete") {
+                                runCatching { credentials.delete(target) }
+                                runOnUiThread { result.success(null) }
+                            }
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.flstudy/mermaid")
+            .setMethodCallHandler { call, result ->
+                mermaid.handle(call, result)
+            }
+
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "dev.flstudy/libraries")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
@@ -80,6 +126,12 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    override fun onDestroy() {
+        mermaidBridge?.dispose()
+        mermaidBridge = null
+        super.onDestroy()
     }
 
     private fun pickLibraryDocument(

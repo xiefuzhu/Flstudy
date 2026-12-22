@@ -49,6 +49,7 @@ class MacShell extends ConsumerWidget {
     final dark = theme.brightness == Brightness.dark;
     final accent = theme.accentColor.defaultBrushFor(theme.brightness);
     final sidebar = ref.watch(settingsProvider.select((s) => s.sidebarVisible));
+    final alwaysOnTop = ref.watch(settingsProvider.select((s) => s.alwaysOnTop));
     final aiVisible = ref.watch(aiControllerProvider.select((s) => s.visible));
     final nav = ref.watch(navigationProvider);
     final lnav = ref.watch(learningNavProvider);
@@ -73,6 +74,12 @@ class MacShell extends ConsumerWidget {
               _MacAction(m.Icons.view_sidebar_outlined, '显示或隐藏侧栏', () {
                 ref.read(settingsProvider.notifier).toggle('sidebar.visible');
               }),
+              _MacAction(
+                alwaysOnTop ? m.Icons.push_pin : m.Icons.push_pin_outlined,
+                alwaysOnTop ? '取消置顶' : '窗口置顶',
+                () => ref.read(settingsProvider.notifier).toggle('window.alwaysOnTop'),
+                color: alwaysOnTop ? accent : null,
+              ),
               const SizedBox(width: 8),
               _MacAction(
                 m.Icons.chevron_left,

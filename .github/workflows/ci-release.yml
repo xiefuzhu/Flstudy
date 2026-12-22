@@ -197,14 +197,15 @@ jobs:
             exit 1
           fi
 
-          # 1. 移除开发头文件、dSYM 与仅 Windows 使用的 3.6MB Mermaid/托盘资源
+          # 1. 移除开发头文件、dSYM 与仅 Windows 使用的托盘资源（保留 assets/mermaid 供 macOS WKWebView 离线渲染）
           find "$APP" \( \
             -name '*.dSYM' -o -name 'Headers' -o -name 'PrivateHeaders' \
             -o -name 'Modules' -o -name '*.swiftmodule' -o -name '*.swiftdoc' \
             -o -name '*.abi.json' -o -name '*.h' -o -name '*.modulemap' \
           \) -exec rm -rf {} +
-          rm -rf "$APP/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/mermaid"
           rm -f  "$APP/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/icons/tray.png"
+          test -f "$APP/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/mermaid/render.html"
+          test -f "$APP/Contents/Frameworks/App.framework/Resources/flutter_assets/assets/mermaid/mermaid.min.js"
 
           # 2. 剥离 .app 内所有 Mach-O 胖二进制中的 x86_64 切片，仅保留纯净 arm64
           while IFS= read -r -d '' bin; do
@@ -328,17 +329,15 @@ jobs:
             exit 1
           fi
 
-          # 1. 校验仅包含 arm64-v8a，且不含多余架构和仅 Windows 使用的 Mermaid 脚本
+          # 1. 校验仅包含 arm64-v8a，且包含离线 Mermaid 渲染所需资源
           APK_LIST=$(unzip -l "$SRC_APK")
           echo "$APK_LIST" | grep -q 'lib/arm64-v8a/libapp.so' || { echo "Missing arm64-v8a libapp.so" >&2; exit 1; }
           if echo "$APK_LIST" | grep -Eq 'lib/(armeabi-v7a|x86|x86_64)/'; then
             echo "Unexpected non-arm64-v8a native libraries found in APK!" >&2
             exit 1
           fi
-          if echo "$APK_LIST" | grep -q 'mermaid.min.js'; then
-            echo "Unexpected Windows-only mermaid.min.js found in APK!" >&2
-            exit 1
-          fi
+          echo "$APK_LIST" | grep -q 'assets/mermaid/render.html' || { echo "Missing assets/mermaid/render.html in APK!" >&2; exit 1; }
+          echo "$APK_LIST" | grep -q 'assets/mermaid/mermaid.min.js' || { echo "Missing assets/mermaid/mermaid.min.js in APK!" >&2; exit 1; }
 
           # 2. 使用 apksigner 校验 V2/V3 固定签名并打印证书 SHA-256 指纹
           APKSIGNER=$(find "${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}/build-tools" -name apksigner | sort -V | tail -n 1)

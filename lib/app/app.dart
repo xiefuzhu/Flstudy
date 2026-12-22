@@ -137,19 +137,25 @@ class _FlDocAppState extends ConsumerState<FlDocApp> {
     if (ws == null) return;
     final s = ref.read(settingsProvider);
 
-    ws.onToggleTopmostFromTray = () {
-      ref.read(settingsProvider.notifier).toggle('window.alwaysOnTop');
-    };
-    ws.onQuit = ws.quit;
-    ws.initTray(alwaysOnTop: s.alwaysOnTop);
+    if (ws.supportsTray) {
+      ws.onToggleTopmostFromTray = () {
+        ref.read(settingsProvider.notifier).toggle('window.alwaysOnTop');
+      };
+      ws.onQuit = ws.quit;
+      ws.initTray(alwaysOnTop: s.alwaysOnTop);
+    }
     _applyWindowSettings(ws, s);
   }
 
   void _applyWindowSettings(WindowService ws, AppSettings s) {
-    ws.closeToTray = s.closeToTray;
+    if (ws.supportsTray) {
+      ws.closeToTray = s.closeToTray;
+    }
     ws.setAlwaysOnTop(s.alwaysOnTop);
     ws.setOpacity(s.opacity);
-    WindowService.setLaunchAtStartup(s.launchAtStartup);
+    if (ws.supportsLaunchAtStartup) {
+      WindowService.setLaunchAtStartup(s.launchAtStartup);
+    }
   }
 
   @override

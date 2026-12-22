@@ -44,6 +44,8 @@ Future<void> main() async {
   if (Platform.isWindows) {
     WindowService.setupLaunchAtStartup();
     windowService = WindowService(uiState)..init();
+  } else if (Platform.isMacOS) {
+    windowService = WindowService(uiState, useNativeChannel: true)..init();
   }
 
   runApp(_AccountApp(spaces, uiState, credStore, windowService));
