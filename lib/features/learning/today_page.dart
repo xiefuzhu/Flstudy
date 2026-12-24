@@ -91,6 +91,7 @@ class _TodayPageState extends ConsumerState<TodayPage> {
               _kv('计划进度', 'Day ${p.plannedDay} / ${plan.totalDays}'),
               _kv('实际任务', p.actualDay == null ? p.statusLabel : 'Day ${p.actualDay}'),
               _kv('落后天数', '${p.behindDays} 天'),
+              _kv('提前学习', '累计 ${p.advanceDays} 天'),
               _kv('推迟状态', '累计 ${p.postponesUsed} 天 · 当前连续 ${p.consecutivePostpones}/$kMaxPostponeDays 天（余 ${p.postponesRemaining} 天）'),
               _kv('今日已记录用时', '${st.totalStudyMinutesToday} 分钟（预算 $kDailyBudgetMinutes 分钟，超出仅统计）'),
             ],

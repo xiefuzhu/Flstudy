@@ -8,11 +8,18 @@ import 'route_revision.dart';
 
 /// 学习实例；`plan_state/current` 是唯一的活跃指针。
 class PlanSelection {
-  const PlanSelection({required this.versionId, required this.startDayKey, required this.instanceId, this.pauses = const []});
+  const PlanSelection({
+    required this.versionId,
+    required this.startDayKey,
+    required this.instanceId,
+    this.pauses = const [],
+    this.advanceDays = 0,
+  });
   final String versionId;
   final int startDayKey;
   final String instanceId;
   final List<PauseInterval> pauses;
+  final int advanceDays;
 
   bool get isLegacy => instanceId == 'legacy-$versionId';
   bool get paused => pauses.any((p) => p.end == null);
@@ -104,8 +111,15 @@ class LearningRepository {
         // 不合法的远端暂停数据不能阻止查看其余学习记录。
       }
     }
-    return PlanSelection(versionId: r['version_id'] as String, startDayKey: r['start_day_key'] as int,
-        instanceId: r['id'] as String, pauses: pauses);
+    final rawAdvance = r['advance_days'];
+    final advanceDays = rawAdvance is int && rawAdvance > 0 ? rawAdvance : 0;
+    return PlanSelection(
+      versionId: r['version_id'] as String,
+      startDayKey: r['start_day_key'] as int,
+      instanceId: r['id'] as String,
+      pauses: pauses,
+      advanceDays: advanceDays,
+    );
   }
 
   List<PlanSelection> routeInstances(String versionId) {
@@ -159,8 +173,34 @@ class LearningRepository {
     db.transaction(() {
       final active = selection();
       if (active == null || active.instanceId != instanceId) throw LearningRuleException('当前路线已切换');
-      _activate(PlanSelection(versionId: active.versionId, startDayKey: startDayKey,
-          instanceId: active.instanceId, pauses: active.pauses));
+      _activate(PlanSelection(
+        versionId: active.versionId,
+        startDayKey: startDayKey,
+        instanceId: active.instanceId,
+        pauses: active.pauses,
+        advanceDays: active.advanceDays,
+      ));
+    });
+  }
+
+  /// 在设置中手动开启下一天（提前学习）。前置条件为当前到期任务全部完成验收。
+  int advanceNextDay() {
+    return db.transaction(() {
+      final active = selection();
+      final p = progress();
+      if (active == null || p == null) throw LearningRuleException('尚未选择路线');
+      final check = p.checkAdvanceNextDay();
+      if (!check.allowed) throw LearningRuleException(check.reason!);
+      final next = PlanSelection(
+        versionId: active.versionId,
+        startDayKey: active.startDayKey,
+        instanceId: active.instanceId,
+        pauses: active.pauses,
+        advanceDays: active.advanceDays + 1,
+      );
+      _saveInstance(next, next.pauses);
+      _savePointer(next);
+      return check.nextDay!;
     });
   }
 
@@ -201,8 +241,20 @@ class LearningRepository {
   void _saveInstance(PlanSelection i, List<PauseInterval> pauses) {
     final prior = db.getRecord('plan_state', i.instanceId);
     final encoded = jsonEncode([for (final p in pauses) {'start': p.start, 'end': p.end}]);
-    if (prior?['version_id'] == i.versionId && prior?['start_day_key'] == i.startDayKey && prior?['pauses_json'] == encoded) return;
-    db.upsertRecord('plan_state', {'id': i.instanceId, 'version_id': i.versionId, 'start_day_key': i.startDayKey, 'pauses_json': encoded});
+    final advance = i.advanceDays > 0 ? i.advanceDays : null;
+    if (prior?['version_id'] == i.versionId &&
+        prior?['start_day_key'] == i.startDayKey &&
+        prior?['pauses_json'] == encoded &&
+        prior?['advance_days'] == advance) {
+      return;
+    }
+    db.upsertRecord('plan_state', {
+      'id': i.instanceId,
+      'version_id': i.versionId,
+      'start_day_key': i.startDayKey,
+      'pauses_json': encoded,
+      'advance_days': advance,
+    });
   }
 
   void applyRevision(RouteRevisionPreview preview, String instanceId, Set<int> approvedChanges) {
@@ -256,7 +308,7 @@ class LearningRepository {
         'revision_from': source.versionId, 'revision_mapping': jsonEncode(links),
       });
       _activate(PlanSelection(versionId: next.id, startDayKey: source.startDayKey,
-        instanceId: instanceId, pauses: source.pauses));
+        instanceId: instanceId, pauses: source.pauses, advanceDays: source.advanceDays));
     });
   }
 
@@ -315,6 +367,7 @@ class LearningRepository {
       postponeDayKeys: [for (final r in _postpones(sel)) r['day_key'] as int],
       acceptedDays: {for (final r in _scopedRows('acceptance', sel)) r['day'] as int},
       pauses: sel.pauses,
+      advanceDays: sel.advanceDays,
     );
   }
 

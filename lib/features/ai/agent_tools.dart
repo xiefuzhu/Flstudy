@@ -453,6 +453,7 @@ class LearningAgentToolkit {
         '开始日 ${formatDayKey(p.startDayKey)}｜计划 Day ${p.plannedDay}｜'
         '实际 ${p.actualDay == null ? "今日已完成" : "Day ${p.actualDay}"}｜'
         '已验收 ${st.acceptedDays.length}/${plan.totalDays}｜落后 ${p.behindDays} 天｜'
+        '${p.advanceDays > 0 ? "累计提前 ${p.advanceDays} 天｜" : ""}'
         '累计推迟 ${p.postponesUsed} 天（当前连续 ${p.consecutivePostpones}/$kMaxPostponeDays，余 ${p.postponesRemaining}）'
         '${p.paused ? "｜状态：已暂停" : ""}',
       );
@@ -679,6 +680,7 @@ class LearningAgentToolkit {
                 'actual_day': p.actualDay,
                 'accepted_count': st.acceptedDays.length,
                 'behind_days': p.behindDays,
+                'advance_days': p.advanceDays,
                 'postpones_used_total': p.postponesUsed,
                 'consecutive_postpones': p.consecutivePostpones,
                 'consecutive_postpones_remaining': p.postponesRemaining,

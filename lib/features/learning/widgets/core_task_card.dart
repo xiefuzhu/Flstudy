@@ -145,7 +145,7 @@ class CoreTaskCard extends StatelessWidget {
               content: Text(
                 progress.finished
                     ? '全部 ${progress.totalDays} 天学习路线已完成验收！'
-                    : '今日任务已验收完成。不可提前学后续课程，可在「路线」页预览明日安排。',
+                    : '今日任务已验收完成。不会自动开启下一天；如需提前学习，可前往「设置 → 常规」手动开启下一天。',
               ),
               severity: InfoBarSeverity.success,
               isLong: true,

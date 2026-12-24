@@ -684,4 +684,78 @@ void main() {
     expect(repo.listSessions(), isEmpty);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('设置常规中手动开启下一天：验收前禁用、验收后不自动开启、手动确认后解锁并重新禁用', (tester) async {
+    // 2026-12-01 开始，今天 2026-12-18 为计划 Day 18；先只验收到 Day 17
+    final (container, tmp, docDb, learnDb, store, uiState) = makeWorkspaceEnv(
+      acceptedCount: 17,
+      seedTodayBatchCompleted: true,
+    );
+    addTearDown(() {
+      tester.view.reset();
+      container.dispose();
+      store.dispose();
+      uiState.dispose();
+      docDb.close();
+      learnDb.close();
+      tmp.deleteSync(recursive: true);
+    });
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 800);
+
+    await tester.pumpWidget(UncontrolledProviderScope(
+      container: container,
+      child: const FlDocApp(platform: TargetPlatform.windows),
+    ));
+    await tester.pumpAndSettle();
+
+    // 1. Day 18 尚未验收：打开「设置 → 常规」，按钮应禁用
+    container.read(learningNavProvider.notifier).openSettings(section: 'general');
+    await tester.pumpAndSettle();
+    final disabledBtn = tester.widget<Button>(find.byKey(const ValueKey('settings-advance-next-day-btn')));
+    expect(disabledBtn.onPressed, isNull);
+    expect(find.textContaining('请先完成并验收当前任务（Day 18）'), findsOneWidget);
+
+    // 2. 完整验收 Day 18 后，不会自动开启 Day 19
+    final ctl = container.read(learningControllerProvider.notifier);
+    final day18 = container.read(learningControllerProvider).currentDay!;
+    for (final todo in day18.todos) {
+      if (todo.category.name != 'flashcard') {
+        ctl.toggleTodo(todo);
+      }
+    }
+    expect(ctl.confirmAcceptance('Day 18 验收通过'), isTrue);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+
+    var progress = container.read(learningControllerProvider).progress!;
+    expect(progress.plannedDay, 18);
+    expect(progress.todayDone, isTrue);
+    expect(progress.actualDay, isNull);
+
+    // 3. 设置常规中按钮自动启用，显示「开启 Day 19」
+    final enabledBtn = tester.widget<FilledButton>(find.byKey(const ValueKey('settings-advance-next-day-btn')));
+    expect(enabledBtn.onPressed, isNotNull);
+    expect(find.text('开启 Day 19'), findsOneWidget);
+
+    // 4. 点击开启并在确认弹窗点击确认
+    await tester.tap(find.byKey(const ValueKey('settings-advance-next-day-btn')));
+    await tester.pumpAndSettle();
+    expect(find.text('手动开启 Day 19？'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('settings-advance-next-day-confirm-btn')));
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+
+    progress = container.read(learningControllerProvider).progress!;
+    expect(progress.plannedDay, 19);
+    expect(progress.actualDay, 19);
+    expect(progress.todayDone, isFalse);
+    expect(progress.advanceDays, 1);
+
+    // 5. 开启 Day 19 后按钮自动重新变为禁用
+    final relockedBtn = tester.widget<Button>(find.byKey(const ValueKey('settings-advance-next-day-btn')));
+    expect(relockedBtn.onPressed, isNull);
+    expect(find.textContaining('请先完成并验收当前任务（Day 19）'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -12,6 +12,8 @@ import '../../../core/app_info.dart';
 import '../../../core/paths.dart';
 import '../../../core/platform_shell.dart';
 import '../../ai/index/embed_indexer.dart';
+import '../../learning/learning_controller.dart';
+import '../../learning/postpone_rules.dart';
 import '../../library/library_root_picker.dart';
 import '../../library/library_controller.dart';
 import '../../library/library_transfer.dart';
@@ -153,6 +155,8 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
       'general' => Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
+            _buildLearningSchedule(),
+            const SizedBox(height: 18),
             _buildGeneral(settings, ctl),
             if (!_mobile) ...[
               const SizedBox(height: 18),
@@ -240,6 +244,87 @@ class _SettingsPageState extends ConsumerState<SettingsPage> {
           ),
         ],
       ),
+    );
+  }
+
+  Future<void> _confirmAdvanceNextDay(LearningState original, int nextDay) async {
+    final nextTask = original.plan?.dayAt(nextDay);
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => ContentDialog(
+        title: Text('手动开启 Day $nextDay？'),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            if (nextTask != null) ...[
+              Text(
+                'Day $nextDay · ${nextTask.title}',
+                style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 6),
+            ],
+            const Text(
+              '确认后将立即解锁下一天任务，整条路线的计划进度与预计结束日同步提前 1 天。验收后仍不会自动开启再下一天，如需继续提前需再次在此手动开启。',
+              style: TextStyle(fontSize: 13),
+            ),
+          ],
+        ),
+        actions: [
+          Button(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+          FilledButton(
+            key: const ValueKey('settings-advance-next-day-confirm-btn'),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text('确认开启 Day $nextDay'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    final ctl = ref.read(learningControllerProvider.notifier);
+    ctl.refresh();
+    if (!ctl.stillCurrent(original)) {
+      ref.read(noticeProvider.notifier).show('当前路线或学习进度已变化，请重新确认', isError: true);
+      return;
+    }
+    ctl.advanceNextDay();
+  }
+
+  Widget _buildLearningSchedule() {
+    final st = ref.watch(learningControllerProvider);
+    final progress = st.progress;
+    final check = progress?.checkAdvanceNextDay();
+    final nextDay = check?.nextDay;
+    final nextTask = nextDay == null ? null : st.plan?.dayAt(nextDay);
+    final advanceNote = (progress != null && progress.advanceDays > 0) ? '（累计已提前 ${progress.advanceDays} 天）' : '';
+    final subtitle = switch (check) {
+      null => '当前未选择学习路线；在完成当天任务验收后，可在此手动开启下一天。',
+      AdvanceNextDayCheck(allowed: true) =>
+        '今日任务（Day ${progress!.plannedDay}）已完整验收，可手动开启 Day $nextDay${nextTask != null ? '（${nextTask.title}）' : ''}。$advanceNote',
+      AdvanceNextDayCheck(allowed: false, reason: final reason) =>
+        '${reason ?? '暂不可开启下一天'}。验收完成后不会自动开启下一天，需在此手动开启。$advanceNote',
+    };
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const _SectionTitle('学习进度'),
+        _SettingTile(
+          title: '手动开启下一天（提前学习）',
+          subtitle: subtitle,
+          trailing: check?.allowed == true
+              ? FilledButton(
+                  key: const ValueKey('settings-advance-next-day-btn'),
+                  onPressed: () => _confirmAdvanceNextDay(st, nextDay!),
+                  child: Text('开启 Day $nextDay'),
+                )
+              : const Button(
+                  key: ValueKey('settings-advance-next-day-btn'),
+                  onPressed: null,
+                  child: Text('开启下一天'),
+                ),
+        ),
+      ],
     );
   }
 

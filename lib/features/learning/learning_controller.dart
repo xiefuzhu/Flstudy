@@ -369,6 +369,7 @@ class LearningController extends Notifier<LearningState> {
         previous.selection?.versionId == selected?.versionId &&
         previous.selection?.startDayKey == selected?.startDayKey &&
         previous.selection?.paused == selected?.paused &&
+        previous.selection?.advanceDays == selected?.advanceDays &&
         previous.progress?.plannedDay == _repo.progress()?.plannedDay;
   }
 
@@ -429,6 +430,19 @@ class LearningController extends Notifier<LearningState> {
       _repo.undoPostpone();
       refresh();
       ref.read(noticeProvider.notifier).show('已撤销今日推迟，推迟额度已退回');
+      return true;
+    } on LearningRuleException catch (e) {
+      ref.read(noticeProvider.notifier).show(e.message, isError: true);
+      return false;
+    }
+  }
+
+  /// 在设置中手动开启下一天（提前学习）。
+  bool advanceNextDay() {
+    try {
+      final nextDay = _repo.advanceNextDay();
+      refresh();
+      ref.read(noticeProvider.notifier).show('已手动开启 Day $nextDay，现在可以开始学习');
       return true;
     } on LearningRuleException catch (e) {
       ref.read(noticeProvider.notifier).show(e.message, isError: true);

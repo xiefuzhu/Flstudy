@@ -18,7 +18,7 @@ class SyncEntity {
 
 const kSyncEntities = <SyncEntity>[
   SyncEntity('plan_version', ['title', 'source_md', 'parsed_json', 'is_sample', 'imported_at']),
-  SyncEntity('plan_state', ['version_id', 'start_day_key', 'instance_id', 'pauses_json', 'revision_from', 'revision_mapping']),
+  SyncEntity('plan_state', ['version_id', 'start_day_key', 'instance_id', 'pauses_json', 'revision_from', 'revision_mapping', 'advance_days']),
   SyncEntity('todo_state', ['version_id', 'day', 'todo_id', 'done', 'done_at', 'instance_id', 'task_id']),
   SyncEntity('acceptance', ['version_id', 'day', 'task_id', 'summary', 'accepted_at', 'instance_id']),
   SyncEntity('postpone', ['day_key', 'created_at', 'instance_id']),
@@ -88,7 +88,7 @@ class LearningDatabase {
 
   final Database db;
 
-  static const int schemaVersion = 5;
+  static const int schemaVersion = 6;
 
   static const _instanceColumns = {
     'plan_state': ['instance_id', 'pauses_json', 'revision_from', 'revision_mapping'],
@@ -123,6 +123,11 @@ class LearningDatabase {
       'fsrs_elapsed_days',
       'fsrs_scheduled_days',
     ],
+  };
+
+  /// V6 支持在设置中手动开启下一天（提前学习）时新增的可空列；仅增量添加，不破坏历史数据。
+  static const _advanceColumns = {
+    'plan_state': ['advance_days'],
   };
 
   static LearningDatabase open(String path) => LearningDatabase._(sqlite3.open(path)).._migrate(wal: true);
@@ -192,6 +197,14 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_conflict_record ON sync_conflict(entity, re
         db.execute('CREATE INDEX IF NOT EXISTS idx_${entity}_instance ON $entity(instance_id)');
       }
       for (final entry in _fsrsColumns.entries) {
+        final entity = entry.key;
+        if (!_tableExists(entity)) continue;
+        final existing = db.select('PRAGMA table_info($entity)').map((r) => r['name']).toSet();
+        for (final column in entry.value) {
+          if (!existing.contains(column)) db.execute('ALTER TABLE $entity ADD COLUMN $column');
+        }
+      }
+      for (final entry in _advanceColumns.entries) {
         final entity = entry.key;
         if (!_tableExists(entity)) continue;
         final existing = db.select('PRAGMA table_info($entity)').map((r) => r['name']).toSet();
@@ -339,7 +352,9 @@ CREATE UNIQUE INDEX uq_conflict_record ON sync_conflict(entity, record_id, sourc
     final r = getRecord(entity, id, includeDeleted: true);
     if (r == null) return null;
     bool isOptionalAdded(String col) =>
-        (_instanceColumns[entity]?.contains(col) ?? false) || (_fsrsColumns[entity]?.contains(col) ?? false);
+        (_instanceColumns[entity]?.contains(col) ?? false) ||
+        (_fsrsColumns[entity]?.contains(col) ?? false) ||
+        (_advanceColumns[entity]?.contains(col) ?? false);
     return {
       for (final c in e.columns)
         if (r[c] != null || !isOptionalAdded(c)) c: r[c],

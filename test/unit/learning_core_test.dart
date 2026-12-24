@@ -180,6 +180,68 @@ void main() {
       expect(canUndoPostpone(postponeDayKey: 20261205, todayKey: 20261205), isTrue);
       expect(canUndoPostpone(postponeDayKey: 20261204, todayKey: 20261205), isFalse);
     });
+
+    test('手动开启下一天（提前学）：必须当日完整验收、未推迟未暂停，且不影响真实开始日', () {
+      // 未完整验收（落后 2 天）不可开启下一天
+      final behind = prog();
+      expect(behind.checkAdvanceNextDay().allowed, isFalse);
+      expect(behind.checkAdvanceNextDay().reason, contains('Day 16'));
+
+      // 完整验收 Day 1..18 后，不自动开启 Day 19，但允许手动开启
+      final done18 = prog(accepted: {for (var d = 1; d <= 18; d++) d});
+      expect(done18.todayDone, isTrue);
+      expect(done18.actualDay, isNull);
+      expect(done18.checkAdvanceNextDay().allowed, isTrue);
+      expect(done18.checkAdvanceNextDay().nextDay, 19);
+
+      // 今日已推迟时不允许开启下一天
+      final postponed = prog(pp: [18], accepted: {for (var d = 1; d <= 17; d++) d});
+      expect(postponed.postponedToday, isTrue);
+      expect(postponed.checkAdvanceNextDay().allowed, isFalse);
+      expect(postponed.checkAdvanceNextDay().reason, contains('撤销今日推迟'));
+
+      // 暂停时不允许开启下一天
+      final paused = computeProgress(
+        totalDays: 168,
+        startDayKey: 20261201,
+        todayKey: addLearningDays(20261201, 17),
+        postponeDayKeys: const [],
+        acceptedDays: {for (var d = 1; d <= 18; d++) d},
+        pauses: const [(start: 20261218, end: null)],
+      );
+      expect(paused.checkAdvanceNextDay().allowed, isFalse);
+
+      // 手动提前 1 天后：当日计划变为 Day 19、实际任务变为 Day 19、结束日与面试日同步提前 1 天
+      final advanced = computeProgress(
+        totalDays: 168,
+        startDayKey: 20261201,
+        todayKey: addLearningDays(20261201, 17),
+        postponeDayKeys: const [],
+        acceptedDays: {for (var d = 1; d <= 18; d++) d},
+        advanceDays: 1,
+      );
+      expect(advanced.startDayKey, 20261201);
+      expect(advanced.plannedDay, 19);
+      expect(advanced.actualDay, 19);
+      expect(advanced.todayDone, isFalse);
+      expect(advanced.endDayKey, addLearningDays(done18.endDayKey, -1));
+      expect(advanced.daysUntilPlanDay(28), done18.daysUntilPlanDay(28) - 1);
+      // Day 19 尚未验收，再次检查不可开启下一天
+      expect(advanced.checkAdvanceNextDay().allowed, isFalse);
+
+      // 次日（04:00 换日）自然顺推至 Day 20，不会要求每天重新手动开启
+      final nextDay = computeProgress(
+        totalDays: 168,
+        startDayKey: 20261201,
+        todayKey: addLearningDays(20261201, 18),
+        postponeDayKeys: const [],
+        acceptedDays: {for (var d = 1; d <= 19; d++) d},
+        advanceDays: 1,
+      );
+      expect(nextDay.plannedDay, 20);
+      expect(nextDay.actualDay, 20);
+      expect(nextDay.behindDays, 0);
+    });
   });
 
   group('学习仓库', () {
@@ -251,6 +313,52 @@ void main() {
       );
       expect(db.getRecord('deck', 'd1'), isNull);
       expect(db.outboxCount(), 0);
+      db.close();
+    });
+
+    test('手动开启下一天：验收前拒绝、验收后不自动开启、手动开启并支持重启与暂停保留', () {
+      var now = sh(2026, 12, 1, 10);
+      final path = p.join(tmp.path, 'advance.db');
+      var db = LearningDatabase.open(path);
+      var repo = LearningRepository(db, now: () => now);
+      final plan = repo.importPlan(samplePlan);
+      repo.selectPlan(plan.id, 20261201);
+
+      // Day 1 尚未验收，拒绝开启下一天
+      expect(() => repo.advanceNextDay(), throwsA(isA<LearningRuleException>()));
+
+      // 验收 Day 1 后，不自动开启 Day 2
+      repo.accept(versionId: plan.id, day: 1, summary: '完成 Day 1', allTodosDone: true);
+      expect(repo.progress()!.todayDone, isTrue);
+      expect(repo.progress()!.plannedDay, 1);
+      expect(repo.progress()!.actualDay, isNull);
+      expect(() => repo.setTodo(plan.id, 2, plan.dayAt(2)!.todos.first.id, true), throwsA(isA<LearningRuleException>()));
+
+      // 手动开启 Day 2 后可正常学习与验收，且验收完 Day 2 仍不自动开启 Day 3
+      expect(repo.advanceNextDay(), 2);
+      expect(repo.progress()!.plannedDay, 2);
+      expect(repo.progress()!.actualDay, 2);
+      expect(repo.progress()!.advanceDays, 1);
+      repo.setTodo(plan.id, 2, plan.dayAt(2)!.todos.first.id, true);
+      expect(() => repo.advanceNextDay(), throwsA(isA<LearningRuleException>()));
+      repo.accept(versionId: plan.id, day: 2, summary: '完成 Day 2', allTodosDone: true);
+      expect(repo.progress()!.todayDone, isTrue);
+      expect(repo.progress()!.plannedDay, 2);
+
+      // 暂停、恢复、重启数据库后 advanceDays 依然保留
+      repo.setPaused(true);
+      expect(() => repo.advanceNextDay(), throwsA(isA<LearningRuleException>()));
+      repo.setPaused(false);
+      expect(repo.selection()!.advanceDays, 1);
+
+      db.close();
+      db = LearningDatabase.open(path);
+      repo = LearningRepository(db, now: () => now);
+      expect(repo.selection()!.advanceDays, 1);
+      expect(repo.progress()!.plannedDay, 2);
+      expect(repo.advanceNextDay(), 3);
+      expect(repo.progress()!.actualDay, 3);
+      expect(repo.selection()!.advanceDays, 2);
       db.close();
     });
   });

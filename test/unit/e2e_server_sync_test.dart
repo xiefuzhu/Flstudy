@@ -468,6 +468,25 @@ void main() {
     await syncPhone.onAppResume();
     await _waitUntil(() => syncPhone.status.connection == SyncConnectionState.connected);
 
+    // 5.5 电脑端验收当天并在设置中手动开启下一天 -> 经未改动的服务端实时同步到手机端
+    final advPlan = repoWin.importPlan(
+      '# 提前学测试路线\n## 阶段一\n'
+      '### Day 1 · 任务一\n说明一\n验收：通过一\n- 练习一 | 20 | 编码\n'
+      '### Day 2 · 任务二\n说明二\n验收：通过二\n- 练习二 | 20 | 编码\n',
+    );
+    repoWin.selectPlan(advPlan.id, 20261218, startNew: true);
+    repoWin.accept(versionId: advPlan.id, day: 1, summary: 'Day 1 完成', allTodosDone: true);
+    expect(repoWin.progress()!.todayDone, isTrue);
+    expect(repoWin.advanceNextDay(), 2);
+    await syncWin.syncNow(ensureDailyCards: false);
+    expect(syncWin.status.lastError, isNull);
+    expect(dbWin.conflicts(), isEmpty);
+    await _waitUntil(() =>
+        phonePlans.selection()?.versionId == advPlan.id &&
+        phonePlans.selection()?.advanceDays == 1 &&
+        phonePlans.progress()?.plannedDay == 2);
+    expect(phonePlans.progress()!.actualDay, 2);
+
     // 6. 服务端撤销手机设备 -> 手机 SSE 立刻变为 revoked，电脑仍可正常同步
     harness.revoke(syncPhone.status.deviceId!);
     await _waitUntil(() => syncPhone.status.connection == SyncConnectionState.revoked);

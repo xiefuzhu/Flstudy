@@ -22,6 +22,7 @@ class LearningProgress {
     required this.finished,
     this.paused = false,
     this.pausedDays = 0,
+    this.advanceDays = 0,
   });
 
   final int totalDays;
@@ -31,7 +32,7 @@ class LearningProgress {
   /// 从开始日起经过的学习日数（开始日当天为 1，未开始为 0 或负数）。
   final int elapsedDays;
 
-  /// 计划 Day = 经过的学习日 − 已生效推迟天数，限定在 0..totalDays。
+  /// 计划 Day = 经过的学习日 − 已生效推迟天数 + 累计手动提前天数，限定在 0..totalDays。
   final int plannedDay;
 
   /// 实际任务：计划范围内最早未验收的核心任务。null 表示到期任务都已验收（今日完成或全部完成）。
@@ -42,6 +43,9 @@ class LearningProgress {
   final bool postponedToday;
   final bool paused;
   final int pausedDays;
+
+  /// 通过设置手动「开启下一天」累计提前的天数。
+  final int advanceDays;
 
   /// 路线中的学习日已全部验收。
   final bool finished;
@@ -85,8 +89,8 @@ class LearningProgress {
     return '学习中';
   }
 
-  /// 计划第 [day] 天对应的学习日（按目前已生效的推迟推算，此后不再推迟时成立）。
-  int dayKeyOfPlanDay(int day) => addLearningDays(startDayKey, day - 1 + postponesUsed + pausedDays);
+  /// 计划第 [day] 天对应的学习日（按目前已生效的推迟、暂停和手动提前推算，此后不变动时成立）。
+  int dayKeyOfPlanDay(int day) => addLearningDays(startDayKey, day - 1 + postponesUsed + pausedDays - advanceDays);
 
   /// 路线结束学习日，随推迟顺延。
   int get endDayKey => dayKeyOfPlanDay(totalDays);
@@ -107,6 +111,21 @@ class LearningProgress {
 
   /// 能否验收第 [day] 天：只能验收实际任务，不能提前学后续课程。
   bool canAccept(int day) => !paused && !notStarted && actualDay == day;
+
+  /// 当前是否允许在设置中手动「开启下一天」（提前学习）。
+  /// 前置条件：路线活跃未暂停、今日未推迟、当前到期任务已全部验收，且仍有后续课程。
+  AdvanceNextDayCheck checkAdvanceNextDay() {
+    if (paused) return const AdvanceNextDayCheck.denied('路线已暂停，请先恢复路线');
+    if (notStarted) return const AdvanceNextDayCheck.denied('路线尚未开始');
+    if (finished || plannedDay >= totalDays) return const AdvanceNextDayCheck.denied('学习路线已全部完成');
+    if (postponedToday) return const AdvanceNextDayCheck.denied('今日已推迟，请先撤销今日推迟');
+    if (!todayDone) {
+      return AdvanceNextDayCheck.denied(
+        actualDay == null ? '当前暂无可验收的到期任务' : '请先完成并验收当前任务（Day $actualDay）',
+      );
+    }
+    return AdvanceNextDayCheck.allowed(nextDay: plannedDay + 1);
+  }
 }
 
 class PostponeCheck {
@@ -116,10 +135,19 @@ class PostponeCheck {
   final String? reason;
 }
 
+class AdvanceNextDayCheck {
+  const AdvanceNextDayCheck.allowed({required this.nextDay}) : allowed = true, reason = null;
+  const AdvanceNextDayCheck.denied(this.reason) : allowed = false, nextDay = null;
+  final bool allowed;
+  final int? nextDay;
+  final String? reason;
+}
+
 /// 计算路线进度。
 ///
 /// [postponeDayKeys] 为未撤销的推迟学习日；晚于今天的记录不计入（不能预先推迟）。
 /// [acceptedDays] 为当前路线实例中已验收的 Day 编号。暂停区间按跨过的 04:00 次数顺延。
+/// [advanceDays] 为当前路线实例通过设置手动提前开启的累计天数。
 LearningProgress computeProgress({
   required int totalDays,
   required int startDayKey,
@@ -127,6 +155,7 @@ LearningProgress computeProgress({
   required Iterable<int> postponeDayKeys,
   required Set<int> acceptedDays,
   List<PauseInterval> pauses = const [],
+  int advanceDays = 0,
 }) {
   var lastEnd = startDayKey;
   var pausedDays = 0;
@@ -141,11 +170,12 @@ LearningProgress computeProgress({
     lastEnd = end;
   }
   final elapsed = learningDaysBetween(startDayKey, todayKey) + 1 - pausedDays;
+  final safeAdvance = advanceDays < 0 ? 0 : advanceDays;
   final postpones = [
     for (final k in postponeDayKeys.toSet())
       if (k >= startDayKey && k <= todayKey) k,
   ]..sort();
-  final planned = (elapsed - postpones.length).clamp(0, totalDays);
+  final planned = elapsed <= 0 ? 0 : (elapsed - postpones.length + safeAdvance).clamp(0, totalDays);
   int? actual;
   for (var d = 1; d <= planned; d++) {
     if (!acceptedDays.contains(d)) {
@@ -166,6 +196,7 @@ LearningProgress computeProgress({
     finished: finished,
     paused: paused,
     pausedDays: pausedDays,
+    advanceDays: safeAdvance,
   );
 }
 
